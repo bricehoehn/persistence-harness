@@ -30,6 +30,10 @@ ENTRY_SECONDS = 30
 _FORWARDED = ("forwarded", "x-forwarded-", "via", "x-real-ip", "tailscale-")
 
 
+class SwitchRefused(SelectionConflict):
+    """Its words are fixed sentences for the page: what the switch was doing when it was refused."""
+
+
 def _direct(request, site: str) -> bool:
     headers = request.headers
     return (
@@ -268,7 +272,7 @@ class RunChoices:
 
     def switch(self, request, body: dict, *, restore: bool):
         if not self._switching.acquire(blocking=False):
-            raise SelectionConflict("A switch is already in progress.")
+            raise SwitchRefused("A switch is already in progress.")
         try:
             if not restore:
                 return 200, self._activate(request, body)
@@ -366,8 +370,8 @@ class RunChoices:
             )
         except ActivationUncertain:
             raise SelectionUnavailable from None
-        except ActivationError:
-            raise SelectionConflict from None
+        except ActivationError as error:
+            raise SwitchRefused(str(error)) from None
         try:
             _, current, _ = self._current(target)
         except SelectionError:

@@ -428,8 +428,6 @@ def for_life(s: Settings) -> Optional[World]:
     problem = s.vm_problem() or s.harness_account_problem()
     if problem:
         raise ValueError(f"the model's machine cannot be reached as set out: {problem}")
-    if getattr(s, "background_tools", False) and not s.stop_cut_runs:
-        raise ValueError("background_tools needs stop_cut_runs for commands on the machine")
     return vm_world(s)
 
 

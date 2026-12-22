@@ -81,6 +81,10 @@ PAGE_ITEMS = 100
 NEW_ITEMS = 200
 LOCK_LOOK_SECONDS = 5.0
 FACTS_SECONDS = 2.0
+
+ACTIVE_STATES = ("thinking", "writing", "tool", "processing", "waiting", "paused")
+WAITING_STATES = {"model_down": "waiting for the model", "machine_down": "the model's machine not reachable",
+                  "pc_in_use": "PC in use: the model is stopped"}
 LIVE_STALE_SECONDS = 30.0
 STATS_KEEP_SECONDS = 120.0
 TAIL_BYTES = 64 * 1024
@@ -855,7 +859,9 @@ class Life:
 
 
 
-        if live.get("state") not in ("stopped", "ended") and now - updated > LIVE_STALE_SECONDS \
+
+
+        if live.get("state") not in ("stopped", "ended", "starting") and now - updated > LIVE_STALE_SECONDS \
                 and not (live.get("state") in ("thinking", "writing")
                          and _reply_open(self.s.data_dir / REPLY_FILE) == live.get("reply") is not None):
             return None
@@ -893,16 +899,21 @@ class Life:
         now = time.time() if now is None else now
         if running and not confirmed:
             facts = _unconfirmed_facts(facts, power)
-            starting = live and live.get("state") == "starting"
+            said = live.get("state") if live else None
             if state == "pc_in_use":
                 words = "PC switch on (model activity not confirmed)"
             elif state in ("running", "starting"):
-                if requested is not None or starting:
+
+                if requested is not None or "starting" in (said, state):
                     state, words = "starting", "starting (model activity not confirmed)"
+                elif said in WAITING_STATES:
+                    state, words = said, WAITING_STATES[said]
+                elif said in ("stopped", "ended"):
+                    state, words = "unknown", "the harness is ending (model activity not confirmed)"
                 else:
-                    state, words = "unknown", "life lock unavailable (model activity not confirmed)"
+                    state, words = "unknown", "running (model activity not confirmed)"
             doing = {"what": "unknown", "words": "model activity not confirmed"}
-            if first_step is not None or starting:
+            if first_step is not None or said == "starting" or said in WAITING_STATES:
                 doing = self._doing(running, pc_on, held, live, now, first_step)
         else:
             doing = self._doing(running, pc_on, held, live, now, first_step)
@@ -1005,7 +1016,7 @@ class Life:
                  first_step: Optional[float] = None) -> tuple[str, str]:
         st = self.state
         if not self.mode.live:
-            return "finished", "a finished test life (read-only)"
+            return "finished", "a finished test run (read-only)"
 
 
         ended = st.get("ended_by_him") or end_mark(self.s)
@@ -1034,7 +1045,7 @@ class Life:
             return "machine_down", "the model's machine not reachable"
         if pc_on:
             return "pc_in_use", ("PC in use: the model is stopped" if held
-                                 else "PC in use: the model stops at the loop's next check")
+                                 else "PC in use: the model is about to stop")
         if st.get("outage_since") is not None:
             return "model_down", "waiting for the model"
         if st.get("unreachable_since") is not None:
@@ -1112,6 +1123,7 @@ class Life:
                 out["call_id"] = live.get("call_id")
             out["words"] = {"thinking": "thinking", "writing": "writing",
                             "tool": "running a tool", "waiting": "waiting for the next time line",
+                            "processing": "reading what it was given",
                             "paused": "pausing", "stopped": "stopped",
                             "ended": "nothing: the model itself ended it",
                             "pc_in_use": "stopped while you use the PC",
@@ -1126,7 +1138,7 @@ class Life:
         st = self.state
         if pc_on:
             return {"what": "pc_in_use", "words": "stopped while you use the PC" if held
-                    else "stopping at the loop's next check"}
+                    else "about to stop"}
         if st.get("outage_since") is not None:
             return {"what": "model_down", "words": "waiting for the model server",
                     "since": st.get("outage_since")}
@@ -1684,7 +1696,7 @@ class Life:
 
         active = bool(
             live
-            and live.get("state") in ("thinking", "writing", "tool", "waiting", "paused")
+            and live.get("state") in ACTIVE_STATES
             and live["updated"] >= requested
             and self.state.get("alive")
             and (self.state.get("heartbeat") or 0) >= requested

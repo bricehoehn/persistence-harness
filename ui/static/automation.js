@@ -223,6 +223,8 @@ function recoveryNodes(facts) {
 // Details, Storage: the check of the newest backup by itself.
 async function checkPlanNodes() {
   if (!S.info.automation) return [];
+  // (before the first start the program refuses the question: it is not asked)
+  if (S.status?.awaiting_archive) return [el("p", { class: "small muted", text: "Automatic check: This is available once the run has been started." })];
   let now;
   const said = el("div", { id: "check-plan-said", role: "status", class: "small" });
   try { now = await api(`/api/automation/checks?${fromHere()}`, 10000); }

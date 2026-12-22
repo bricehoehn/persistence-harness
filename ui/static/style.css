@@ -44,6 +44,7 @@ button:hover, .button:hover { border-color: var(--muted); }
 button:active, .button:active { filter: brightness(.9); }
 button:is(:disabled, [aria-disabled="true"]) { opacity: .5; cursor: not-allowed; filter: none; }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+#panel:focus-visible { outline: none; }   /* (focused by the page itself after an action) */
 .icon { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.7;
         stroke-linecap: round; stroke-linejoin: round; }
 .icon-button { width: var(--control); padding: 0; flex: none; }
@@ -435,7 +436,6 @@ input[type="search"] { height: var(--control); padding: 3px 8px; border: 1px sol
 .draft-page { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; padding: 4px 0 16px; font-size: calc(14px * var(--read, 1)); }
 .draft-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
 #panel .draft-page h3 { font-size: calc(18px * var(--read, 1)); margin: 0; }
-.draft-heading > h3[hidden] + * { margin-left: auto; }
 .draft-page > button { justify-self: start; }
 .draft-page button { min-height: var(--view-control); }
 #draft-back, #library-back, #prompt-back, #checkpoint-back { margin-left: -10px; color: var(--accent); }
@@ -666,4 +666,16 @@ a.button { color: inherit; text-decoration: none; }
   #strip { padding-block: 4px; }
   #main { overflow: auto; }
   #mail { overflow: auto; }
+}
+/* A phone on its side: the bars give up their height to what is read. */
+@media (max-height: 450px) and (max-width: 1100px) and (orientation: landscape) {
+  #strip { grid-template-columns: minmax(0, 1fr) minmax(90px, 160px) 24px auto; gap: 2px 8px; padding-block: 3px; }
+  .what { grid-area: 1 / 1; }
+  .ctx { grid-area: 1 / 2; }
+  #ctx + .info { grid-area: 1 / 3; }
+  .figures { display: none; }
+  .power { grid-area: 1 / 4; width: auto; --gap: 4px; --slots: 68px 60px 108px; }
+  .power button { min-width: 0; min-height: 36px; height: 36px; padding: 2px; font-size: 12.5px; white-space: normal; }
+  #views-row { padding-block: 2px; }
+  #dock { padding-block: 2px; }
 }

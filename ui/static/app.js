@@ -100,7 +100,7 @@ function hear(r) {
 function nameHeard(r) {
   try { return decodeURIComponent(r.headers?.get("X-Window-Name") || ""); } catch { return ""; }
 }
-function showName() { setText("life-name", S.info.name + (S.info.live ? "" : " (a finished test life)")); }
+function showName() { setText("life-name", S.info.name + (S.info.live ? "" : " (a finished test run)")); }
 
 // A stop goes to the run the viewer shows now, whatever run this page is of (its answer names the run).
 const STOPS = ["/api/power/stop", "/api/power/stop-model", "/api/power/emergency"];
@@ -138,10 +138,13 @@ async function postOf(path, body, signal, renewed = false) {
     throw e;
   }
   // A restore can publish a copy without switching. Only HTTP 200 carries a viewer ticket.
-  if (restore) return { status: r.status, body: out };
+  // (the program's own fixed reason of a refusal, marked as that; never other words of an answer)
+  const why = r.headers?.get("X-Window-Reason") && typeof out?.error === "string" ? out.error : "";
+  if (restore) return { status: r.status, body: out, why };
   if (!r.ok) {
     const error = new Error(out?.error || `the window answered ${r.status}`);
     error.status = r.status;
+    error.why = why;
     error.refused = r.status >= 400 && r.status < 500 && typeof out?.error === "string" && !!out.error;
     throw error;
   }
@@ -297,7 +300,9 @@ const Tip = {
       return;
     }
     box.style.left = `${Math.max(edge, Math.min(at.left + at.width / 2 - w / 2, room - w - edge))}px`;
-    box.style.top = `${at.bottom + 6 + h + edge <= innerHeight ? at.bottom + 6 : Math.max(edge, at.top - 6 - h)}px`;
+    // (not over the box for writing: above the button when below would reach it)
+    const dock = $("dock").getBoundingClientRect().top, floor = dock > at.bottom ? dock : innerHeight;
+    box.style.top = `${at.bottom + 6 + h + edge <= floor ? at.bottom + 6 : Math.max(edge, at.top - 6 - h)}px`;
   },
   hide() { clearTimeout(this.late); this.from = null; this.kept = false; $("tip").hidden = true; },
   // (a moment's time, so that the pointer can go over to the box itself)
@@ -316,7 +321,21 @@ function infoButton(about, words) {
   });
   return b;
 }
+// An empty or impossible box answers with words on the page, as every other refusal does, not with the
+// browser's own bubble. The first one of its form says it, until something is typed there.
+function sayInvalid(e) {
+  e.preventDefault();
+  const box = e.target, form = box.form;
+  if (!form || form.querySelector(".invalid-words")) return;
+  const said = el("div", { class: "problem invalid-words", role: "alert", text: box.validity.valueMissing ? "Fill this in first."
+    : box.type === "number" && box.min !== "" && box.max !== "" ? `Enter a number from ${box.min} to ${box.max}.`
+    : box.validationMessage });
+  (box.closest("label") || box).after(said);
+  box.addEventListener("input", () => said.remove(), { once: true });
+  box.focus();
+}
 function setupTips() {
+  document.addEventListener("invalid", sayInvalid, true);
   $("tip").addEventListener("pointerenter", () => clearTimeout(Tip.late));
   $("tip").addEventListener("pointerleave", () => Tip.leave());
   document.addEventListener("click", (e) => { if (Tip.from && !Tip.from.contains(e.target) && !$("tip").contains(e.target)) Tip.hide(); });
@@ -326,7 +345,7 @@ function setupTips() {
   const size = S.info.context;
   $("ctx").after(infoButton("the context", () => `The context is what the model has in view at once: ${$("ctx-bar").getAttribute("aria-label")}. ${size.ends[0].toUpperCase()}${size.ends.slice(1)}. After it a new one begins.`));
   $("mail-head").append(infoButton("messages", () => messagesDisabled() ? "Message history is read only for this run."
-    : (S.info.no_door ? "This life has no way in for messages: what you send is kept, not delivered."
+    : (S.info.no_door ? "This run has no way in for messages: what you send is kept, not delivered."
     : S.info.post ? "Pending: waiting to be listed, possibly until the next context. Listed: in ~/Post/inbox. Read: fetched with post read."
     : S.info.mail_delivery === "shown" ? "Sent: it waits for the model's next time line, which shows it. Read: the model has seen it."
     : "Sent: the model's time line counts it as unread. Read: the model has opened it with read_mail.")
@@ -904,7 +923,8 @@ async function jumpTo(id) {
   if (S.atEnd) drawLive();
   newerButton();
   const node = entries().querySelector(`.item[data-id="${Number(id)}"]`);
-  if (node) { node.classList.add("hit"); node.scrollIntoView({ block: "center" }); }
+  // (an entry taller than the stream begins at its top, so that its time, kind and number are seen)
+  if (node) { node.classList.add("hit"); node.scrollIntoView({ block: node.offsetHeight > $("stream").clientHeight ? "start" : "center" }); }
 }
 
 function onNewItems(items) {
@@ -962,7 +982,7 @@ async function search(q) {
     if (view !== S.navigation) return;
     count += res.items.length;
     before = res.more && res.items.at(-1)?.id;
-    label.textContent = `${count} shown${before ? " (more available)" : ""} for “${q}”, newest first` +
+    label.textContent = `${count} shown${before ? " (more available)" : ""} for “${q.length > 80 ? q.slice(0, 80) + "…" : q}”, newest first` +
       (res.words_cut ? " · only the first 16 words searched" : "");
     for (const item of res.items) {
       const node = itemNode(item);
@@ -1345,7 +1365,10 @@ function showStatus(st) {
   const mail = messagesDisabled() ? "Message history" : "Messages";
   $("toggle-mail").setAttribute("aria-label", st.unread ? `${mail}, ${st.unread} unread` : mail);
   setText("mail-title", st.unread ? `${mail} (${st.unread} new)` : mail);
-  document.title = ($("alert").hidden ? "" : "ALERT ") + (st.unread ? `(${st.unread}) ` : "") + `${info.name}: ${head}`;
+  // Added to a Dock, a home screen or as an app, the page keeps its own name: the window's title may be taken
+  // for the app's. In a browser's tab the run and what it does say more. (The run's name is in the page.)
+  const installed = navigator.standalone === true || matchMedia("(display-mode: standalone), (display-mode: minimal-ui)").matches;
+  document.title = ($("alert").hidden ? "" : "ALERT ") + (st.unread ? `(${st.unread}) ` : "") + (installed ? document.querySelector('meta[name="application-name"]')?.content || "Persistence Harness" : `${info.name}: ${head}`);
 }
 
 function showContext(c) {
@@ -1602,7 +1625,7 @@ function showView(view) {
 let screenUrl = null;
 async function screenLoop() {
   if (!S.info.live) return;
-  if (S.info.world !== "vm") { setText("screen-words", "This life has no machine."); return; }
+  if (S.info.world !== "vm") { setText("screen-words", "This run has no machine."); return; }
   for (;;) {
     let wait = 1000;
     if (document.hidden || S.view !== "screen") wait = 5000;        // (asked for only while it is looked at)
@@ -1838,7 +1861,7 @@ function setupComposer() {
   }
   for (const id of ["message", "attach", "files"]) $(id).disabled = !live;
   if (!live) msg.placeholder = "A finished life: nothing can be sent.";
-  else if (S.info.no_door) alertLine("This life has no way in for messages: what you send is kept, not delivered.");
+  else if (S.info.no_door) alertLine("This run has no way in for messages: what you send is kept, not delivered.");
   if (!S.info.pictures) {
     $("attach").title = "Attach a text file (pictures can be chosen and looked at, but not sent yet)";
     $("attach").setAttribute("aria-label", $("attach").title);
@@ -3051,7 +3074,7 @@ const PANELS = {
 
   async alerts() {
     const history = await api("/api/alerts", 10000);
-    const again = [el("h3", { text: "Run again after the harness stopped the life" }),
+    const again = [el("h3", { text: "If the harness stopped the run" }),
       el("div", { class: "small muted", text: `Once the cause is fixed; it also empties the alerts. ${IN_POWERSHELL}` }),
       copyLine(S.info.commands.clear_alert, "the command to clear a stop")];
     return S.status?.state === "stopped_by_harness" ? [...again, ...historyNodes(history, 0)] : [...historyNodes(history, 0), ...again];
@@ -3224,7 +3247,7 @@ const PANELS = {
 
   async egress() {
     if (!S.info.live) return [el("p", { text: "Connections are unavailable in a finished life." })];
-    if (S.info.world !== "vm") return [el("p", { text: "This life has no machine, so it has no connections." })];
+    if (S.info.world !== "vm") return [el("p", { text: "This run has no machine, so it has no connections." })];
     const filter = el("input", { type: "search", placeholder: "Filter by host", "aria-label": "filter by host" });
     const box = el("div");
     let revision = 0;
@@ -3245,7 +3268,7 @@ const PANELS = {
         el("span", { class: "any-wrap", text: c.host ?? "–" }, el("wbr"), c.port != null ? `:${c.port}` : ""),
         el("div", {}, el("span", { class: c.allowed ? "" : "refused", text: c.allowed ? "allowed" : "refused" }), c.why ? el("div", { class: "small muted", text: c.why }) : null),
         c.bytes_out ?? "", c.bytes_in ?? ""])));
-      else box.append(el("p", { text: before || r.before ? "No matches in this period." : `No matches in ${r.folder}.` }));
+      else box.append(el("p", { text: before || r.before ? "No matches in this period." : "No matches." }));
       if (r.note) box.append(el("p", { class: "small muted", text: r.note }));
       if (r.before) box.append(historyButton("Earlier connections", r.before, (cursor) => load(asked, cursor)));
     };
@@ -3858,7 +3881,7 @@ async function restoreCheckpoint(run_id, checkpoint_id, { current_id, version, s
   setSwitching(true);
   let id, text, again = false, uncertain = true;
   try {
-    const { status, body } = await post("/api/checkpoints/restore",
+    const { status, body, why } = await post("/api/checkpoints/restore",
       { run_id, checkpoint_id, current_id, version, source_revision, confirm: true }, 120000);
     if (status === 200) return enterRun(body);
     if ((status === 201 || status === 503) && typeof body?.branch_id === "string" && /^[0-9a-f]{32}$/.test(body.branch_id)) {
@@ -3872,7 +3895,7 @@ async function restoreCheckpoint(run_id, checkpoint_id, { current_id, version, s
       uncertain = false;
       again = status !== 409;
       text = status === 422 ? "This checkpoint is incompatible with restore." : status === 409
-        ? "The source changed or is busy. Reopen Checkpoints to check it." : "The restore request was refused.";
+        ? why || "The source changed or is busy. Reopen Checkpoints to check it." : "The restore request was refused.";
     }
   } catch { /* A lost response or invalid ticket leaves the selected run unknown. */ }
   setSwitching(false, uncertain);
@@ -4008,7 +4031,8 @@ function checkpointPage() {
       form.hidden = !ready || data.save_available !== true;
       status.textContent = S.choiceUncertain ? switchBlocker() : !form.hidden ? S.info.name : active ? "The run is active. Reopen Checkpoints after it stops."
         : data.status === "busy" ? "A checkpoint is being saved." : vm && !checkpointStopped()
-        ? "Stop and VM shutdown are not both confirmed." : "Saving is unavailable for this run.";
+        ? "Stop and VM shutdown are not both confirmed." : S.status?.awaiting_archive ? "A checkpoint can be saved once this run has been started and then stopped."
+        : "Saving is unavailable for this run.";
       if (S.checkpointWarning?.run === run) {
         showWarning(S.checkpointWarning.id);
         if (visible()) S.checkpointWarning = null;
@@ -4049,7 +4073,7 @@ function checkpointPage() {
         return;
       }
       lock(false);
-      status.textContent = "Checkpoint saved.";
+      status.textContent = "Checkpoint saved. To save another, open Checkpoints again.";
     } catch (error) {
       status.className = "problem";
       status.textContent = error.status === 409 ? "The run changed, is active, or another save is in progress. Reopen Checkpoints to check the run."
@@ -4216,7 +4240,8 @@ function editPrompt(item) {
     else sync();
   }
   replace(item?.text || "");
-  form.idle = sayIdle(form, status);
+  form.idle = item ? sayIdle(form, status)
+    : () => { if (!status.textContent) aboutTyped(form, status, "Enter a name for the prompt, then save it.", { kind: "muted" }); };
   managementPage(form);
 
   async function readFile() {
@@ -4663,7 +4688,7 @@ async function runChoices(page, box, editor, trash) {
         message.className = "problem";
         setSwitching(false, !e.refused);
         message.textContent = S.choiceUncertain ? switchBlocker() : e.status === 409
-          ? "The selection changed or a run is busy. Reopen the Run Library to check." : "The switch request was refused.";
+          ? e.why || "The selection changed or a run is busy. Reopen the Run Library to check." : "The switch request was refused.";
         cancel.textContent = "Back to library";
         cancel.focus();
       }
@@ -5032,7 +5057,10 @@ function editOptions(draft, schema, back, plan) {
       reviewed = options;
       plan = next;
     } catch (error) {
-      issue = error.status === 400 ? "These limits do not fit together. Adjust them or restore defaults."
+      const changed = budgetKeys.filter((key) => inputs.has(key) && inputs.get(key).value !== String(original[key] ?? ""));
+      issue = error.status === 400 ? "These limits do not fit together." + (changed.length
+        ? ` Check what you changed: ${changed.map((key) => optionLabels[key]).join(", ")}. An empty box is set automatically.`
+        : " Adjust them or restore defaults.")
         : error.status === 409 ? "The draft or model changed. Reopen the draft to check." : "Could not verify these limits.";
     } finally {
       pending = false;
@@ -5496,7 +5524,7 @@ function editDraft(draft) {
     machine ? machine.node : el("div", { id: "draft-machine", class: "with-info" }, el("span", { text: "Machine: none" }), infoButton("the machine",
       "A run prepared here has no virtual machine, only its own memory files. This page cannot give it one.")),
     communication && el("label", {}, "Communication", communication,
-      el("span", { class: "muted", text: mailRules ? "Remove message restrictions in Tool permissions before disabling communication." : "Messaging is fixed at first start." })),
+      el("span", { class: "muted", text: mailRules ? "To switch messages off, first remove the message restrictions in Tool permissions." : "Messaging is fixed at first start." })),
     policy,
     details && el("label", {}, "Model", model, details),
     options, slot, status, el("div", { class: "row" }, save, copy, cancel, check));

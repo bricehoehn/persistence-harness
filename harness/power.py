@@ -4180,13 +4180,33 @@ def _supervised_machine() -> VmPaths | None:
     return found[0] if len(found) == 1 else None
 
 
+def _left_machine(known) -> tuple[list[VmPaths], str]:
+    """For a run without a machine (`known` begins with None): the place file's machine, when its
+    QEMU was left on without a supervisor, and what could not be told ("" when nothing). QEMU is
+    known by its program file, which lies in the machine's folder. Only looks, and never raises."""
+    try:
+        if known[0] is not None or place.HERE.problem:
+            return [], ""
+        vm = _machine_unnamed(_machine_root())
+        if vm is None or any(_same_machine(vm, k) for k in known):
+            return [], ""
+        observed = _machine_processes(vm)
+        if observed.verified:
+            return [vm], ""
+        return [], "" if observed.absent else f"whether the machine in {vm.root} is on"
+    except Exception as e:
+        return [], f"the place file's machine could not be looked for ({type(e).__name__})"
+
+
 def _stop_unnamed_machines(known, mark: str, find, say, sleep) -> list[tuple[str, bool, str]]:
     """Machines kept on by this copy that nothing named to this stop (`known`: those it stops): the
     place file may name another folder than the machine that is on, or the run may have none. Each
     is marked, cut off and frozen as another life's is. The stop then never ends as "stopped".
     Called only once the known machine is dealt with, so that it is never waited for."""
     machines, unclear = _supervised_machines(known)
-    checks = [(UNNAMED, False, f"NOT KNOWN: {unclear}")] if unclear else []
+    left, doubt = _left_machine([*known, *machines])
+    machines += left
+    checks = [(UNNAMED, False, f"NOT KNOWN: {why}") for why in (unclear, doubt) if why]
     looks = []
     for vm in machines:
         where = f"the machine in {vm.root}, which nothing named to this stop"

@@ -97,6 +97,11 @@ STATIC_FILES = {
     "machine.js": "text/javascript; charset=utf-8",
     "view.js": "text/javascript; charset=utf-8",
     "style.css": "text/css; charset=utf-8",
+
+    "app.webmanifest": "application/manifest+json; charset=utf-8",
+    "view.webmanifest": "application/manifest+json; charset=utf-8",
+    "icon-180.png": "image/png",
+    "icon-512.png": "image/png",
 }
 LIVE_HOLD_MAX = 60
 LIVE_LOOK = 0.03
@@ -106,6 +111,7 @@ LIVE_BEAT = 5.0
 MAX_BODY = 64 * 1024 * 1024
 DROP_SECONDS = 5.0
 TOKEN_HEADER = "X-Window-Token"
+REASON_HEADER = "X-Window-Reason"
 LOOK_HEADER = "X-Window-Look"
 LIBRARY_ROUTE = "/api/run-library"
 OBSERVATION_ROUTE = "/api/observation"
@@ -158,8 +164,26 @@ OWNER_POST_LIMITS = {
     **dict.fromkeys(automation.WRITES, automation.BODY_LIMIT),
     machine.ROUTE: machine.BODY_LIMIT,
 }
+def _product() -> tuple[str, str]:
+    """The name the page is added under, and its short form: the application's product name where there
+    is one, else the project's public name."""
+    try:
+        found = json.loads((STATIC.parents[1] / "app" / "product.json").read_text("utf-8"))
+        return found["name"], found.get("short") or found["name"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return "Persistence Harness", "Harness"
+
+
+def _named(text: str, quoted) -> str:
+    """A page or manifest with the program's name in its places."""
+    name, short = _product()
+    for mark, value in (("NAME", name), ("SHORT", short)):
+        text = text.replace("{{" + mark + "}}", quoted(value))
+    return text
+
+
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; "
-       "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+       "connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 SAFETY_HEADERS = {
     "Content-Security-Policy": CSP,
     "X-Content-Type-Options": "nosniff",
@@ -177,11 +201,15 @@ CLOSED_STYLE = (
 )
 CLOSED_PAGE = (
     '<!doctype html><html lang="en"><head><meta charset="utf-8">'
-    '<meta name="viewport" content="width=device-width, initial-scale=1"><title>Dashboard</title>'
+    '<meta name="viewport" content="width=device-width, initial-scale=1"><title>{{NAME}}</title>'
     f"<style>{CLOSED_STYLE}</style></head><body><h1>%s</h1><p>%s</p></body></html>"
 )
+CLOSED_PAGE = _named(CLOSED_PAGE, markup.escape)
 _STYLE_DIGEST = base64.b64encode(hashlib.sha256(CLOSED_STYLE.encode()).digest()).decode()
 CLOSED_CSP = CSP.replace("style-src 'self'", f"style-src 'sha256-{_STYLE_DIGEST}'")
+
+FOREIGN_PAGE = CLOSED_PAGE % ("This page was not opened",
+                              "Open this page by typing its address or from a bookmark.")
 CLOSED = {
     "key": (
         "This page is closed",
@@ -279,6 +307,7 @@ class WindowServer(ThreadingHTTPServer):
         self._life = life
         self.backup_check = storage.BackupCheck(life)
         self._begun = False
+        self.preparing: set[Handler] = set()
         self._faults: dict[str, float] = {}
         self.transition = Transition(handover == "staged") if handover else None
         self.identity = identity.RunIdentity(life)
@@ -580,6 +609,14 @@ class WindowServer(ThreadingHTTPServer):
         with suppress(OSError, ValueError, AttributeError):
             sys.stderr.write(f"A request of this window failed: {what}.{where}\n")
 
+    def note_line(self, line: str) -> None:
+        """One line without folders, here and in the log of the run that is shown."""
+        with suppress(Exception):
+            if self._owners_run() and not self.life.db.waiting:
+                host_log(self.life.s.host_log_path, f"the window: {line}", max_bytes=sys.maxsize)
+        with suppress(OSError, ValueError, AttributeError):
+            sys.stderr.write(line + "\n")
+
     def _authorized(self, request: Handler, check: Callable[[Handler], bool]) -> bool:
         try:
             return run_drafts.eligible(self.life) and check(request) is True
@@ -851,6 +888,13 @@ class Handler(BaseHTTPRequestHandler):
     def _refuse(self, status: int, why: str) -> None:
         self._json({"error": why}, status)
 
+    def _refuse_foreign(self, why: str) -> None:
+        """Refused either way. Whoever would see it as a page is told what to do."""
+        if self.headers.get("Sec-Fetch-Mode") != "navigate":
+            return self._refuse(403, why)
+        self._send(403, FOREIGN_PAGE.encode(), "text/html; charset=utf-8",
+                   {"Content-Security-Policy": CLOSED_CSP})
+
 
 
     def do_GET(self) -> None:
@@ -864,7 +908,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self._host_ok():
             return self._refuse(421, f"open the window at {self.server.origin}")
         if not self._site_ok():
-            return self._refuse(403, "refused: this request came from another site")
+            return self._refuse_foreign("refused: this request came from another site")
         url = urlsplit(self.path)
         keep_blank = url.path in (
             APPROVAL_ROUTE,
@@ -1155,8 +1199,12 @@ class Handler(BaseHTTPRequestHandler):
                 )
             else:
                 result = choices.page(self.server, payload)
-        except SelectionConflict:
-            self._refuse(409, "The run changed, is missing or is busy.")
+        except SelectionConflict as error:
+            if type(error) is run_choices.SwitchRefused:
+
+                self._json({"error": str(error)}, 409, {REASON_HEADER: "switch"})
+            else:
+                self._refuse(409, "The run changed, is missing or is busy.")
         except SelectionIncompatible as error:
             self._refuse(422, str(error))
         except SelectionUnavailable:
@@ -1474,6 +1522,7 @@ class Handler(BaseHTTPRequestHandler):
                     raise DraftConflict
             if selected:
                 catalog.current()
+            self.server.preparing.add(self)
             result = run_drafts.prepare(
                 preparer,
                 body,
@@ -1495,6 +1544,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._refuse(400, "Invalid draft selection.")
         except Exception:
             return self._refuse(503, "Run preparation could not be confirmed.")
+        finally:
+            self.server.preparing.discard(self)
         if (
             choices
             and binding
@@ -1522,12 +1573,16 @@ class Handler(BaseHTTPRequestHandler):
             ("START", server.started),
         ):
             html = html.replace("{{" + mark + "}}", value)
+        html = _named(html, markup.escape)
         self._send(200, html.encode("utf-8"), "text/html; charset=utf-8")
 
     def _static(self, name: str) -> None:
         if name not in STATIC_FILES:
             return self._refuse(404, "there is nothing here")
-        self._send(200, (STATIC / name).read_bytes(), STATIC_FILES[name])
+        body = (STATIC / name).read_bytes()
+        if name.endswith(".webmanifest"):
+            body = _named(body.decode("utf-8"), lambda value: json.dumps(value)[1:-1]).encode("utf-8")
+        self._send(200, body, STATIC_FILES[name])
 
     def _live(self, q: "_Query") -> None:
         """The reply being written, as it comes: one line of JSON for each look that found something
@@ -1652,7 +1707,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self._host_ok():
             return self._refuse(421, f"open the window at {self.server.origin}")
         if self.headers.get("Origin") != self.server.origin or not self._site_ok():
-            return self._refuse(403, "refused: this request did not come from the window's own page")
+            return self._refuse_foreign("refused: this request did not come from the window's own page")
         path = urlsplit(self.path).path
         role = self._enter()
         if role == access.VIEW and not access.may(role, path):

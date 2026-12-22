@@ -1100,6 +1100,8 @@ class SshShell:
         return answer
 
     def _record_run(self, token: str) -> bool:
+        if not self.mark and self.ledger is None:
+            return False
         if self.tool_cancel is not None and (not self.mark or self.ledger is None):
             raise CommandUnconfirmed("command not started: no stop record")
         recorded = self.ledger is not None and self.ledger.begin_labelled(token)

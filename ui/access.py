@@ -54,10 +54,14 @@ _FOR_VIEW = (
     "/static/change.js",
     "/static/connection.js",
     "/static/view.js",
+    "/static/view.webmanifest",
+    "/static/icon-180.png",
+    "/static/icon-512.png",
     VIEW_ROUTE,
 )
 _FOR_OWNER = (
     "/static/app.js",
+    "/static/app.webmanifest",
     "/static/flow.js",
     "/static/notices.js",
     "/static/access.js",

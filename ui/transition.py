@@ -44,6 +44,7 @@ class Transition:
         self._commands = []
         self._tracking = threading.Lock()
         self._unresolved = None
+        self.why = ""
 
     def track(self, process=None):
         """Retain each launch, even if another tab replaces its progress report."""
@@ -107,6 +108,14 @@ class Transition:
                 and epoch == self._epoch
             )
 
+    def _held_back(self, old, new, owner, epoch, timeout) -> str:
+        """What keeps the handover from being tried, or nothing."""
+        if not self._drain(owner, epoch, timeout):
+            return "requests" if epoch == self._epoch else "stop"
+        if not (self.track() and new.transition.track() and _idle(old.life) and _idle(new.life)):
+            return "commands"
+        return "stop" if old.closing or new.closing else ""
+
     def handover(self, old, new, commit, owner, timeout):
         other = new.transition
         if not other or not math.isfinite(timeout) or not 0 <= timeout <= MAX_DRAIN:
@@ -135,15 +144,8 @@ class Transition:
                 return False
 
         try:
-            if (
-                self._drain(owner, epoch, timeout)
-                and self.track()
-                and other.track()
-                and _idle(old.life)
-                and _idle(new.life)
-                and not old.closing
-                and not new.closing
-            ):
+            self.why = self._held_back(old, new, owner, epoch, timeout)
+            if not self.why:
                 result = commit(old.life, new.life, before_commit)
                 if committed is None and type(result) is bool:
                     committed = result

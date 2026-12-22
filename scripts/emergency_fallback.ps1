@@ -8,7 +8,8 @@ vm\qmp.py (no harness code). Where the machine and its programs are comes from t
 (vm\place.ps1). While that cannot be read, or the life names another machine or port than it, the
 steps go on with what the life's settings and the process list show, and the result is NOT KNOWN.
 Once the machine it was given is dealt with, it looks for any other machine that this copy's
-vm\supervise.py keeps on. Each is cut off and frozen as well, and the result is then NOT KNOWN.
+vm\supervise.py keeps on, and, for a run without a machine, for a QEMU left on in the place file's
+machine. Each is cut off and frozen as well, and the result is then NOT KNOWN.
 
 Each step on its own, in this order, as the Python stop does: (0) the marks that keep
 everything stopped (the life's emergency mark, the stop request "now", the model's machine's
@@ -429,7 +430,7 @@ function Get-SupervisedMachines([string[]]$Known) {
     $script:UnclearMachines = @()
     $script = [regex]::Escape((Join-Path (Split-Path $PSScriptRoot -Parent) 'vm\supervise.py'))
     $own = '\A(?:"(?<python>[^"]+)"|(?<python>[^" ]+)) -I "?' + $script + '"? (?:"(?<root>[^"]+)"|(?<root>[^" ]+))(?: |\z)'
-    $rest = ' [01] [01] .*hostfwd=tcp:127\.0\.0\.1:(?<port>[1-9][0-9]{0,4})-:22(?![0-9])'
+    $rest = 'hostfwd=tcp:127\.0\.0\.1:(?<port>[1-9][0-9]{0,4})-:22(?![0-9])'
     $found = @{}
     try {
         foreach ($p in @(Get-CimInstance Win32_Process -Filter "Name='python.exe'" -OperationTimeoutSec 20 -ErrorAction Stop)) {
@@ -1055,6 +1056,13 @@ function Stop-UnnamedMachines {
     # marked, cut off and frozen as that one was. Returns the problems, never none for one that was on.
     $others = @(Get-SupervisedMachines @($VmRoot))
     foreach ($why in $script:UnclearMachines) { "NOT KNOWN: a machine that nothing named to this stop could not be ruled out: $why" }
+    if (-not $VmRoot -and -not $PlaceProblem -and $defaultMachine -and -not @($others | Where-Object { Test-SamePath $_.Root $defaultMachine })) {
+        # A run without a machine: the place file's can be left on, its supervisor ended. Its QEMU
+        # is known by its program file, which lies in the machine's folder.
+        $seen = @(& { $VmRoot = $defaultMachine; $VmPython = "$VmRoot\egress-python\python.exe"; $RunDir = "$VmRoot\run"; $Lives = @(); Find-Processes })
+        if (@($seen | Where-Object Role -eq 'qemu')) { $others += @{ Root = $defaultMachine; Port = $defaultPort } }
+        elseif ($script:ListingFailed -or @($seen | Where-Object { $_.Role -eq 'unverified process' -and $_.Name -ieq 'qemu-system-x86_64.exe' })) { "NOT KNOWN: whether the machine in $defaultMachine is on could not be told" }
+    }
     foreach ($m in $others) {
         # (Every step below reads these names, so they stand for this machine in here only.)
         $VmRoot = $m.Root; $VmPython = "$VmRoot\egress-python\python.exe"; $RunDir = "$VmRoot\run"
