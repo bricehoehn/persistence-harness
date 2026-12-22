@@ -57,7 +57,7 @@ from harness.run_draft import (
     DraftUnavailable,
 )
 from harness.run_library import RunLibrary, RunSource
-from harness.run_prepare import PreparationError, RunPreparer
+from harness.run_prepare import LimitsRefused, PreparationError, RunPreparer
 from harness.run_selection import (
     SelectionConflict,
     SelectionError,
@@ -1490,6 +1490,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._refuse(409, str(error))
         except (DraftUnavailable, PreparationError):
             return self._refuse(503, "Draft storage is unavailable.")
+        except LimitsRefused as error:
+            return self._json({"error": str(error), "fits": error.fits}, 400)
         except DraftError as error:
             return self._refuse(400, str(error))
         except Exception:

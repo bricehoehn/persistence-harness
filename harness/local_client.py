@@ -830,8 +830,8 @@ class LocalModel:
     def _ended_at_budget(self, thinking: str, budget: Optional[int], usage: dict) -> bool:
         """Whether the server ended this thinking because it had reached the size the request
         set (`budget`, reasoning_budget_tokens). Then it ends with the harness's line; but the
-        model, with such lines in its context, also writes the line itself (8 of 28 replies, 17
-        Dec), so the line alone proves nothing: the thinking before it must have that size, as
+        model, with such lines in its context, also writes the line itself (8 of 28 replies),
+        so the line alone proves nothing: the thinking before it must have that size, as
         the server counts it. Not known (no count to be had): False, and nothing is said."""
         line = self.s.thinking_stop_line
         if budget is None or not thinking.rstrip().endswith(line):

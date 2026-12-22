@@ -49,6 +49,7 @@ function Read-Place([string]$Folder) {
     foreach ($name in $needed) { if (-not $values.ContainsKey($name)) { throw 'a line of the place file is missing' } }
     if ([bool]$values['machine'] -ne [bool]$values['ssh port']) { throw 'the place file names a machine without its port, or the reverse' }
     if (-not $values['machine name']) { $values['machine name'] = 'his-machine' }
+    $values['folder'] = Split-Path $whole -Parent
     return $values
 }
 

@@ -118,10 +118,14 @@ class Transition:
 
     def handover(self, old, new, commit, owner, timeout):
         other = new.transition
+        self.why = ""
         if not other or not math.isfinite(timeout) or not 0 <= timeout <= MAX_DRAIN:
             return False
         with _changed:
-            if self.state != "open" or other.state != "staged" or self._stops:
+            if self._stops:
+                self.why = "stop"
+                return False
+            if self.state != "open" or other.state != "staged":
                 return False
             if owner is not None and self._ordinary.get(owner) != threading.get_ident():
                 return False

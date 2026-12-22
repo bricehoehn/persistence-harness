@@ -862,12 +862,12 @@ function Stop-Roles([string[]]$Roles, [string]$Step) {
     foreach ($f in $found) { Say "$Step`: $($f.Role) $($f.ProcessId) $($f.Name): $(Stop-Found $f)" }
 }
 
-function Write-Mark([string]$Path, [string]$Text, [string]$What) {
+function Write-Mark([string]$Path, [string]$Text, [string]$What, [int]$Tries = 40) {
     # $true when written (tried again for 2 seconds: a reader may hold it for a moment).
     Assert-PrivateFile $Path
     if ($DryRun) { Say "0. marks: $What would be written ($Path)"; return $true }
     $why = ''
-    for ($i = 0; $i -lt 40; $i++) {
+    for ($i = 0; $i -lt $Tries; $i++) {
         if ($i -gt 0) { Assert-PrivateFile $Path }
         try {
             New-Item -ItemType Directory -Force (Split-Path $Path -Parent) | Out-Null
@@ -877,6 +877,16 @@ function Write-Mark([string]$Path, [string]$Text, [string]$What) {
     }
     Say "0. marks: $What could not be written ($why); the steps go on all the same"
     return $false
+}
+
+function Write-CopyCount([int]$Tries = 40) {
+    # Beside the place file, the count of every run of this copy (harness\power.py, copy_count_file): a
+    # start of a run without a machine that was made before now refuses itself, seen or not.
+    $gen = "$($Place['folder'])\stop-generation"; $n = 0
+    try { $n = [int64](([string](Get-Content -LiteralPath $gen -Raw -ErrorAction Stop)).Trim().Split('-')[0]) } catch { }
+    $ok = Write-Mark $gen ("{0}-{1}" -f ($n + 1), [guid]::NewGuid().ToString('N').Substring(0, 8)) 'the stop count of every run' $Tries
+    if ($ok) { Say '1a. every start made before now with this copy refuses itself: counted' }
+    return $ok
 }
 
 # A pre-existing file cannot certify this stop. Keep the outcome of each write,
@@ -1149,6 +1159,9 @@ if ($VmRoot) {
 }
 
 if ($VmRoot) { Stop-Roles @('proxy', 'tunnel') '1. the model''s way out' }
+# Before the harnesses are looked for, so that one coming up later has refused itself. Tried once
+# here: a file held open must not hold up the next steps. If need be again after the freeze.
+$copyCounted = $TestFolder -or -not $Place['folder'] -or (Write-CopyCount 1)
 Stop-Roles @('harness', 'model server') '2. the harness and the model server'
 # Every harness still running, of a life not named here or of one that cannot be told (a
 # relative folder), found by its command line: ended too (supervisors first, so none starts a
@@ -1198,6 +1211,7 @@ try {
             if (-not (Invoke-QmpStop)) { Stop-Roles @('qemu') 'again, the model''s machine' }
         }
     }
+    if (-not $copyCounted -and -not (Write-CopyCount)) { $scopeProblems += 'NOT KNOWN: the stop of runs just being started could not be counted' }
     if (-not $TestFolder) { $scopeProblems += @(Stop-UnnamedMachines) }
     # A supervisor of a life stopped here, once no harness of these lives runs (one waiting to
     # start its harness again after a crash, say): ended too, so it is not counted as running

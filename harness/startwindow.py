@@ -1037,6 +1037,13 @@ def claim(s, began, expected=None, *, child_lock=None):
         yield window
 
 
+def _stopped_or_changed(s, began: str) -> bool:
+    """For a run without a machine, right before its supervisor."""
+    from .power import stopped_since
+
+    return stopped_since(s, None, began)
+
+
 def run(life: str, began: str, *, say: Callable[[str], None] = print,
         popen: Callable[..., subprocess.Popen] = subprocess.Popen,
         call: Callable[..., int] = subprocess.call,
@@ -1047,8 +1054,9 @@ def run(life: str, began: str, *, say: Callable[[str], None] = print,
     --began-generation <began>`, the same command as before, in this console, so Ctrl+C reaches it
     and its harness as before), then, in this same process, `power running` and `after`. While the
     supervisor runs, its own handler deals with the window's closing; from its end on, this
-    process's (armed before the supervisor starts): no step of cmd's comes in between (after a Ctrl+C cmd asks "Terminate batch job (Y/N)?" at its next step, and nothing
-    was armed while it asked). Ctrl+C and Ctrl+Break do not end this process."""
+    process's (armed before the supervisor starts): no step of cmd's comes in between (after a
+    Ctrl+C cmd asks "Terminate batch job (Y/N)?" at its next step, and nothing was armed while it
+    asked). Ctrl+C and Ctrl+Break do not end this process."""
     try:
         s = life_settings(Path(life))
         folder = Path(life).resolve()
@@ -1084,8 +1092,8 @@ def run(life: str, began: str, *, say: Callable[[str], None] = print,
         proposal = os.environ.get(WINDOW_ID, "")
         command.extend(["--window-id", proposal])
         os.environ[WINDOW_ID] = proposal.rpartition(":")[2]
-    elif not began.endswith("+-"):
-        say("The settings of this run changed during the start.")
+    elif _stopped_or_changed(s, began):
+        say("A stop was made, or the settings of this run changed, during the start.")
         return BEFORE_REFUSED
     armed = s.world == "vm" and on_close(closed)
     proc.append(popen([*command, "--began-generation", began], cwd=PROJECT))

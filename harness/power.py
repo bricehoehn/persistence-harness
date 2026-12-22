@@ -102,6 +102,7 @@ from .control import (
     GENERATION_LOCK,
     UNCOUNTED,
     Control,
+    _advance_generation,
     bump_generation,
     host_log,
     log_time,
@@ -481,12 +482,38 @@ def _machine_mark(vm: Optional["VmPaths"]) -> Optional[str]:
 
 def machine_generation(vm: Optional["VmPaths"]) -> Optional[str]:
     """The model's machine's stop generation (counted up by every emergency stop of any life that
-    freezes it); "-" for a life with no machine; None when it cannot be read."""
+    freezes it); for a life with no machine the count of this copy, which every emergency stop
+    of any life raises (`copy_count_file`); None when it cannot be read."""
     if vm is None:
-        return "-"
+        file = copy_count_file()
+        return read_generation(file) if file else None
     from vm.stopcount import machine_count
 
     return machine_count(vm.run)
+
+
+def copy_count_file() -> Path | None:
+    """The stops of every run of this copy, counted beside its place file. A start of a life with
+    no machine reads it first of all, at the click, as one with a machine reads the machine's: a
+    start made before an emergency stop refuses itself, though no program of it was seen. None
+    while the place file cannot be read: no start goes ahead then."""
+    folder = _test_folder() or (None if place.HERE.problem else place.HERE.folder)
+    return folder and folder / GENERATION_FILE
+
+
+def _count_for_every_run(say: Callable[[str], None]) -> list[tuple[str, bool, str]]:
+    """Step 3a, once this stop's own cut and freeze are done: `copy_count_file` counted up, before
+    the harnesses are listed, so what comes up later has refused itself. No lock is waited for:
+    the count's random part makes it one that no start has read."""
+    try:
+        if file := copy_count_file():
+            _advance_generation(file)
+            say("3a. every start made before now with this copy refuses itself: counted")
+    except Exception as e:
+        why = f"NOT COUNTED: the stop of runs just being started ({type(e).__name__}: {e})"
+        say(f"3a. {why}")
+        return [("the count", False, why)]
+    return []
 
 
 def generation_token(s: Settings, vm: Optional["VmPaths"]) -> Optional[str]:
@@ -3039,7 +3066,7 @@ def emergency_stop(s: Settings, vm: Optional[VmPaths] = None, *,
 
 
 
-    machine_failures, uncounted_others = [], []
+    machine_failures, uncounted_others = _count_for_every_run(say), []
     other_lives: list[_OtherLife] = []
     marked = [] if unmarked else [s.data_dir.parent]
     try:
@@ -3359,8 +3386,12 @@ def what_stopped(s: Settings, vm: Optional[VmPaths], expected: tuple,
                     "A gentle stop was asked for")
         return "A stop was made"
     if machine_moved:
-        return ("A stop of the model's machine was made (an emergency stop from another life or the "
-                "fallback, or a gentle stop with the model's machine)")
+        return (
+            "A stop of the model's machine was made (an emergency stop from another life or the "
+            "fallback, or a gentle stop with the model's machine)"
+            if vm is not None
+            else "An emergency stop of every run was made"
+        )
     return "A stop was made"
 
 
@@ -3972,6 +4003,7 @@ def machine_stop(vm: Optional[VmPaths], root: Path, say: Callable[[str], None] =
         step("1. the model's way out", lambda: _cut_for_runner(vm, find))
     if vm is not None:
         step("3. the model's machine", lambda: _under_lock(None, vm, lambda: freeze_machine(vm)))
+    checks += _count_for_every_run(say)
     try:
         found = listed_harnesses()
     except Exception:
@@ -4008,8 +4040,7 @@ def machine_stop(vm: Optional[VmPaths], root: Path, say: Callable[[str], None] =
         say(f"check, the model's machine: {text}")
     program = next(f.default for f in fields(Settings) if f.name == "server_program").name
     try:
-        report = _server_report(program, program.lower() in PYTHON_PROGRAMS)
-        say(f"check, model servers: {report}")
+        say(f"check, model servers: {_server_report(program, program.lower() in PYTHON_PROGRAMS)}")
     except OSError as e:
         say(f"check, model servers: the {program} listing could not be read ({e})")
     stepped = all(r[0] for r in results)
@@ -4063,8 +4094,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         if token is None:
             print("the stop count could not be read", file=sys.stderr)
             return 1
-        if machine_moved_since_read(vm, token, args.machine_folder_read, args.machine_count_read):
-            print(MOVED)
+        if moved := _moved_since_read(vm, token, args):
+            say(moved)
             return 0
         print(token)
         return 0
@@ -4097,6 +4128,17 @@ def main(argv: Optional[list[str]] = None) -> int:
 
 
 MOVED = "moved"
+ALL_STOPPED = "all-stopped"
+
+
+def _moved_since_read(vm: VmPaths | None, token: str, args) -> str:
+    """What Start the model.cmd is told when a count that it read itself, as its first act, has
+    moved since: the machine's, or for a life with no machine that of this copy. Else ""."""
+    if machine_moved_since_read(vm, token, args.machine_folder_read, args.machine_count_read):
+        return MOVED
+    read = os.environ.get("HARNESS_COPY_COUNT_READ")
+    moved = vm is None and read is not None and token.partition("+")[2] != read
+    return ALL_STOPPED if moved else ""
 
 
 def machine_moved_since_read(vm: Optional[VmPaths], token: str, folder_read: Optional[str],

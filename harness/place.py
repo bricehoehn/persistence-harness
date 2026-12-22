@@ -50,6 +50,7 @@ class Place:
     vision: Path | None = None
     lora: Path | None = None
     embedding: Path | None = None
+    folder: Path | None = None
     problem: str = ""
 
 
@@ -96,7 +97,8 @@ def _checked(name: str, value: str) -> str:
 def read(folder: Path) -> Place:
     """The place file of the copy in `folder`. PlaceError when it cannot be used."""
     values = {}
-    for line in _lines(_pointed(Path(folder)), "the place file"):
+    file = _pointed(Path(folder))
+    for line in _lines(file, "the place file"):
         name, equals, value = line.partition("=")
         if not equals or name not in NEEDED + OPTIONAL or name in values:
             raise PlaceError("the place file has a line that could not be read")
@@ -118,6 +120,7 @@ def read(folder: Path) -> Place:
         vision=path("vision"),
         lora=path("lora"),
         embedding=path("embedding"),
+        folder=file.parent,
     )
 
 

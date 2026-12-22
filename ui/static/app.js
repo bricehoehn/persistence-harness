@@ -144,6 +144,7 @@ async function postOf(path, body, signal, renewed = false) {
   if (!r.ok) {
     const error = new Error(out?.error || `the window answered ${r.status}`);
     error.status = r.status;
+    error.fits = out?.fits;
     error.why = why;
     error.refused = r.status >= 400 && r.status < 500 && typeof out?.error === "string" && !!out.error;
     throw error;
@@ -1233,7 +1234,7 @@ function heldItems(items) {
 // the answer back until it is whole, short looks instead.
 async function liveLoop() {
   for (;;) {
-    if (document.hidden) { await pause(1000); continue; }
+    if (document.hidden || S.shut) { await pause(1000); continue; }
     const r = S.replies[S.replies.length - 1];
     const from = (r && !r.ended ? `reply=${encodeURIComponent(r.reply)}&from=${r.next}` : "reply=&from=0") + `&${fromHere()}`;
     const stop = new AbortController();
@@ -1292,6 +1293,7 @@ function showRunning(d, now) {
 
 // ---------------------------------------------------------------- state at a glance
 
+const SLOW_START = 300;                   // seconds after which a start is called long (a model loads in one or two minutes)
 const DOING = { tool: "Running a tool", waiting: "Waiting", paused: "Pausing" };
 
 function showStatus(st) {
@@ -1329,10 +1331,16 @@ function showStatus(st) {
   }
   if (st.state === "stopped_by_hand") head = stopHeadline(st.facts);
   if (st.state === "stopped_by_harness") head = "Stopped by the harness";       // (why: Details, Status)
+  // A start that hangs still says it is starting: how long, and after some minutes what can be done.
+  const began = st.state === "starting" ? st.starting_since : st.state === "running" && d.what === "starting" ? d.since : null;
+  if (began) {
+    if (st.state === "starting") head += ` ${span(st.now - began)}`;
+    if (st.now - began > SLOW_START) head += " · longer than usual. You can press Stop.";
+  }
   if (st.power?.emergency) head = "Emergency stop in effect";
   head = head[0].toUpperCase() + head.slice(1);
   setText("state", head);
-  $("state").title = head;
+  $("state").title = head + (began && st.now - began > SLOW_START ? " The file harness-log.txt in the run's folder says more." : "");
   // (words that stay are shown whole; those that change every second keep to one line)
   $("state").className = "big" + (st.state === "running" ? "" : " whole") + (/stopped_by_harness|emergency|crashed|down/.test(st.state) ||
     st.power?.emergency || head === "Stop unconfirmed" ? " problem" : "");
@@ -1461,7 +1469,7 @@ function showFacts(st) {
       if (!f || f.error) {
         if (key === "thinking") words = f ? "Status unavailable" : "Checking status…";
       } else if (!should[key].includes(fact.value) && !(key === "thinking" && st.pc.on)) {
-        const inHeader = key === "thinking" && fact.value === "unknown" && st.state === "unknown";
+        const inHeader = key === "thinking" && ((fact.value === "unknown" && st.state === "unknown") || st.state === "ending");
         if (!inHeader) {
           const name = { thinking: "Model", machine: "VM", internet: "Internet" }[key];
           words = name + " status: " + (fact.value === "unknown" ? "unconfirmed" : fact.value);
@@ -1571,6 +1579,7 @@ async function poll() {
     readApproval(r.approval_pending);
     readAutomation(r.automation);
     S.failures = 0;
+    S.shut = false;
     showConnection(null);
     S.heard = Date.now() / 1000;
     if (r.last < S.lastId) return leaveRun(true);        // (the archive was put back: its numbers begin again)
@@ -1585,6 +1594,7 @@ async function poll() {
     if (S.outdated) loadWhenCalm();
   } catch (e) {
     S.failures += 1;
+    S.shut = keyEnded(e);
     showConnection(e);
     readObservation(null, observation);
     readApproval(null);
@@ -1601,7 +1611,7 @@ async function poll() {
 
 function schedule() {
   const wait = document.hidden ? 10000 : (S.failures ? Math.min(10000, 1000 * S.failures) : 1000);
-  setTimeout(async () => { await poll(); schedule(); }, wait);
+  setTimeout(async () => { if (!S.shut || S.left) await poll(); schedule(); }, wait);
 }
 
 // ---------------------------------------------------------------- the two views, and the model's screen
@@ -1628,7 +1638,8 @@ async function screenLoop() {
   if (S.info.world !== "vm") { setText("screen-words", "This run has no machine."); return; }
   for (;;) {
     let wait = 1000;
-    if (document.hidden || S.view !== "screen") wait = 5000;        // (asked for only while it is looked at)
+    if (document.hidden || S.shut) wait = 1000;
+    else if (S.view !== "screen") wait = 5000;        // (asked for only while it is looked at)
     else {
       const stop = new AbortController(), late = setTimeout(() => stop.abort(), 10000);
       try {
@@ -2132,7 +2143,9 @@ const whereTo = (name) => (!S.elsewhere ? "" : name !== S.info.name
 
 const POWER = {
   start: {
-    what: () => "Start this run on the PC?",
+    // (Start is the way on after an emergency stop: harness/power.py, resume)
+    what: () => !S.status?.power?.emergency ? "Start this run on the PC?" : "An emergency stop is in effect. Start ends it for this run"
+      + (S.info.world === "vm" ? ": its VM and internet access come back, and the model goes on." : " and the model goes on."),
     yes: "Confirm start", path: "/api/power/start",
   },
   stop: {
@@ -2172,6 +2185,7 @@ function showPower(st) {
   const held = live && st.running && st.pc?.on && !p.emergency;
   $("power-start").hidden = !live || !!held;
   $("power-start").disabled = !live || st.running || busy || changing;
+  $("power-start").title = p.emergency && !st.running ? "Ends the emergency stop and starts this run" : "";
   $("pc-continue").hidden = !held;
   syncPcButton(st);
   $("power-stop").disabled = !live || !st.running;
@@ -2377,6 +2391,7 @@ function setupPower() {
       S.armedAt = performance.now();
       box.dataset.kind = kind;
       box.dataset.running = String(!!S.status?.running);
+      box.dataset.lifts = String(kind === "start" && !!S.powerMark);         // (Start then ends an emergency stop, and says so)
       setText("power-details", POWER[kind].what());
       previewWork(kind);
       const yes = $("power-yes");
@@ -5058,9 +5073,9 @@ function editOptions(draft, schema, back, plan) {
       plan = next;
     } catch (error) {
       const changed = budgetKeys.filter((key) => inputs.has(key) && inputs.get(key).value !== String(original[key] ?? ""));
-      issue = error.status === 400 ? "These limits do not fit together." + (changed.length
+      issue = error.status === 400 ? "These limits do not fit together." + (whatFits(error.fits, options) || (changed.length
         ? ` Check what you changed: ${changed.map((key) => optionLabels[key]).join(", ")}. An empty box is set automatically.`
-        : " Adjust them or restore defaults.")
+        : " Adjust them or restore defaults."))
         : error.status === 409 ? "The draft or model changed. Reopen the draft to check." : "Could not verify these limits.";
     } finally {
       pending = false;
@@ -5097,6 +5112,13 @@ function editOptions(draft, schema, back, plan) {
       cancel.textContent = "Back to drafts";
     }
   }
+}
+
+// The PC tries each box alone, with the others as they are: the nearest number it would take (harness/run_prepare.py).
+function whatFits(fits, typed) {
+  const found = Object.keys(budgetLabels).filter((key) => Number.isSafeInteger(fits?.[key]))
+    .map((key) => `${optionLabels[key]}: at ${fits[key] < typed[key] ? "most" : "least"} ${num(fits[key])}`);
+  return found.length ? ` With the other boxes as they are, this would fit: ${found.join(", or ")}.` : "";
 }
 
 function modelSpecs(profile) {
@@ -5882,6 +5904,8 @@ const Moved = {
   },
 };
 
+const OPENED = "window:opened";              // (written by every page of the viewer as it opens, for the others)
+
 function showConnection(error) {
   const moved = error && Moved.trouble(error), trouble = moved || (error && troubleToShow(error, S.failures));
   if (!error) S.movedOn = false;
@@ -6181,6 +6205,11 @@ async function start() {
   const warn = (e) => { setText("state", "No answer from the PC. Trying again…"); S.failures += 1; showConnection(e); };
   $("connection-info").append(infoButton("stopping without this page", "On the PC, “Stop the model” and “Emergency stop” in the program's folder work without this page."));
   $("connection-try").addEventListener("click", poll);
+  // A page whose key has ended asks once more when there is a reason to: a page of the viewer was opened in this
+  // browser, which gave it the new key, or the owner comes back to this one.
+  addEventListener("storage", (e) => { if (e.key === OPENED && S.shut) poll(); });
+  addEventListener("focus", () => { if (S.shut) poll(); });
+  try { localStorage.setItem(OPENED, `${Page.start} ${Date.now()}`); } catch { /* full or off */ }
   // (in a tab of its own: this one may hold a message)
   $("connection-open").addEventListener("click", () => window.open(`http://127.0.0.1:${Moved.port()}/`, "_blank", "noopener"));
   S.info = await initialRead("/api/life", warn);
@@ -6283,6 +6312,7 @@ async function start() {
   const position = () => {
     const top = Math.ceil($("strip").getBoundingClientRect().bottom) + 8, news = $("news");
     news.style.setProperty("--news-top", top + "px");
+    news.style.setProperty("--tabs-height", $("views-row").offsetHeight + "px");
     $("ask").style.setProperty("--news-top", top + "px");
     // Room only for what stays until dismissed (style.css).
     const kept = [...news.children].filter((c) => c.offsetHeight && !c.matches("#power-said.brief, #notice"));

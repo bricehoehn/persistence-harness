@@ -43,6 +43,9 @@ function connectionTrouble(error, here = onThisPC(), online = navigator.onLine !
   return say("The viewer could not answer", "There may be a fault on the PC. The Harness log can say more once the page is back.");
 }
 
+// The key of this page, or of this browser, is not taken any more. Asking again changes nothing by itself.
+const keyEnded = (error) => ["key", "link", "view-only", "view-ended", "view-expired"].includes(error.access);
+
 // Shown after a few failures in a row, so that a short break is no alarm. A clear answer is shown at once.
 const TROUBLE_AFTER = 3;
 function troubleToShow(error, failures, ...where) {

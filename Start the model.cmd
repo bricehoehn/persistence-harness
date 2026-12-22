@@ -36,6 +36,14 @@ if "%POINTER:~0,14%"=="%%LOCALAPPDATA%%" set "POINTER=%LOCALAPPDATA%%POINTER:~14
 if not exist "%POINTER%" goto :no_place
 for /f "usebackq eol=# tokens=1,* delims==" %%a in ("%POINTER%") do if "%%a"=="machine" if not defined PLACED set "PLACED=1" & set "VMROOT=%%b"
 if not defined PLACED goto :no_place
+rem Beside the place file: the count of the emergency stops of every run. For a run without a
+rem machine it does what the machine's count does for the others (harness\power.py compares it).
+set "HARNESS_COPY_COUNT_READ=0"
+for %%I in ("%POINTER%") do set "COPYCOUNT=%%~dpIstop-generation"
+if exist "%COPYCOUNT%" (
+    set "HARNESS_COPY_COUNT_READ=unreadable"
+    set /p HARNESS_COPY_COUNT_READ=<"%COPYCOUNT%"
+)
 set "MCOUNT=0"
 set "BEGAN="
 if not defined VMROOT goto :no_machine_count
@@ -54,12 +62,17 @@ goto :counts_read
 for /f "usebackq delims=" %%t in (`.venv\Scripts\python -m harness.power --life "%LIFE%" generation 2^>nul`) do set "BEGAN=%%t"
 :counts_read
 set "HARNESS_WINDOW_COUNT_READ="
+set "HARNESS_COPY_COUNT_READ="
 if not defined BEGAN (
     echo The stop count of this life could not be read, so the model was not started.
     exit /b 1
 )
 if "%BEGAN%"=="moved" (
     echo A stop of the model's machine was made as this start began ^(or its stop count could not be read^), so the model was not started.
+    exit /b 1
+)
+if "%BEGAN%"=="all-stopped" (
+    echo An emergency stop was made as this start began ^(or its count could not be read^), so the model was not started.
     exit /b 1
 )
 set "BEGAN_LIFE="

@@ -59,6 +59,7 @@ from harness.loop import (
 from harness.naming import AT_ONCE_BEGINS, TOOLS_RENAMED
 from harness.post import door_problem, entry_of
 from harness.power import (
+    HARNESS_RECORD,
     PYTHON_PROGRAMS,
     SUPERVISOR_RECORD,
     VM_MARK,
@@ -872,6 +873,11 @@ class Life:
     def status(self, now: Optional[float] = None) -> dict:
         st, s = self.state, self.s
         running = self.harness_alive()
+        if running and not st.get("alive") and read_record(s.data_dir / HARNESS_RECORD) is None:
+
+
+            self._lock_seen = (-math.inf, False)
+            running = self.harness_alive()
         live = self.live_state(now) if self.mode.live else None
         pc_on = Control(s.control_dir).pc_in_use() if self.mode.live else False
         held = self._held()
@@ -922,6 +928,9 @@ class Life:
             "running": running,
             "state": state,
             "state_words": words,
+
+            "starting_since": (live.get("since") if live and live.get("state") == "starting" else requested)
+            if state == "starting" else None,
             "awaiting_archive": self.db.waiting,
             "doing": doing,
             "context": {
@@ -1051,8 +1060,16 @@ class Life:
         if st.get("unreachable_since") is not None:
             return "machine_down", "the model's machine not reachable"
         if not st.get("alive"):
+            if self._taken_up() or Control(self.s.control_dir).emergency():
+                return "ending", "stopping…"
             return "starting", "starting (waiting for the model's machine or the model server)"
         return "running", "running"
+
+    def _taken_up(self) -> bool:
+        """Whether the harness that holds the lock has already gone on with this run (`run_by`,
+        harness/loop.py). Not marked alive any more, it is on its way out, not starting."""
+        by = self.state.get("run_by")
+        return bool(by) and identified(by) and read_record(self.s.data_dir / HARNESS_RECORD) == by
 
     def _unclean_end(self, heartbeat: Any) -> tuple[str, str]:
         """The log times the entry, not the stop. Its unnamed steps may concern other

@@ -43,6 +43,7 @@ function showTrouble(trouble) {
 async function look() {
   if (View.asking) return;
   View.asking = true;
+  let shut = false;
   try {
     const r = await fetch("/api/view", { credentials: "same-origin", cache: "no-store", signal: AbortSignal.timeout(10000) });
     const body = await r.json().catch(() => null);
@@ -55,11 +56,13 @@ async function look() {
     showView(body);
   } catch (error) {
     View.failures += 1;
+    shut = keyEnded(error);
     showTrouble(troubleToShow(error, View.failures));
   } finally {
     View.asking = false;
     clearTimeout(View.timer);
-    View.timer = setTimeout(look, document.hidden ? HIDDEN : EVERY);
+    // (then only when the reader comes back to this page)
+    if (!shut) View.timer = setTimeout(look, document.hidden ? HIDDEN : EVERY);
   }
 }
 

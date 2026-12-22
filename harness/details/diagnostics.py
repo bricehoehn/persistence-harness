@@ -171,8 +171,8 @@ def _place(row: sqlite3.Row) -> dict[str, Any]:
 
 
 def _start(row: sqlite3.Row | None) -> dict[str, Any] | None:
-    """How a run began: started, restarted (after one that did not finish its stop) or again (by the
-    owner, after the model had ended its running). None for any other record."""
+    """How a run began: started, restarted (after one that did not finish its stop) or again (by a
+    person, after the model had ended its running). None for any other record."""
     event = _stop(row["text"], json_fields(row["meta"])) if row else None
     if event and event["what"] == "started":
         return {"how": "again" if event["from_outside"] else "started", **_place(row)}

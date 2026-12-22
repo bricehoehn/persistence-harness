@@ -110,8 +110,9 @@ pre { margin: 0; white-space: pre-wrap; word-break: break-word; font: inherit; }
 .power:has(.confirm[data-kind="emergency"]:not([hidden])) #power-emergency,
 .power:has(.confirm[data-kind="emergency"][data-running="false"]:not([hidden])) #power-stop,
 .power:has(.confirm[data-kind="emergency"][data-running="true"]:not([hidden])) :is(#power-start,#pc-continue) { visibility: hidden; }
-.confirm[data-kind="start"] #power-what { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-.confirm[data-kind="stop"], .confirm[data-kind="emergency"] #power-what {
+/* (an ordinary Start says it all on its buttons) */
+.confirm[data-kind="start"]:not([data-lifts="true"]) #power-what { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.confirm[data-kind="stop"], .confirm[data-kind="emergency"] #power-what, .confirm[data-lifts="true"] #power-what {
   position: absolute; inset: calc(100% + 54px) 0 auto auto; width: min(344px, calc(100vw - 24px));
   border-radius: 12px; padding: 14px; background: var(--panel); border: 1px solid var(--edge);
   font-size: 14px; box-shadow: 0 10px 28px #0004; pointer-events: auto; max-height: 54dvh; overflow: auto;
@@ -124,24 +125,26 @@ pre { margin: 0; white-space: pre-wrap; word-break: break-word; font: inherit; }
 .confirm[data-kind="stop"] #power-work { height: 3.5rem; scrollbar-gutter: stable; }
 /* Fixed under the run controls, so it is in view wherever the owner is. What stays until dismissed
    has its own room (position() in app.js): the workspace begins below it. A notice that goes by
-   itself floats over the page, after the others, so that nothing moves for it. */
+   itself floats over the page, after the others and below the row of tabs, so that nothing moves
+   for it and no tab lies under it. The area itself lets every press through to what is behind it. */
 #news { position: fixed; z-index: 12; top: var(--news-top, 116px); left: 50%; transform: translateX(-50%);
         width: min(440px, calc(100vw - 24px)); display: flex; flex-direction: column; gap: 8px;
-        max-height: min(50dvh, 350px); overflow: auto; overscroll-behavior: contain; }
+        max-height: min(50dvh, 350px); overflow: auto; overscroll-behavior: contain; pointer-events: none; }
+#news > * { pointer-events: auto; }
 #news > :not([hidden]):not(:empty) { flex: none; margin: 0; border-radius: 9px; padding: 10px 12px;
                                      border: 1px solid var(--edge); background: var(--panel); overflow-wrap: anywhere; }
 #news > .alert:not([hidden]), #news > .problem:not([hidden]):not(:empty) { border-color: var(--danger); background: var(--danger-bg); }
 #news .said { align-items: center; gap: 8px; font-size: calc(14px * var(--read, 1)); }
-#news > :is(#power-said.brief, #notice) { order: 1; }
+#news > :is(#power-said.brief, #notice) { order: 1; margin-top: calc(var(--tabs-height, 56px) + 4px); }
+body.large #news > :is(#power-said.brief, #notice), #news > #power-said.brief:not([hidden]) ~ #notice { margin-top: 0; }
 #power-summary { flex: 1; }
-/* The scrolling news area clips the slide at the toolbar edge. */
 @media (prefers-reduced-motion: no-preference) {
   #news > :is(#power-said.brief, #notice) {
     transition: transform 180ms ease-out, opacity 160ms, display 180ms allow-discrete;
   }
-  #news > :is(#power-said.brief, #notice)[hidden] { transform: translateY(-105%); opacity: 0; pointer-events: none; }
+  #news > :is(#power-said.brief, #notice)[hidden] { transform: translateY(-8px); opacity: 0; pointer-events: none; }
   @starting-style {
-    #news > :is(#power-said.brief, #notice):not([hidden]) { transform: translateY(-105%); opacity: 0; }
+    #news > :is(#power-said.brief, #notice):not([hidden]) { transform: translateY(-8px); opacity: 0; }
   }
 }
 body:has(#drawer:not([hidden])):not(.large) #news { z-index: 31; }

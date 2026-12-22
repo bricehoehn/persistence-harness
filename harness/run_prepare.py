@@ -10,6 +10,7 @@ import stat
 import sys
 import tempfile
 import tomllib
+from dataclasses import replace
 from pathlib import Path
 
 from . import context_limits
@@ -31,7 +32,7 @@ from .run_draft import (
     _check_revision,
     _portable_tools,
 )
-from .run_options import CONTEXT_OPTIONS, RunOptions, option_schema
+from .run_options import _TOKENS, CONTEXT_OPTIONS, RunOptions, option_schema
 from .startguard import idle_backup_check
 from .tool_policy import ToolPolicy
 
@@ -150,6 +151,38 @@ def _thresholds(schema, plan, overrides, external):
             spec["minimum"] = default
         if not spec["minimum"] <= default <= spec["maximum"] or plan[key] < spec["minimum"]:
             raise DraftError("The selected limits leave insufficient room for a handover.")
+
+
+class LimitsRefused(DraftError):
+    """The context limits do not fit together. `fits`: for each chosen limit that alone could
+    mend it, the number nearest to the chosen one that would be taken."""
+
+    def __init__(self, error: DraftError, fits: dict[str, int]):
+        super().__init__(str(error))
+        self.fits = fits
+
+
+def _nearest_fits(template: str, options: RunOptions, *, catalog: bool) -> dict[str, int]:
+    """Asked of the same check that refused: between the automatic value, where that is taken,
+    and the chosen one."""
+
+    def plan(key, value):
+        try:
+            return _project(template, replace(options, **{key: value}), catalog=catalog)[1]
+        except DraftError:
+            return None
+
+    fits = {}
+    for key in options.as_dict().keys() & _TOKENS:
+        automatic = plan(key, None)
+        if not automatic or not plan(key, automatic[key]):
+            continue
+        good, bad = automatic[key], getattr(options, key)
+        while abs(bad - good) > 1:
+            middle = (good + bad) // 2
+            good, bad = (middle, bad) if plan(key, middle) else (good, middle)
+        fits[key] = good
+    return fits
 
 
 def _project(template: str, options: RunOptions, *, catalog: bool):
@@ -380,10 +413,13 @@ class RunPreparer:
         """Return checked token allocations and character caps, without promising request fit."""
         if self._drafts.get(draft.draft_id) != draft:
             raise DraftConflict("The draft has changed or is missing.")
+        template, catalog = self._profile(draft), draft.model_id is not None
         try:
-            schema, preview, _ = _project(
-                self._profile(draft), options, catalog=draft.model_id is not None
-            )
+            try:
+                schema, preview, _ = _project(template, options, catalog=catalog)
+            except DraftError as error:
+                fits = _nearest_fits(template, options, catalog=catalog)
+                raise (LimitsRefused(error, fits) if fits else error) from None
         except (TypeError, ValueError, OverflowError):
             raise PreparationError("Invalid context limits or host template.") from None
         return {"schema": schema, "preview": preview}
