@@ -1283,6 +1283,7 @@ function showStatus(st) {
   const wasStopped = checkpointsEnabled() && checkpointStopped();
   S.status = st;
   showRunState();
+  showOtherMachine(st);
   if (wasStopped && !checkpointStopped() && !S.checkpointPending) {
     const form = $("checkpoint-form");
     if (form && !form.hidden) {
@@ -3288,7 +3289,7 @@ const PANELS = {
         el("div", { id: "observation-scope", class: "small muted",
           text: "Blocks sending, Start, Load model, switching runs, and restoring or deleting checkpoints in all tabs of this viewer. Work in progress continues. Stop and Emergency stop stay available. Turn off here." + (info.automation ? " Planned messages due meanwhile are put on hold." : "") }), status));
     }
-    return [...sections, ...deviceNodes(),
+    return [...sections, ...(info.app ? [appNodes()] : []), ...deviceNodes(),
       el("div", { class: "read-only" }, el("h3", { text: info.live ? "Current run (read only)" : "Finished run (read only)" }), factsTable([
         ["Name", info.name], ["Folder", info.folder], ["Model", info.model], ["Machine", info.world === "vm" ? "its own, sealed" : "none"],
         ["Context", [`${num(info.context?.window)} tokens`, info.context?.ends].filter(Boolean).join(" · ")],
@@ -3303,6 +3304,111 @@ const PANELS = {
 };
 
 const setting = (name, control, ...more) => el("div", { class: "setting" }, el("div", {}, name, ...more), control);
+
+// ---------------------------------------------------------------- only in the application
+// The application says it in /api/life (`app`): every other viewer sends no such thing, and none of this shows.
+
+const APP_WORDS = { keep_awake: ["Keep the PC awake", "While a run works, the PC does not go to sleep. The screen may turn off."],
+  start_with_windows: ["Start with Windows", "Opens the program when you sign in. A run is never started by itself."] };
+const APP_QUIT_MS = 310_000;                                      // (a stop with the machine takes minutes)
+
+function appNodes() {
+  const box = el("div", { id: "app-group" }), said = el("div", { id: "app-said", role: "status" });
+  box.append(el("h3", { text: "Application" }), said);
+  const say = (words, problem, by) => sayAt(said, words, problem, by);
+  const show = (now) => {
+    const toggle = (key) => {
+      const [words, about] = APP_WORDS[key];
+      const input = el("input", { id: "app-" + key, type: "checkbox", role: "switch", onchange: async () => {
+        const wanted = input.checked;
+        input.disabled = true;
+        try {
+          const saved = await post("/api/app", { [key]: wanted }, 10000);
+          if (saved?.[key] !== wanted) throw new Error();
+          say("", false);
+        } catch { input.checked = !wanted; say("Not confirmed. Open Settings again to see how it stands.", true, input.closest(".setting")); }
+        finally { input.disabled = false; }
+      } });
+      input.checked = now[key] === true;
+      return setting(el("span", { class: "with-info" }, el("label", { for: input.id, text: words }), infoButton(words.toLowerCase(), about)), input);
+    };
+    const quit = el("button", { id: "app-quit", type: "button", text: "Quit the program", onclick: async () => {
+      if (!await askFirst("Quit the program? A working run is stopped, with its machine.", "Quit") || quit.disabled) return;
+      quit.disabled = true;
+      say("Stopping. This can take a few minutes…", false, quit.parentNode);
+      try {
+        const out = await post("/api/app/quit", {}, APP_QUIT_MS);
+        if (out?.gone === true) return say("The program has ended. You can close this page.");
+        if (out?.gone !== false || !Array.isArray(out.still)) throw new Error();
+        say(`Not ended. Still there: ${out.still.join(", ")}. Use Emergency stop, then try again.`, true);
+      } catch { say("Quit not confirmed. Check the icon beside the clock.", true); }
+      quit.disabled = false;
+    } });
+    box.replaceChildren(el("h3", { text: "Application" }),
+      factsTable([["Version", now.version], ...(now.places || []).map(({ name, path }) => [name, path])]),
+      toggle("keep_awake"), toggle("start_with_windows"),
+      el("div", { class: "row with-info" }, quit, infoButton("quitting", "Stops the run with its machine, then closes the program. Closing the window leaves both working.")), said);
+  };
+  api("/api/app", 10000).then(show, () => say("The application's settings could not be read.", true));
+  return box;
+}
+
+// Another run's machine is still on: a start of this one needs it off (`status.other_machine`).
+function showOtherMachine(st) {
+  const other = S.info.app && st.other_machine, card = $("other-machine");
+  if (S.machineOff) return;                                           // (what its shutdown says stays)
+  if (!other?.run_id) { card.hidden = true; card._event = null; return; }
+  if (card._event === other.run_id) return;
+  card._event = other.run_id;
+  card.replaceChildren(el("span", { text: `The machine of “${other.name}” is still on. This run cannot start until it is shut down.` }),
+    el("button", { type: "button", class: "small-button", text: "Shut down its machine", onclick: () => shutOtherMachine(other) }));
+  card.hidden = false;
+}
+
+// Not a stop of this run: its own request, and the stop buttons are not touched.
+async function shutOtherMachine({ run_id, name }) {
+  if (S.machineOff || !await askFirst(`Shut down the machine of “${name}”? Work in it ends.`, "Shut down")) return;
+  S.machineOff = true;
+  const card = $("other-machine"), say = (words) => card.replaceChildren(el("span", { text: words }));
+  say(`Shutting down the machine of “${name}”…`);
+  try {
+    let out = await post("/api/app/machine-off", { run_id }, 30000);
+    for (;;) {
+      if (typeof out?.done !== "boolean" || typeof out.ok !== "boolean") throw new Error();
+      if (out.done) break;
+      await pause(2000);
+      out = await post("/api/app/machine-off-progress", {}, 10000);
+    }
+    say(out.ok ? `The machine of “${name}” is shut down.` : `The machine of “${name}” was not shut down. ${(out.lines || []).at(-1) || ""}`);
+  } catch (e) { say(e.refused ? e.message : `The shutdown of the machine of “${name}” is not confirmed.`); }
+  card._event = null;
+  setTimeout(() => { S.machineOff = false; }, 15000);
+  poll();
+}
+
+// "With a machine" or without, for a run draft. null in every other viewer.
+function machineChoice(draft) {
+  const host = S.info.app?.machine;
+  if (!host) return null;
+  const first = draft ? draft.machine === true : host.available === true;
+  const inputs = [["yes", "With a machine"], ["no", "Without"]].map(([value]) => el("input", { id: "draft-machine-" + value, type: "radio", name: "draft-machine", value }));
+  const [yes, no] = inputs;
+  yes.checked = first;
+  no.checked = !first;
+  const lock = () => { yes.disabled = host.available !== true && !first; };
+  lock();
+  const node = el("div", { id: "draft-machine" },
+    el("div", { class: "setting" }, el("span", { class: "with-info" }, el("span", { id: "draft-machine-label", text: "Machine" }),
+      infoButton("the machine", "A run with a machine has a virtual machine of its own, sealed off, where it can use a shell, a desktop and the web. Without one it has its memory, notes and messages.")),
+      el("div", { role: "radiogroup", "aria-labelledby": "draft-machine-label", class: "segments" },
+        ...inputs.map((input, i) => el("label", {}, input, el("span", { text: i ? "Without" : "With a machine" }))))),
+    host.available !== true && el("div", { class: "small muted", text: host.reason || "A machine is not available on this PC." }));
+  return { node, lock, value: () => yes.checked, changed: () => yes.checked !== first };
+}
+
+// An action the application cannot do for this run: greyed out, with its reason behind the "i".
+const greyed = (about, words, reason) => el("span", { class: "with-info" },
+  el("button", { type: "button", text: words, disabled: true }), infoButton(about, reason));
 
 // Settings, this device: every choice is made at once and kept in this browser (Device, theme.js).
 function deviceNodes() {
@@ -3710,8 +3816,11 @@ function checkpointEntry(row, branch, source, about, care) {
     "aria-label": `Branch from ${row.name}`, onclick: () => branch(row, entry, button) });
   const restore = button && source && el("button", { type: "button", class: "checkpoint-restore", text: "Restore and switch",
     "aria-label": `Restore and switch from ${row.name}`, onclick: () => branch(row, entry, restore, source) });
+  const off = row.world === "vm" && S.info.app?.unavailable;
   const entry = el("li", {}, button ? el("div", { class: "draft-heading" }, name,
     el("div", { class: "choice-actions" }, button, restore)) : name,
+    off && (off.branch || off.restore) && el("div", { class: "choice-actions" },
+      off.branch && greyed("branching", "Branch", off.branch), off.restore && greyed("restoring", "Restore and switch", off.restore)),
     el("span", { class: "muted", text: when(row.made_ts) + (row.highest_item ? ` · Through item ${num(row.highest_item)}` : " · No items") }),
     row.world === "vm" && el("span", { text: "VM disk snapshot linked at capture." }),
     el("span", { text: row.inference_state === "candidate"
@@ -4119,8 +4228,10 @@ function editPrompt(item) {
       if (!/\.txt$/i.test(selected.name) || selected.size > PROMPT_BYTES) throw new Error();
       const value = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(await selected.arrayBuffer());
       if (!validPrompt(value)) throw new Error();
-      if (form.isConnected && !$("drawer").hidden &&
-          (!text.value || (await askFirst("Replace the text in this editor with the file contents?", "Replace") && form.isConnected))) replace(value);
+      if (!form.isConnected || $("drawer").hidden) return;
+      // (this question comes by itself, so never beside one about a stop or a start, nor with its focus)
+      if (text.value && S.powerKind) aboutTyped(form, status, "Not imported: a question about the run is open. Answer it, then import again.", { kind: "muted" });
+      else if (!text.value || (await askFirst("Replace the text in this editor with the file contents?", "Replace") && form.isConnected)) replace(value);
     } catch { aboutTyped(form, status, "Choose a plain UTF-8 .txt file of up to 64 KiB."); }
     finally { lock(false); }
   }
@@ -5166,8 +5277,10 @@ function editPolicy(draft, table, back) {
     for (const field of choices.values()) field.value = mode;
     sync();
   } });
+  let askAll;
   if (table) {
-    form.append(el("div", { class: "row" }, preset("ask", "Ask for all"), preset("disabled", "Disable all")));
+    askAll = preset("ask", "Ask for all");
+    form.append(el("div", { class: "row" }, askAll, preset("disabled", "Disable all")));
     for (const [key, value] of Object.entries(table)) {
       const select = el("select", { id: "policy-" + key },
         ...Object.entries(permissionLabels).map(([mode, text]) => el("option", { value: mode, text })));
@@ -5178,6 +5291,11 @@ function editPolicy(draft, table, back) {
     }
   }
   form.append(status, el("div", { class: "row" }, save, preset("allow", "Restore defaults"), cancel));
+  const noAsk = S.info.app && draft.machine && S.info.app.unavailable?.approval;
+  if (noAsk) {
+    for (const field of choices.values()) for (const option of field.children) if (option.value === "ask") option.disabled = true;
+    askAll?.replaceWith(greyed("asking for approval", "Ask for all", noAsk));
+  }
   managementPage(form);
   function sync() {
     const dirty = !table || [...choices].some(([key, field]) => field.value !== table[key]);
@@ -5337,6 +5455,7 @@ function editDraft(draft) {
   const minutes = el("input", { id: "draft-minutes", type: "number", inputmode: "numeric", required: true,
     min: 1, max: 60, step: 1, value: draft ? draft.max_sleep_seconds / 60 : 1 });
   const status = el("div", { id: "draft-status", role: "status", tabindex: -1, class: "problem" });
+  const machine = machineChoice(draft);
   let saving = false, uncertain = false;
   const save = el("button", { id: "draft-save", type: "submit", class: "primary", text: "Save draft", disabled: !!draft });
   const check = el("button", { id: "draft-check", type: "button", hidden: true, text: "Check saved drafts",
@@ -5374,7 +5493,7 @@ function editDraft(draft) {
     el("div", { class: "with-info" }, el("label", {}, "Maximum pause (minutes)", minutes,
       el("span", { class: "muted", text: "1 to 60 whole minutes. The model may wake earlier." })),
     infoButton("the maximum pause", "The longest pause the model may take. It is told this limit. It is fixed at the first start. The other timing settings are not offered: most would change words the model reads.")),
-    el("div", { id: "draft-machine", class: "with-info" }, el("span", { text: "Machine: none" }), infoButton("the machine",
+    machine ? machine.node : el("div", { id: "draft-machine", class: "with-info" }, el("span", { text: "Machine: none" }), infoButton("the machine",
       "A run prepared here has no virtual machine, only its own memory files. This page cannot give it one.")),
     communication && el("label", {}, "Communication", communication,
       el("span", { class: "muted", text: mailRules ? "Remove message restrictions in Tool permissions before disabling communication." : "Messaging is fixed at first start." })),
@@ -5384,7 +5503,7 @@ function editDraft(draft) {
   const fields = [name, description, minutes, communication].filter(Boolean), original = fields.map((field) => field.value);
   let profiles, initialModel;
   const modelChanged = () => initialModel && model.value !== initialModel;
-  const edited = () => fields.some((field, i) => field.value !== original[i]);
+  const edited = () => !!machine?.changed() || fields.some((field, i) => field.value !== original[i]);
   const changed = () => modelChanged() || edited();
   const clean = () => !saving && check.hidden && !changed();
   // Undefined blocks preparation until verified. Null is the explicit default opening.
@@ -5491,6 +5610,7 @@ function editDraft(draft) {
       return;
     }
     const data = { name: name.value, description: description.value, max_sleep_seconds: Number(minutes.value) * 60 };
+    if (machine) data.machine = machine.value();
     if (communication) {
       if (!modes.includes(communication.value)) return;
       data.communication = communication.value;
@@ -5521,12 +5641,13 @@ function editDraft(draft) {
       saved = await post("/api/run-drafts", data, 10000);
       if (!saved?.draft_id || saved.version !== (data.version || 0) + 1 ||
           !namedAs(saved.name, data.name) || saved.description !== data.description || saved.max_sleep_seconds !== data.max_sleep_seconds ||
-          (communication && saved.communication !== data.communication) ||
+          (communication && saved.communication !== data.communication) || (machine && saved.machine !== data.machine) ||
           (data.draft_id && (data.draft_id !== saved.draft_id || !sameModel(saved, draft) || !sameOptions(saved.options, draft.options) ||
             !sameOptions(saved.tool_policy, draft.tool_policy)))) throw new Error();
     } catch (e) {
       saving = false;
       for (const control of form.elements) control.disabled = false;
+      machine?.lock();
       status.className = "problem";
       uncertain = !e.refused;
       check.hidden = !uncertain && e.status !== 409;

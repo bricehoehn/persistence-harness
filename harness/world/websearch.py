@@ -10,6 +10,11 @@ With no site named, the first two are asked (DEFAULT_SITES). Stack Overflow
 is asked only when named: asked every time, it filled a third of every page of
 results with programming questions, whatever was searched for.
 
+With sites chosen (`WebSearch.of`, the setting search_sites) those are the only sites
+offered and all of them are asked. Wikipedia is then asked at most once in
+CHOSEN_WIKIPEDIA_GAP_SECONDS, and the model is told that it is an encyclopedia,
+in the tool's description and where it gives fewer results than were wanted.
+
 A site that fails, or that the harness no longer asks this month, is reported
 with the plain fact; the others are still asked. Titles and passages are the
 sites' own text: the caller cleans and quotes them as it does any web text.
@@ -30,7 +35,7 @@ import html
 import json
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from http import HTTPStatus
 from typing import Any, Callable, Optional, Protocol
 from urllib.parse import quote, urlencode
@@ -46,6 +51,8 @@ REFUSED_FIRST_SECONDS = 600
 REFUSED_LONGEST_SECONDS = 6 * 3600
 ODD_ANSWER_SECONDS = 600
 KEPT_SECONDS = 600
+
+CHOSEN_WIKIPEDIA_GAP_SECONDS = 6.0
 REFUSING_STATUS = (403, 429)
 EMPTY_PAGE = "it answered with an empty page"
 WEB_PAGE = "it answered with a web page instead of results"
@@ -169,6 +176,8 @@ class Source:
 
     pages: bool = True
 
+    about: str = ""
+
 
 SOURCES = (
     Source("mwmbl.org", mwmbl_url, parse_mwmbl, MWMBL_MONTHLY_LIMIT, 1.0, pages=False),
@@ -176,6 +185,29 @@ SOURCES = (
     Source("stackoverflow.com", stackoverflow_url, parse_stackoverflow),
 )
 DEFAULT_SITES = ("mwmbl.org", "en.wikipedia.org")
+
+_CHOSEN = {
+    "en.wikipedia.org": {
+        "min_gap_seconds": CHOSEN_WIKIPEDIA_GAP_SECONDS,
+        "about": "an encyclopedia",
+    }
+}
+
+
+def _few(source: Source, found: int, wanted: int, page: int) -> str:
+    """The harness's own words under a first page that came back short, or ""."""
+    if not source.about or page > 1 or found >= wanted:
+        return ""
+    if not found:
+        return (
+            f"{source.site} is {source.about}: finding nothing there says nothing about "
+            f"the rest of the web"
+        )
+    results = "result" if found == 1 else "results"
+    return (
+        f"{source.site} held only {found} {results} for these words; it is {source.about}, "
+        f"not a search of the whole web"
+    )
 
 
 def _month(ts: float, tz: str = "UTC") -> str:
@@ -220,6 +252,26 @@ class WebSearch:
         self.sites = tuple(self.sources)
         self.limits = " ".join(f"{s.site} is asked at most {s.monthly_limit:,} times a month."
                                for s in sources if s.monthly_limit)
+        if all(self.sources[name].about for name in default):
+
+            said = [
+                f"{name} is {self.sources[name].about}: this searches its articles, "
+                f"not the whole web."
+                for name in default
+            ]
+            self.limits = " ".join([self.limits, *said]).strip()
+
+    @classmethod
+    def of(cls, fetcher: Fetcher, only: tuple[str, ...], **more: Any) -> WebSearch:
+        """With no `only`, the usual search. Else only those sites are offered, and all of
+        them are asked when none is named (a name that is no source raises ValueError)."""
+        if not only:
+            return cls(fetcher, **more)
+        known = {s.site: s for s in SOURCES}
+        sources = tuple(
+            replace(known[name], **_CHOSEN.get(name, {})) for name in only if name in known
+        )
+        return cls(fetcher, sources=sources, default=tuple(only), **more)
 
     def keep_counts_in(self, counts: Counts) -> None:
         """Count the requests of each month here from now on (the life's store)."""
@@ -255,7 +307,13 @@ class WebSearch:
         self._prune(now)
         kept = self._kept.get((source.site, query, page))
         if kept is not None and 0 <= now - kept[0] < KEPT_SECONDS:
-            return KeptResults(source.site, list(kept[1]), read_at=kept[0], page=page)
+            return KeptResults(
+                source.site,
+                list(kept[1]),
+                read_at=kept[0],
+                page=page,
+                note=_few(source, len(kept[1]), self.per_site, page),
+            )
         held = self._held(source, now)
         if held:
             return SiteResults(source.site, [], held)
@@ -296,7 +354,9 @@ class WebSearch:
             hits = hits[start:]
         hits = hits[:self.per_site]
         self._kept[(source.site, query, page)] = (self.clock(), hits)
-        return SiteResults(source.site, list(hits), page=page)
+        return SiteResults(
+            source.site, list(hits), page=page, note=_few(source, len(hits), self.per_site, page)
+        )
 
 
 

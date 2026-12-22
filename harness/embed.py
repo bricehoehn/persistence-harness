@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import shutil
 import tempfile
@@ -9,6 +10,21 @@ from pathlib import Path
 from typing import Optional, Protocol
 
 import numpy as np
+
+
+
+
+os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
+os.environ["ORT_DISABLE_TELEMETRY"] = "1"
+
+
+def _no_reports() -> None:
+    """Switch off onnxruntime's usage reports (on Windows, events that Windows' diagnostics
+    service may send on), before a model is made. One first event may be written by the
+    import itself."""
+    import onnxruntime
+
+    onnxruntime.disable_telemetry_events()
 
 
 class Embedder(Protocol):
@@ -97,6 +113,7 @@ class FastEmbedder:
 
     def __init__(self, model: str = "mixedbread-ai/mxbai-embed-large-v1",
                  cache_dir: Optional[Path] = None, arena: bool = False, batch: int = BATCH):
+        _no_reports()
         from fastembed import TextEmbedding
         self.name = model
         self.batch = batch

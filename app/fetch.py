@@ -1,29 +1,34 @@
 """The application's one downloader: the parts named in parts.json, checked before use.
 
-Nothing is loaded without a call that names the part. A file gets its final name only after
+Nothing is loaded without a call that names the part. Files are only put into, and used from,
+folders no other user of the PC can change. A file gets its final name only after
 its size and hash (or, for the one part whose maker replaces it, Microsoft's signature) are
 right. Unfinished files are "<name>.part" and go on where they stopped. Nothing here runs a
 file, and only checked archives are unpacked. No setup code is needed by a run or a stop.
 
     fetch_part("llama-cpu", folder)      the files of one part, checked
     needed_bytes(ids, folder)            what is still to be loaded, for the space check
-    verified("7zip", folder)             check again, right before a file is used
+    with verified("7zip", folder) as paths:  checked again and unchangeable while in use
     unpack_zip("llama-cpu", folder, to)  checked archive to a folder
-    adopt("model-q4", name, have, folder) take a file the user already has, if it is the same
+    adopt("model-q4", where, folder)     use a file the user already has where it lies
+    forget("model-q4", folder)           stop using it; it can then be loaded
 """
 
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import hashlib
 import ipaddress
 import json
 import os
+import re
 import shutil
 import stat
 import time
 import zipfile
 from collections.abc import Callable
+from ctypes import wintypes
 from dataclasses import dataclass
 from functools import partial
 from http import HTTPStatus
@@ -33,7 +38,10 @@ from urllib.parse import urljoin, urlsplit
 
 import httpx
 
+from app import system
+
 PARTS = Path(__file__).with_name("parts.json")
+IN_PLACE = "in-place.json"
 
 USER_AGENT = "PersistenceHarness/0.1 (application setup)"
 CHUNK = 1 << 20
@@ -41,6 +49,7 @@ MARGIN = 512 * CHUNK
 UNPINNED_LIMIT = 100 * CHUNK
 TRIES_WITHOUT_PROGRESS = 4
 REDIRECTS = 8
+SHARING_VIOLATION = 32
 
 
 class Progress(NamedTuple):
@@ -53,7 +62,7 @@ class Progress(NamedTuple):
 
 class FetchError(Exception):
     """A plain reason. `kind` is one of: unknown-part, space, network, gone, redirect, size,
-    hash, signature, path, busy, other-file, disk, cancelled."""
+    hash, signature, path, folder, busy, missing, other-file, disk, cancelled."""
 
     def __init__(self, kind: str, message: str):
         super().__init__(message)
@@ -104,7 +113,7 @@ def _inside(folder: Path, name: str) -> Path:
     target = folder.joinpath(*safe_name(name))
     if not target.parent.resolve().is_relative_to(folder.resolve()):
         raise FetchError("path", f"{name!r} would leave its folder through a link; refused.")
-    target.parent.mkdir(parents=True, exist_ok=True)
+    _private(target.parent)
     return target
 
 
@@ -131,36 +140,139 @@ def _digest(f, kind: str, tick: Callable[[int], None] = _unwatched) -> str:
     return h.hexdigest()
 
 
-def _check(path: Path, spec: dict, tick: Callable[[int], None] = _unwatched) -> None:
-    """Raise unless the file at `path` is the file `spec` names."""
-    if spec.get("signer"):
-        from app import system
+@contextlib.contextmanager
+def _held(path: Path):
+    """The file open for reading, and nobody can change, replace or delete it meanwhile."""
+    if os.name != "nt":
+        with open(path, "rb") as f:
+            yield f
+        return
+    import msvcrt
 
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateFileW.restype = wintypes.HANDLE
+
+    handle = kernel.CreateFileW(str(path), 0x80000000, 0x1, None, 3, 0x80, None)
+    if handle == wintypes.HANDLE(-1).value:
+        error = ctypes.get_last_error()
+        if error == SHARING_VIOLATION:
+            raise FetchError("busy", f"{Path(path).name} is being written by another program.")
+        raise ctypes.WinError(error)
+    with os.fdopen(msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY), "rb") as f:
+        yield f
+
+
+def _check_open(f, path: Path, spec: dict, tick: Callable[[int], None] = _unwatched) -> None:
+    """Raise unless the open file `f` (at `path`) is the file `spec` names."""
+    if spec.get("signer"):
         signed = system.signature(path)
         if not signed.ok or signed.signer != spec["signer"]:
             raise FetchError(
                 "signature",
-                f"{spec['name']} does not carry a valid signature "
-                f"of {spec['signer']}: {signed.reason}",
+                f"{spec['name']} does not carry a valid signature of "
+                f"{spec['signer']}: {signed.reason}",
+            )
+        name, version = system.file_version(path)
+        lowest = tuple(int(n) for n in spec["min_version"].split("."))
+        if not re.match(spec["product"], name or "") or version < lowest:
+            raise FetchError(
+                "signature",
+                f"{spec['name']} is signed by {spec['signer']} but is not the expected program, "
+                f"version {spec['min_version']} or newer (it says: {name or 'nothing'}).",
             )
         return
     kind, want = _pin(spec)
     if kind is None or not spec.get("size"):
         raise FetchError(
             "hash",
-            f"{spec['name']} has no confirmed hash and size in the list "
-            f"of parts, so it is not used.",
+            f"{spec['name']} has no confirmed hash and size in the list of parts, "
+            f"so it is not used.",
         )
-    if path.stat().st_size != spec["size"]:
+    size = os.fstat(f.fileno()).st_size
+    if size != spec["size"]:
         raise FetchError(
-            "size",
-            f"{spec['name']} has {path.stat().st_size} bytes, not the expected {spec['size']}.",
+            "size", f"{spec['name']} has {size} bytes, not the expected {spec['size']}."
         )
-    with open(path, "rb") as f:
-        if _digest(f, kind, tick) != want:
-            raise FetchError(
-                "hash", f"{spec['name']} is not the maker's file: its {kind} does not match."
-            )
+    f.seek(0)
+    if _digest(f, kind, tick) != want:
+        raise FetchError(
+            "hash", f"{spec['name']} is not the maker's file: its {kind} does not match."
+        )
+
+
+def _check(path: Path, spec: dict, tick: Callable[[int], None] = _unwatched) -> None:
+    with _held(path) as f:
+        _check_open(f, path, spec, tick)
+
+
+def _private(folder: Path) -> Path:
+    try:
+        return system.private_folder(folder)
+    except system.PrivateError as e:
+        raise FetchError("folder", str(e)) from None
+
+
+
+
+
+def _record(folder: Path) -> dict:
+    try:
+        return json.loads((Path(folder) / IN_PLACE).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except ValueError:
+        raise FetchError("other-file", f"{IN_PLACE} in {folder} is damaged.") from None
+
+
+def _remember(folder: Path, changes: dict) -> None:
+    """Add entries to the record; an entry of None is taken out."""
+    path = Path(folder) / IN_PLACE
+    with _locked(path.with_name(IN_PLACE + ".lock")):
+        entries = {k: v for k, v in {**_record(folder), **changes}.items() if v is not None}
+        half = path.with_name(IN_PLACE + ".part")
+        half.write_text(json.dumps(entries, indent=1), encoding="utf-8")
+        os.replace(half, path)
+
+
+def _entry(f, path: Path, spec: dict) -> dict:
+    now = os.fstat(f.fileno())
+    return {
+        "path": str(path),
+        "size": now.st_size,
+        "mtime_ns": now.st_mtime_ns,
+        "pin": _pin(spec)[1],
+    }
+
+
+@contextlib.contextmanager
+def _ready(folder: Path, spec: dict, tick: Callable[[int], None] = _unwatched):
+    """Yields the path of a checked file, held unchangeable while the block runs. A file in
+    `folder` is hashed each time; one used where it lies only when its size or time changed."""
+    name = spec["name"]
+    local = Path(folder).joinpath(*safe_name(name))
+    used = None if local.is_file() else _record(folder).get(name)
+    path = Path(used["path"]) if used else local
+    if not path.is_file():
+        raise FetchError(
+            "missing",
+            f"The file you chose is no longer there: {path}. Put it back, or choose it again."
+            if used
+            else f"{name} is not there.",
+        )
+    with _held(path) as f:
+        if not used:
+            _check_open(f, path, spec, tick)
+        elif _entry(f, path, spec) != used:
+            try:
+                _check_open(f, path, spec, tick)
+            except FetchError as e:
+                if e.kind == "cancelled":
+                    raise
+                raise FetchError(
+                    e.kind, f"The file you chose has changed since it was checked: {path}. {e}"
+                ) from None
+            _remember(folder, {name: _entry(f, path, spec)})
+        yield path
 
 
 
@@ -186,7 +298,7 @@ def check_space(folder: Path, need: int, usage=shutil.disk_usage) -> None:
 
 def _missing(spec: dict, folder: Path) -> int:
     final = Path(folder).joinpath(*safe_name(spec["name"]))
-    if final.is_file():
+    if final.is_file() or spec["name"] in _record(folder):
         return 0
     size = spec.get("size") or UNPINNED_LIMIT
     part = final.with_name(final.name + ".part")
@@ -398,21 +510,30 @@ def _download(client, spec: dict, part: Path, tick, hooks: Hooks) -> None:
                 raise
 
 
+def _ticker(part_id: str, spec: dict, hooks: Hooks, stage: str):
+    def tick(done):
+        if hooks.cancel():
+            raise FetchError(
+                "cancelled",
+                "Stopped on request. An unfinished download is kept and goes on from there.",
+            )
+        hooks.progress(Progress(part_id, spec["name"], done, spec.get("size"), stage))
+
+    return tick
+
+
 def _fetch_file(client, part_id: str, spec: dict, folder: Path, hooks: Hooks) -> Path:
     final = _inside(folder, spec["name"])
     size = spec.get("size")
+    used = not final.exists() and spec["name"] in _record(folder)
 
     def tick(stage):
-        def inner(done):
-            if hooks.cancel():
-                raise FetchError(
-                    "cancelled",
-                    "Stopped on request. The unfinished file is kept "
-                    "and the download goes on from there.",
-                )
-            hooks.progress(Progress(part_id, spec["name"], done, size, stage))
+        return _ticker(part_id, spec, hooks, stage)
 
-        return inner
+    if used:
+        with _ready(folder, spec, tick("check")) as path:
+            hooks.progress(Progress(part_id, spec["name"], path.stat().st_size, size, "done"))
+            return path
 
     with _locked(final.with_name(final.name + ".lock")):
         if final.exists():
@@ -442,8 +563,8 @@ def fetch_part(
     part, hooks = _part(part_id, parts), hooks or Hooks()
     folder = Path(folder)
     check_space(folder, sum(_missing(s, folder) for s in part["files"]), hooks.usage)
+    _private(folder)
     try:
-        folder.mkdir(parents=True, exist_ok=True)
 
         with httpx.Client(
             follow_redirects=False,
@@ -455,38 +576,74 @@ def fetch_part(
         raise FetchError("disk", f"The file could not be written: {e.strerror or e}.") from None
 
 
-def verified(part_id: str, folder: Path, parts: dict | None = None) -> list[Path]:
-    """The files of a part, checked again now. Call this right before one is run or read."""
-    paths = []
-    for spec in _part(part_id, parts)["files"]:
-        path = Path(folder).joinpath(*safe_name(spec["name"]))
-        if not path.is_file():
-            raise FetchError("other-file", f"{spec['name']} is not there.")
-        _check(path, spec)
-        paths.append(path)
+@contextlib.contextmanager
+def verified(part_id: str, folder: Path, parts: dict | None = None, hooks: Hooks | None = None):
+    """`with verified(...) as paths:` the files of a part, checked now and kept unchangeable
+    until the block ends. Run or read them inside it."""
+    specs, hooks = _part(part_id, parts)["files"], hooks or Hooks()
+    if not Path(folder).is_dir():
+        raise FetchError("missing", f"{folder} is not there.")
+    _private(folder)
+    with contextlib.ExitStack() as held:
+        paths = []
+        for spec in specs:
+            tick = _ticker(part_id, spec, hooks, "check")
+            try:
+                paths.append(held.enter_context(_ready(folder, spec, tick)))
+            except OSError as e:
+                raise FetchError("disk", f"{spec['name']}: {e.strerror or e}.") from None
+        yield paths
+
+
+def _sources(specs: list, source: Path) -> dict:
+    """name -> the user's file. `source` is one file, or a folder holding the files of a
+    part under their own names (the pieces of a split model must lie side by side)."""
+    names = [s["name"] for s in specs]
+    if source.is_file() and len(names) == 1:
+        return {names[0]: source}
+    base = source
+    if source.is_file():
+        if source.name not in names:
+            raise FetchError("other-file", f"Choose the files named {', '.join(names)}.")
+        base = source.parent
+    found = {name: base.joinpath(*safe_name(name)) for name in names}
+    lacking = [name for name, path in found.items() if not path.is_file()]
+    if lacking:
+        raise FetchError("missing", f"Not found in {base}: {', '.join(lacking)}.")
+    return found
+
+
+def adopt(
+    part_id: str,
+    source: Path,
+    folder: Path,
+    parts: dict | None = None,
+    hooks: Hooks | None = None,
+) -> list[Path]:
+    """Use files the user already has where they lie: checked, then noted in `folder`,
+    nothing copied. Only exactly the listed files are taken."""
+    specs, hooks = _part(part_id, parts)["files"], hooks or Hooks()
+    folder = _private(folder)
+    found = _sources(specs, Path(source).absolute())
+    entries, paths = {}, []
+    try:
+        for spec in specs:
+            path = found[spec["name"]]
+            local = folder.joinpath(*safe_name(spec["name"]))
+            path = local if local.is_file() else path
+            with _held(path) as f:
+                _check_open(f, path, spec, _ticker(part_id, spec, hooks, "check"))
+                entries[spec["name"]] = None if path == local else _entry(f, path, spec)
+            paths.append(path)
+        _remember(folder, entries)
+    except OSError as e:
+        raise FetchError("disk", f"The file could not be read: {e.strerror or e}.") from None
     return paths
 
 
-def adopt(part_id: str, name: str, source: Path, folder: Path, parts: dict | None = None) -> Path:
-    """Copy a file the user already has into `folder`, only if it is exactly the listed one."""
-    spec = next((s for s in _part(part_id, parts)["files"] if s["name"] == name), None)
-    if spec is None:
-        raise FetchError("unknown-part", f"{part_id} has no file called {name}.")
-    final = _inside(Path(folder), name)
-    if final.exists():
-        _check(final, spec)
-        return final
-    check_space(folder, Path(source).stat().st_size)
-    part = final.with_name(final.name + ".part")
-    with _locked(final.with_name(final.name + ".lock")):
-        shutil.copyfile(source, part)
-        try:
-            _check(part, spec)
-        except FetchError:
-            part.unlink()
-            raise
-        os.replace(part, final)
-    return final
+def forget(part_id: str, folder: Path, parts: dict | None = None) -> None:
+    """No longer use the user's own files of this part. They are not touched."""
+    _remember(_private(folder), {s["name"]: None for s in _part(part_id, parts)["files"]})
 
 
 
@@ -522,31 +679,40 @@ def unpack_zip(
 ) -> list[Path]:
     """Unpack the checked archives of a part into `dest`. Nothing is written unless every
     entry of an archive is harmless and there is room for all of it."""
-    written, hooks = [], hooks or Hooks()
-    for spec in _part(part_id, parts)["files"]:
+    specs, hooks = _part(part_id, parts)["files"], hooks or Hooks()
+    _private(folder)
+    written = []
+    for spec in specs:
         source = Path(folder).joinpath(*safe_name(spec["name"]))
         if not source.is_file():
-            raise FetchError("other-file", f"{spec['name']} is not there.")
-        _check(source, spec)
+            raise FetchError("missing", f"{spec['name']} is not there.")
         try:
-            with zipfile.ZipFile(source) as archive:
-                files = _entries(archive)
-                total = sum(i.file_size for i in files)
-                check_space(dest, total, hooks.usage)
-                Path(dest).mkdir(parents=True, exist_ok=True)
-                done = 0
-                for info in files:
-                    target = _inside(Path(dest), info.filename)
-                    half = target.with_name(target.name + ".unpacking")
-                    half.unlink(missing_ok=True)
-                    with archive.open(info) as src, open(half, "xb") as out:
-                        shutil.copyfileobj(src, out, CHUNK)
-                    os.replace(half, target)
-                    written.append(target)
-                    done += info.file_size
-                    hooks.progress(Progress(part_id, info.filename, done, total, "unpack"))
+
+            with _held(source) as f:
+                _check_open(f, source, spec)
+                f.seek(0)
+                with zipfile.ZipFile(f) as archive:
+                    written += _extract(archive, part_id, Path(dest), hooks)
         except zipfile.BadZipFile as e:
             raise FetchError("hash", f"{spec['name']} is damaged: {e}.") from None
         except OSError as e:
             raise FetchError("disk", f"Unpacking failed: {e.strerror or e}.") from None
+    return written
+
+
+def _extract(archive: zipfile.ZipFile, part_id: str, dest: Path, hooks: Hooks) -> list[Path]:
+    files = _entries(archive)
+    total, done, written = sum(i.file_size for i in files), 0, []
+    check_space(dest, total, hooks.usage)
+    _private(dest)
+    for info in files:
+        target = _inside(dest, info.filename)
+        half = target.with_name(target.name + ".unpacking")
+        half.unlink(missing_ok=True)
+        with archive.open(info) as src, open(half, "xb") as out:
+            shutil.copyfileobj(src, out, CHUNK)
+        os.replace(half, target)
+        written.append(target)
+        done += info.file_size
+        hooks.progress(Progress(part_id, info.filename, done, total, "unpack"))
     return written

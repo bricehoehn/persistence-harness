@@ -38,6 +38,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 
 sys.path[:0] = [str(HERE), str(HERE.parent)]
+private = importlib.import_module("private")
 winproc = importlib.import_module("winproc")
 write_initrd = importlib.import_module("make_initrd").write_initrd
 
@@ -129,6 +130,14 @@ def _check_dvd(build: Build, cancelled: Callable[[], bool]) -> None:
             digest.update(block)
     if digest.hexdigest() != build.sha512.lower():
         raise BuildError("The Debian disc image is not the expected one (its SHA-512 differs).")
+
+
+def _private(folder: Path) -> None:
+    """The machine folder holds programs that run: nobody else may be able to change them."""
+    try:
+        private.private_folder(folder)
+    except private.PrivateError as error:
+        raise BuildError(str(error)) from None
 
 
 
@@ -286,7 +295,7 @@ def install(
     """Build the machine and return its clean disk. BuildError: nothing usable was made.
     step is told what goes on; cancelled is asked about once a second."""
     _check(build)
-    build.machine.mkdir(parents=True, exist_ok=True)
+    _private(build.machine)
     with _alone(build.machine):
         _check(build)
         _clear(build.work)
@@ -308,6 +317,7 @@ def unpack_qemu(seven_zip_msi: Path, installer: Path, target: Path) -> None:
     """QEMU without its installer (that one asks for an administrator): Windows unpacks the
     7-Zip package without installing it, 7-Zip unpacks QEMU. The caller has checked both files.
     target appears only when complete."""
+    _private(target.parent)
     part = target.with_name(target.name + ".part")
     _clear(part)
     part.mkdir(parents=True)

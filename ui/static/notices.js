@@ -4,10 +4,14 @@
 
 const UNCONFIRMED = [[/model is not known to be stopped|process whose command line could not be read/, "model"],
   [/machine is not known to be frozen/, "VM"], [/internet is not known to be cut/, "internet"],
-  [/life was not stopped or checked/, "run"], [/could not be counted|its marks could not be written|count or mark could not be confirmed/, "protection against a new start"]];
+  [/life was not stopped or checked/, "run"], [/could not be counted|its marks could not be written|count or mark could not be confirmed/, "protection against a new start"],
+  [/where the model's machine is could not be verified/, "which VM belongs to the run could not be checked"],
+  [/a machine that nothing named to this stop was on/, "another VM was on or may still be on"]];
+// (Alone, these two come under "NOT EVERYTHING IS KNOWN TO BE STOPPED".)
+const VM_UNSURE = new RegExp(UNCONFIRMED.slice(-2).map(([found]) => found.source).join("|"));
 
 function emergencyWords(text) {
-  if (/NOT EVERYTHING IS STOPPED/.test(text)) {
+  if (/NOT EVERYTHING IS STOPPED/.test(text) || VM_UNSURE.test(text)) {
     const open = UNCONFIRMED.filter(([found]) => found.test(text)).map(([, words]) => words);
     return { urgent: true, text: "Emergency stop: NOT everything stopped" + (open.length ? ` (${open.join(", ")}).` : ".") };
   }

@@ -520,8 +520,8 @@ class Life:
     def name(self) -> str:
         """What the owner calls this run. A run of a library goes by its name there, read again only
         after a change there: a prepared or branched run's folder is only an identifier, and the
-        first run of a storage lies wherever it was. Never waited for, as
-        the answer to a stop names the run too: until then the last one."""
+        first run of a storage lies wherever it was. Never waited for, as the answer to a stop names
+        the run too: until then the last one."""
         found = _MANAGED_RUN.fullmatch(self.folder.name)
         if self.initial_of:
             registry, where, key = self.initial_of, "kind='initial'", ()

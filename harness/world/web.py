@@ -35,6 +35,8 @@ SHELL_BYTES_FOR_PAGES = 4_300_000
 USER_AGENT = "automated-client/1.0"
 
 
+
+
 PROXY_REASON_SECONDS = 5
 PROXY_REASON_BYTES = 4_000
 PROXY_REASON_CHARS = 300
@@ -210,6 +212,8 @@ class SiteResults:
 
     failure_quoted: str = ""
 
+    note: str = ""
+
 
 class SearchEngine(Protocol):
     site: str
@@ -336,14 +340,16 @@ def _whole_size(facts_text: str, token: str, facts: dict) -> Optional[int]:
     return int(length) if length.isdigit() and len(length) < 16 else None
 
 
-def proxy_reason_command(proxy: str, target: str, token: str) -> str:
+def proxy_reason_command(proxy: str, target: str, token: str, agent: str = "") -> str:
     """The shell command that asks the proxy again for a tunnel to `target`
     (host:port) and prints its answer: curl keeps the text of a refused tunnel
     to itself, and the proxy puts its reason there."""
-    return (f"echo {token}; curl -q -sS --noproxy '*' --max-time {PROXY_REASON_SECONDS} "
-            f"--max-filesize {PROXY_REASON_BYTES} -A {shlex.quote(USER_AGENT)} -X CONNECT "
-            f"--request-target {shlex.quote(target)} -H {shlex.quote('Host: ' + target)} "
-            f"-w '\\n{token} end %{{http_code}}\\n' -- {shlex.quote(proxy.rstrip('/') + '/')}")
+    return (
+        f"echo {token}; curl -q -sS --noproxy '*' --max-time {PROXY_REASON_SECONDS} "
+        f"--max-filesize {PROXY_REASON_BYTES} -A {shlex.quote(agent or USER_AGENT)} -X CONNECT "
+        f"--request-target {shlex.quote(target)} -H {shlex.quote('Host: ' + target)} "
+        f"-w '\\n{token} end %{{http_code}}\\n' -- {shlex.quote(proxy.rstrip('/') + '/')}"
+    )
 
 
 def _tunnel_target(url: str) -> str:
@@ -378,6 +384,8 @@ class CurlFetcher:
     (`through_tunnel`); `tell_owner` is given a line for the owner when something else does,
     and returns False when it could not be written (the same line is then told again)."""
 
+    agent = ""
+
     def __init__(self, shell: Shell, max_bytes: int = MAX_PAGE_BYTES, timeout: float = 45,
                  proxy: str = "", tell_owner: Callable[[str], Optional[bool]] = lambda text: None):
         self.shell = shell
@@ -398,7 +406,13 @@ class CurlFetcher:
                                       self.timeout + 15, login=False, **as_own(self.shell))
 
     def _curl(self, url: str, token: str) -> str:
-        return curl_command(url, token, self.max_bytes, self.timeout, self.proxy)
+        command = curl_command(url, token, self.max_bytes, self.timeout, self.proxy)
+        if not self.agent:
+            return command
+
+        return command.replace(
+            f"-A {shlex.quote(USER_AGENT)} ", f"-A {shlex.quote(self.agent)} ", 1
+        )
 
     def _checked(self, command: str, token: str) -> str:
         """`command` as it is sent: through `through_tunnel` with the harness's own account."""
@@ -537,8 +551,11 @@ class CurlFetcher:
             return False
         token = secrets.token_hex(8)
         try:
-            result = self._run(proxy_reason_command(self.proxy, "0.0.0.0:9", token), token,
-                               PROXY_REASON_SECONDS + 15)
+            result = self._run(
+                proxy_reason_command(self.proxy, "0.0.0.0:9", token, self.agent),
+                token,
+                PROXY_REASON_SECONDS + 15,
+            )
         except NotTheTunnel as e:
             if e.holder in ("", "own"):
                 return False
@@ -552,8 +569,11 @@ class CurlFetcher:
     def _proxy_reason(self, target: str) -> str:
         token = secrets.token_hex(8)
         try:
-            result = self._run(proxy_reason_command(self.proxy, target, token), token,
-                               PROXY_REASON_SECONDS + 15)
+            result = self._run(
+                proxy_reason_command(self.proxy, target, token, self.agent),
+                token,
+                PROXY_REASON_SECONDS + 15,
+            )
         except (MachineUnreachable, CommandTooLong, NotTheTunnel):
             return ""
         if _unconfirmed(result):

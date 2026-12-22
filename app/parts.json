@@ -396,6 +396,8 @@
      "size": null,
      "sha256": null,
      "signer": "Microsoft Corporation",
+     "product": "Microsoft Visual C\\+\\+ .*Redistributable \\(x64\\)",
+     "min_version": "14.44",
      "hash_from": "open: the maker's permanent address always gives the newest file, so no hash or size is pinned; Microsoft's signature is checked instead"
     }
    ]

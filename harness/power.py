@@ -91,6 +91,7 @@ import threading
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, fields, replace
+from functools import partial
 from pathlib import Path, PureWindowsPath
 from typing import NamedTuple, Optional
 
@@ -2700,6 +2701,7 @@ def cut_again(vm: Optional[VmPaths], before: Before,
 
 
 PLACE_FILE = "the place file"
+UNNAMED = "a machine that nothing named"
 FAILED_WORDS = {
     "the life": ("the folder given holds no life, so the model's life was not stopped or checked"),
     "the marks": "nothing keeps the model from being started again (its marks could not "
@@ -2710,6 +2712,7 @@ FAILED_WORDS = {
     "the model": "the model is not known to be stopped",
     "the model's machine": "the model's machine is not known to be frozen",
     PLACE_FILE: "where the model's machine is could not be verified",
+    UNNAMED: "a machine that nothing named to this stop was on, or could not be ruled out",
 }
 
 
@@ -2768,7 +2771,7 @@ def overall(results: list[tuple[str, bool, str]]) -> str:
 
     head = (
         "NOT EVERYTHING IS KNOWN TO BE STOPPED: "
-        if all(f[0] == PLACE_FILE or _unread_only(*f) for f in failed)
+        if all(f[0] in (PLACE_FILE, UNNAMED) or _unread_only(*f) for f in failed)
         else "NOT EVERYTHING IS STOPPED: "
     )
     return (head + "; ".join(UNREAD_WORDS if _unread_only(n, t) else FAILED_WORDS[n]
@@ -3036,9 +3039,8 @@ def emergency_stop(s: Settings, vm: Optional[VmPaths] = None, *,
 
 
 
-    machine_failures = []
+    machine_failures, uncounted_others = [], []
     other_lives: list[_OtherLife] = []
-    uncounted_others: list[Path] = []
     marked = [] if unmarked else [s.data_dir.parent]
     try:
         listed = listed_harnesses()
@@ -3117,6 +3119,9 @@ def emergency_stop(s: Settings, vm: Optional[VmPaths] = None, *,
         if other.vm is not None:
             step(f"3. the machine of the life in {other.folder}",
                  lambda o=other: _under_lock(o.s, o.vm, lambda: freeze_machine(o.vm)))
+    machine_failures += _stop_unnamed_machines(
+        [vm, *(o.vm for o in other_lives)], machine_mark, find, say, sleep
+    )
 
 
 
@@ -3915,8 +3920,7 @@ def machine_stop(vm: Optional[VmPaths], root: Path, say: Callable[[str], None] =
     machine. No life's mark is written and no ALERT.txt line (no life is known); model servers
     running are reported, never ended (none can be told to be a life's without its record).
     Returns whether every step and check passed."""
-    when = log_time()
-    stop_id = os.urandom(8).hex()
+    mark = f"emergency stop at {log_time()} (no life named)\nid {os.urandom(8).hex()}\n"
     tests_note, tests_only = _tests_lines()
     if tests_note:
         say(tests_note)
@@ -3949,8 +3953,7 @@ def machine_stop(vm: Optional[VmPaths], root: Path, say: Callable[[str], None] =
                 failed.append(f"the model's machine's stop count could not be raised ({e}): its mark is "
                               f"written as uncounted, which no start takes back")
             try:
-                write_held(vm.mark, f"emergency stop at {when} (no life named)\nid {stop_id}\n"
-                           + ("" if counted else f"{UNCOUNTED}\n"))
+                write_held(vm.mark, mark + ("" if counted else f"{UNCOUNTED}\n"))
             except OSError as e:
                 failed.append(f"the model's machine's mark could not be written ({e})")
                 checks.append(("the marks", False, "NOT MARKED: the model's machine's emergency mark could "
@@ -3975,6 +3978,7 @@ def machine_stop(vm: Optional[VmPaths], root: Path, say: Callable[[str], None] =
         found = None
     if found is None or found:
         step("2d. every harness found by its command line", lambda: end_harnesses(found, []))
+    checks += _stop_unnamed_machines([vm], mark, find, say, sleep)
     if vm is not None:
         ok, text = _settled(lambda: check_internet(vm, before, find=find), sleep)
         checks.append(("the model's internet", ok, text))
@@ -4126,34 +4130,91 @@ def _machine_unnamed(root: Path) -> VmPaths | None:
     return VmPaths.at(root) if root.is_dir() else None
 
 
-def _supervised_machine() -> VmPaths | None:
-    """The one machine that this copy's vm\\supervise.py keeps on, folder and port, by that
-    process's own command line: for a stop while the place file cannot be read. None when there is
-    none, more than one, or anything unclear."""
+def _supervised(row: dict, known: Sequence[VmPaths | None]) -> VmPaths | None:
+    """The machine that a process keeps on as this copy's vm\\supervise.py, folder and port, by its
+    command line. None: it is not that program, its machine is in `known`, or (in the tests) not
+    one of theirs. ValueError: it is that program, and which machine it keeps on is not clear."""
+    argv = command_arguments(str(row.get("CommandLine") or ""), strict=True)
     script = os.path.normcase(PROJECT / "vm" / "supervise.py")
-    test = _test_folder()
-    found = set()
-    for row in _process_rows(["python.exe"]) or []:
-        with contextlib.suppress(OSError, ValueError, TypeError, IndexError):
-            argv = command_arguments(row["CommandLine"], strict=True)
-            root = Path(argv[3])
-            program = os.path.normcase(root / "egress-python" / "python.exe")
-            ports = re.findall(
-                r"hostfwd=tcp:127\.0\.0\.1:([1-9][0-9]{0,4})-:22(?![0-9])", " ".join(argv[4:])
-            )
-            if (
-                argv[1] == "-I"
-                and os.path.normcase(argv[2]) == script
-                and os.path.normcase(argv[0]) == program
-                and os.path.normcase(row["ExecutablePath"]) == program
-                and len(ports) == 1
-                and (test is None or _inside(root, test))
-            ):
-                found.add((root, int(ports[0])))
-    if len(found) != 1:
+    if not argv[3:] or argv[1] != "-I" or os.path.normcase(argv[2]) != script:
         return None
-    ((root, port),) = found
-    return replace(VmPaths.at(root), ssh_port=port)
+    vm, test = VmPaths.at(Path(argv[3])), _test_folder()
+    if any(_same_machine(vm, k) for k in known) or not (test is None or _inside(vm.root, test)):
+        return None
+    ports = re.findall(
+        r"hostfwd=tcp:127\.0\.0\.1:([1-9][0-9]{0,4})-:22(?![0-9])", " ".join(argv[4:])
+    )
+    program = os.path.normcase(vm.python_exe)
+    ran = {os.path.normcase(argv[0]), os.path.normcase(str(row.get("ExecutablePath") or ""))}
+    if ran != {program} or len(ports) != 1:
+        raise ValueError
+    return replace(vm, ssh_port=int(ports[0]))
+
+
+def _supervised_machines(known: Sequence[VmPaths | None] = ()) -> tuple[list[VmPaths], str]:
+    """Every machine that this copy's vm\\supervise.py keeps on, but for those in `known`, and what
+    could not be told ("" when nothing). Only looks, and never raises."""
+    found: dict[str, VmPaths] = {}
+    unclear = []
+    try:
+        rows = _process_rows(["python.exe"])
+        if rows is None:
+            return [], "the processes could not be listed"
+        for row in rows:
+            try:
+                if vm := _supervised(row, known):
+                    found[os.path.normcase(vm.root)] = vm
+            except Exception:
+                unclear.append(
+                    f"which machine process {row.get('ProcessId')} keeps on could not be told"
+                )
+    except Exception as e:
+        unclear.append(f"the processes could not be looked at ({type(e).__name__})")
+    return list(found.values()), "; ".join(unclear)
+
+
+def _supervised_machine() -> VmPaths | None:
+    """The only machine kept on, for a stop while the place file cannot be read. None when there is
+    none or more than one: `_stop_unnamed_machines` goes to every one of them."""
+    found, _ = _supervised_machines()
+    return found[0] if len(found) == 1 else None
+
+
+def _stop_unnamed_machines(known, mark: str, find, say, sleep) -> list[tuple[str, bool, str]]:
+    """Machines kept on by this copy that nothing named to this stop (`known`: those it stops): the
+    place file may name another folder than the machine that is on, or the run may have none. Each
+    is marked, cut off and frozen as another life's is. The stop then never ends as "stopped".
+    Called only once the known machine is dealt with, so that it is never waited for."""
+    machines, unclear = _supervised_machines(known)
+    checks = [(UNNAMED, False, f"NOT KNOWN: {unclear}")] if unclear else []
+    looks = []
+    for vm in machines:
+        where = f"the machine in {vm.root}, which nothing named to this stop"
+        try:
+            before = Before(proxy_records(vm), qemu=qemu_pid(vm))
+        except Exception:
+            before = Before([])
+        steps = (
+            ("marks", lambda vm=vm: (True, _mark_other_machine(vm, mark) or "written")),
+            ("way out", partial(cut_way_out, vm, find)),
+            ("machine", partial(_under_lock, None, vm, partial(freeze_machine, vm))),
+        )
+        for name, do in steps:
+            try:
+                say(f"3b. {where}: {name}: {do()[1]}")
+            except Exception as e:
+                say(f"3b. {where}: {name}: failed: {type(e).__name__}: {e}")
+        checks.append((UNNAMED, False, f"NOT KNOWN: {where}, was on"))
+        looks += (
+            ("the model's internet", where, partial(check_internet, vm, before, find=find)),
+            ("the model's machine", where, partial(check_machine, vm, before)),
+        )
+    for name, where, look in looks:
+        passed, text = _settled(look, sleep)
+        checks.append((name, passed, f"{text} ({where})"))
+    for name, _, text in checks:
+        say(f"check, {name}: {text}")
+    return checks
 
 
 def _named_machine(folder: Path) -> VmPaths | None:
@@ -4178,8 +4239,10 @@ def _kept_on(vm: VmPaths | None) -> VmPaths | None:
     out (folder, port) comes from the machine that is kept on."""
     if vm is None or not place.HERE.problem:
         return vm
-    on = _supervised_machine()
-    return on if on and (vm.root == VM_RUN.parent or _same_machine(on, vm)) else vm
+    machines, _ = _supervised_machines()
+    if vm.root == VM_RUN.parent:
+        return machines[0] if len(machines) == 1 else vm
+    return next((on for on in machines if _same_machine(on, vm)), vm)
 
 
 def place_doubt(vm: VmPaths | None) -> str:

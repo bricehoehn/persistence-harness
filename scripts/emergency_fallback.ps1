@@ -7,6 +7,8 @@ the model's machine's supervisor write, and, to freeze the model's machine, the 
 vm\qmp.py (no harness code). Where the machine and its programs are comes from the place file
 (vm\place.ps1). While that cannot be read, or the life names another machine or port than it, the
 steps go on with what the life's settings and the process list show, and the result is NOT KNOWN.
+Once the machine it was given is dealt with, it looks for any other machine that this copy's
+vm\supervise.py keeps on. Each is cut off and frozen as well, and the result is then NOT KNOWN.
 
 Each step on its own, in this order, as the Python stop does: (0) the marks that keep
 everything stopped (the life's emergency mark, the stop request "now", the model's machine's
@@ -367,12 +369,12 @@ if ($Life -and -not $scopeProblems) {
 $defaultMachine = [string]$Place['machine']
 $defaultPort = [string]$Place['ssh port']
 function Get-ActiveMachineRoot([string[]]$Lines) {
-    # Recognize only the documented setting shapes. Remove complete server_args
-    # string lists (the one managed list) before testing individual lines.
+    # Recognize only the documented setting shapes. Remove complete string lists
+    # (server_args, search_sites) before testing individual lines.
     # Unsupported syntax must never imply that an address was omitted.
     $argumentList = @'
 (?mx)
-^[ \t]*server_args[ \t]*=[ \t]*\[
+^[ \t]*(?:server_args|search_sites)[ \t]*=[ \t]*\[
 (?:[ \t\n]|\#[^\n]*\n)*
 (?:
     (?:"(?:[^"\\\n]|\\.)*"|'[^'\n]*')
@@ -384,20 +386,25 @@ function Get-ActiveMachineRoot([string[]]$Lines) {
     $scalar = @'
 (?x)
 ^[ \t]*(?!(?:world|vm_qmp_address|server_args)\b)
-(?:from_next_context[ \t]*\.[ \t]*)?[A-Za-z_][A-Za-z_0-9]*[ \t]*=[ \t]*
+(?:(?:from_next_context|tool_policy)[ \t]*\.[ \t]*)?[A-Za-z_][A-Za-z_0-9]*[ \t]*=[ \t]*
 (?:"(?:[^"\\]|\\.)*"|'[^']*'|true|false|[+-]?[0-9][0-9_]*(?:\.[0-9_]+)?(?:[Ee][+-]?[0-9_]+)?)
 [ \t]*(?:\#.*)?$
 '@
     $deferred = '^\s*\[\s*from_next_context\s*\]\s*(#.*)?$'
     $plain = [regex]::Replace(($Lines -join "`n"), $argumentList, '')
     $world = $false
+    $none = $false
+    $read = $false
     $address = ''
     foreach ($line in ($plain -split "`n")) {
         if ($line -match '^\s*(#|$)') { continue }
         if ($line -cmatch $deferred) { break }
         if ($line -cmatch '^\s*world\s*=\s*(?:"vm"|''vm'')\s*(#.*)?$') {
-            if ($world) { return }
+            if ($world -or $none) { return }
             $world = $true
+        } elseif ($line -cmatch '^\s*world\s*=\s*(?:"none"|''none'')\s*(#.*)?$') {
+            if ($world -or $none) { return }
+            $none = $true
         } elseif ($line -cmatch '^\s*vm_qmp_address\s*=\s*"((?:[^"\\]|\\\\)+)"\s*(#.*)?$') {
             if ($address) { return }
             $address = $Matches[1].Replace('\\', '\')
@@ -405,27 +412,37 @@ function Get-ActiveMachineRoot([string[]]$Lines) {
             if ($address) { return }
             $address = $Matches[1]
         } elseif ($line -cnotmatch $scalar) { return }
+        $read = $true
     }
+    # Every line was recognized and none names a machine: the setting's own default is "none".
+    if ($read -and -not $world -and ($none -or -not $address)) { return 'none' }
     if (-not $world) { return }
     if (-not $address) { return $defaultMachine }
     if ($address -notmatch '^[a-z]:[\\/].+[\\/]run[\\/]qmp\.sock$') { return }
     return [IO.Path]::GetDirectoryName([IO.Path]::GetDirectoryName($address))
 }
 
-function Get-SupervisedMachine {
-    # The one machine this copy's vm\supervise.py keeps on, by that process's own command line, for
-    # a stop while the place file cannot be read. Nothing when there is none, or more than one.
+$script:UnclearMachines = @()
+function Get-SupervisedMachines([string[]]$Known) {
+    # Every machine this copy's vm\supervise.py keeps on (Root, Port) but those in $Known, by that
+    # process's own command line. What could not be told goes into $script:UnclearMachines.
+    $script:UnclearMachines = @()
     $script = [regex]::Escape((Join-Path (Split-Path $PSScriptRoot -Parent) 'vm\supervise.py'))
-    $form = '\A"?(?<python>[^"]+)"? -I "?' + $script + '"? "?(?<root>[A-Za-z]:\\[^"]+?)"? [01] [01] .*hostfwd=tcp:127\.0\.0\.1:(?<port>[1-9][0-9]{0,4})-:22(?![0-9])'
+    $own = '\A(?:"(?<python>[^"]+)"|(?<python>[^" ]+)) -I "?' + $script + '"? (?:"(?<root>[^"]+)"|(?<root>[^" ]+))(?: |\z)'
+    $rest = ' [01] [01] .*hostfwd=tcp:127\.0\.0\.1:(?<port>[1-9][0-9]{0,4})-:22(?![0-9])'
     $found = @{}
     try {
         foreach ($p in @(Get-CimInstance Win32_Process -Filter "Name='python.exe'" -OperationTimeoutSec 20 -ErrorAction Stop)) {
-            if ([string]$p.CommandLine -notmatch $form) { continue }
-            $python = "$($Matches['root'])\egress-python\python.exe"
-            if ($Matches['python'] -ieq $python -and $p.ExecutablePath -ieq $python) { $found[$Matches['root']] = $Matches['port'] }
+            $line = [string]$p.CommandLine
+            if ($line -notmatch $own) { continue }
+            $root = $Matches['root']; $ran = $Matches['python']; $python = "$root\egress-python\python.exe"
+            if (@($Known | Where-Object { Test-SamePath $_ $root })) { continue }
+            $ports = [regex]::Matches($line, $rest)
+            if ($ports.Count -eq 1 -and $ran -ieq $python -and $p.ExecutablePath -ieq $python) { $found[$root] = $ports[0].Groups['port'].Value }
+            else { $script:UnclearMachines += "which machine process $($p.ProcessId) keeps on could not be told" }
         }
-    } catch { }
-    if ($found.Count -eq 1) { foreach ($root in $found.Keys) { return @{ Root = $root; Port = $found[$root] } } }
+    } catch { $script:UnclearMachines += 'the processes could not be listed' }
+    foreach ($root in $found.Keys) { @{ Root = $root; Port = $found[$root] } }
 }
 
 if ($TestFolder) {
@@ -439,13 +456,14 @@ if ($TestFolder) {
     } else {
         try { $VmRoot = Get-ActiveMachineRoot $settingsLines } catch { $VmRoot = '' }
         if (-not $VmRoot) { $scopeProblems += 'NOT KNOWN: machine selection could not be verified' }
+        elseif ($VmRoot -ceq 'none') { $VmRoot = '' }
     }
 }
 if ($PlaceProblem) {
     $scopeProblems += $PlaceProblem
     if (-not $TestFolder) {
-        $on = Get-SupervisedMachine
-        if ($on -and (-not $VmRoot -or $on.Root -ieq $VmRoot)) { $VmRoot = $on.Root; $defaultMachine = $on.Root; $defaultPort = $on.Port }
+        $on = @(Get-SupervisedMachines @() | Where-Object { -not $VmRoot -or $_.Root -ieq $VmRoot })
+        if ($on.Count -eq 1) { $VmRoot = $on[0].Root; $defaultMachine = $VmRoot; $defaultPort = $on[0].Port }
     }
 } elseif ($VmRoot -and -not $MachineGiven -and $VmRoot -ine $defaultMachine) {
     $scopeProblems += "NOT KNOWN: the life's settings name another machine than the place file"
@@ -1032,11 +1050,36 @@ function Invoke-QmpStop {
     return $false
 }
 
+function Stop-UnnamedMachines {
+    # The machines that nothing named to this stop, only once the known one is dealt with: each is
+    # marked, cut off and frozen as that one was. Returns the problems, never none for one that was on.
+    $others = @(Get-SupervisedMachines @($VmRoot))
+    foreach ($why in $script:UnclearMachines) { "NOT KNOWN: a machine that nothing named to this stop could not be ruled out: $why" }
+    foreach ($m in $others) {
+        # (Every step below reads these names, so they stand for this machine in here only.)
+        $VmRoot = $m.Root; $VmPython = "$VmRoot\egress-python\python.exe"; $RunDir = "$VmRoot\run"
+        $TunnelPorts = @('2222', $m.Port); $Lives = @(); $machinePath = "$VmRoot\emergency-stop.txt"
+        $step = "3b. the machine in $VmRoot, which nothing named to this stop"
+        "NOT KNOWN: a machine was on that nothing named to this stop ($VmRoot)"
+        $gen = "$RunDir\stop-generation"; $n = 0
+        try { $n = [int64](([string](Get-Content $gen -Raw -ErrorAction Stop)).Trim().Split('-')[0]) } catch { }
+        $ok = Write-Mark $gen ("{0}-{1}" -f ($n + 1), [guid]::NewGuid().ToString('N').Substring(0, 8)) 'its stop count'
+        $machineMark = $machineMark.Replace("uncounted $id`n", '') + $(if (-not $ok) { "uncounted $id`n" })
+        $null = Write-EmergencyMark $machinePath $machineMark 'its emergency mark'
+        Stop-Roles @('proxy', 'tunnel') "$step, its way out"
+        if (-not (Invoke-QmpStop)) { Stop-Roles @('qemu') $step }
+        if ($DryRun) { continue }
+        $now = @(Find-Processes | Where-Object { $_.Role -in 'proxy', 'tunnel', 'qemu' })
+        foreach ($p in @($now | Where-Object Role -ne 'qemu')) { "$($p.Role) $($p.ProcessId) of the machine in $VmRoot still runs" }
+        if (@($now | Where-Object Role -eq 'qemu') -and (Get-QmpRunning) -ne $false) { "NOT KNOWN: whether the machine in $VmRoot is frozen could not be confirmed" }
+    }
+}
+
 Say "THE FALLBACK RUNS: the emergency stop in Python was not confirmed. This fallback needs nothing from the harness."
 if ($TestNote) { Say $TestNote }
 if ($PortNote) { Say $PortNote }
 if (-not $VmRoot -and -not $scopeProblems) {
-    Say 'This set-up has no machine.'
+    Say '(no machine: neither the life nor the place file names one)'
 } elseif (-not $VmRoot) {
     Say 'The machine selection is unknown. The independent stop steps continue.'
 } elseif ($Lives.Count -eq 0 -and $Life) {
@@ -1147,6 +1190,7 @@ try {
             if (-not (Invoke-QmpStop)) { Stop-Roles @('qemu') 'again, the model''s machine' }
         }
     }
+    if (-not $TestFolder) { $scopeProblems += @(Stop-UnnamedMachines) }
     # A supervisor of a life stopped here, once no harness of these lives runs (one waiting to
     # start its harness again after a crash, say): ended too, so it is not counted as running
     # (its marks keep it from starting anything; harness\power.py, end_harnesses).
@@ -1184,7 +1228,7 @@ $result = if ($DryRun -and $TestFolder) { "dry run: nothing was done. $problems"
           elseif ($problems -match 'NOT KNOWN' -and $problems -notmatch 'still runs|reports it running|is not there|NOT FROZEN') { $problems }
           elseif ($problems) { 'NOT EVERYTHING IS STOPPED: ' + $problems }
           elseif (-not $counted) { 'NOT EVERYTHING IS STOPPED: the stop could not be counted (its marks are written as uncounted, which no start undoes). To start the model again: first make sure that ' + ($notCounted -join ' and ') + ' can be written (close what holds it open, and take a read-only mark away); then ' + $(if ($Lives.Count) { 'make the emergency stop once more of ' + (@($Lives | ForEach-Object { "the life in $_" }) -join ' and of ') + ' (Emergency stop.cmd for the life LIFE.txt names; for another: .venv\Scripts\python -m harness.owner --life "<its folder>" stop --emergency)' } else { 'run Emergency stop.cmd once more' }) + ': it counts the stop; then Start the model.cmd' }
-          else { 'the model''s way out is cut, the model is not running, and the model''s machine is ' + $(if ($script:PausedAtLastCheck) { 'frozen (QMP, asked again)' } else { 'gone' }) + ' (checked twice, 3 seconds apart: no harness found running)' }
+          else { 'the model''s way out is cut, the model is not running, and the model''s machine is ' + $(if ($script:PausedAtLastCheck) { 'frozen (QMP, asked again)' } elseif (-not $VmRoot) { 'gone (none belongs to it, and this copy keeps none on)' } else { 'gone' }) + ' (checked twice, 3 seconds apart: no harness found running)' }
 if ($problems -match 'NOT KNOWN') { $result += '. Check the processes by hand. For elevation, see Task Manager > Details > Elevated.' }
 Say "FALLBACK RESULT: $result$TestsOnly"
 if (-not $DryRun) {

@@ -4,7 +4,7 @@ import math
 import threading
 from contextlib import contextmanager
 
-from harness.life_folder import lock_held
+from harness.life_folder import harness_running
 
 MAX_DRAIN = 30.0
 STOP_MODEL = "/api/power/stop-model"
@@ -17,7 +17,8 @@ _changed = threading.Condition()
 
 def _idle(life):
     """A returned HTTP response alone does not mean its command has finished."""
-    if not life.mode.live or life.s.world != "none" or lock_held(life.s.lock_path):
+
+    if not life.mode.live or life.s.world != "none" or harness_running(life.s.lock_path):
         return False
     if not life._power_lock.acquire(blocking=False):
         return False

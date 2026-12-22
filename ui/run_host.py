@@ -111,13 +111,14 @@ class RunHost:
 
     def registry_for(self, server: WindowServer) -> RunSelection | None:
         """Owner window only. The caller must also verify the durable route on each request."""
+
+
         try:
-            with self._operation():
-                if self._pending or server is not self._server or server.transition.state != "open":
-                    return None
-                self._binding(server, server.life.folder)
-                return self._registry
-        except ActivationError:
+            if self._pending or server is not self._server or server.transition.state != "open":
+                return None
+            self._binding(server, server.life.folder)
+            return self._registry
+        except Exception:
             return None
 
     def activate(self, source, current_id, version, target_id, *, owner=None) -> WindowServer:

@@ -191,6 +191,10 @@ class _EventSizeError(OSError):
     """The daily event file has no safe append point yet. Keep the pending batch."""
 
 
+class RecordIncomplete(sqlite3.DatabaseError):
+    """A record.db with content and without some of its tables. No kill leaves one."""
+
+
 class AmbiguousRef(FileNotFoundError):
     """More than one copy's reference begins with the start of one given (Record.copy_bytes):
     `refs`, the whole references of the first AMBIGUOUS_SAID of them."""
@@ -1416,7 +1420,9 @@ HISTORY_KEPT = 4 * BROWSER_MAX
 REFUSED_SAID = 20
 COPY_REF = "record.db#"
 B64 = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/="
+
 SCHEMA = """
+BEGIN IMMEDIATE;
 CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
 CREATE TABLE IF NOT EXISTS entries(k TEXT PRIMARY KEY, sig TEXT, rec TEXT, t TEXT, parent TEXT,
                                    ct REAL, seen INTEGER);
@@ -1428,15 +1434,14 @@ CREATE TABLE IF NOT EXISTS job_read(k TEXT PRIMARY KEY, v TEXT, data BLOB);
 CREATE TABLE IF NOT EXISTS job_events(seq INTEGER PRIMARY KEY, e TEXT);
 CREATE TABLE IF NOT EXISTS job_marks(kind TEXT, p TEXT, PRIMARY KEY(kind, p));
 CREATE TABLE IF NOT EXISTS missed_halves(p TEXT PRIMARY KEY, kept INTEGER);
-"""
-
-
-SEEN = """
-BEGIN IMMEDIATE;
+-- The round each entry was last listed in, by the entry's rowid: apart from the entries, so a round
+-- in which nothing changed does not write every entry's whole record again.
 CREATE TABLE IF NOT EXISTS seen(id INTEGER PRIMARY KEY, round INTEGER);
 INSERT OR IGNORE INTO seen SELECT rowid, seen FROM entries;
 COMMIT;
 """
+MADE = frozenset(re.findall(r"IF NOT EXISTS (\w+)", SCHEMA))
+ADDED = {"missed_halves", "seen", "entries_parent", "copies_key"}
 PHASE_WORDS = {"index": "its answer is being checked",
                "files": "the files it read are being taken in",
                "list": "its listing is being compared with the record",
@@ -1561,12 +1566,20 @@ class Record:
                 return None
             db = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=2.0,
                                  isolation_level=None)
-            db.execute("PRAGMA query_only=1")
+            try:
+                db.execute("PRAGMA query_only=1")
+                if self._lacks(db) - ADDED:
+                    db.close()
+                    return None
+            except BaseException:
+                db.close()
+                raise
             return db
         fresh = not path.exists()
         self.ensure()
         db = sqlite3.connect(path, timeout=2.0, isolation_level=None)
         try:
+            lacks = self._lacks(db)
             db.execute("PRAGMA journal_mode=WAL")
             db.execute("PRAGMA synchronous=NORMAL")
             db.execute("PRAGMA cache_size=-8000")
@@ -1576,9 +1589,8 @@ class Record:
 
             db.execute("PRAGMA wal_autocheckpoint=0")
             db.execute("PRAGMA journal_size_limit=4194304")
-            db.executescript(SCHEMA)
-            if not db.execute("SELECT 1 FROM sqlite_master WHERE name = 'seen'").fetchone():
-                db.executescript(SEEN)
+            if lacks:
+                db.executescript(SCHEMA)
             if fresh or db.execute("SELECT 1 FROM meta WHERE k = 'state'").fetchone() is None:
                 if not takeover and self._takeover_due(db):
                     db.close()
@@ -1594,6 +1606,23 @@ class Record:
             db.close()
             raise
         return db
+
+    @staticmethod
+    def _lacks(db) -> frozenset:
+        """What of SCHEMA is not there. A database that holds something and lacks a table every
+        record has is refused: it is left as it is."""
+        kinds = dict(db.execute("SELECT name, type FROM sqlite_master"))
+        lacks = MADE - kinds.keys()
+        if lost := sorted(lacks - ADDED):
+            for name in (name for name, kind in kinds.items() if kind == "table"):
+                if db.execute(
+                    'SELECT 1 FROM "{}" LIMIT 1'.format(name.replace('"', '""'))
+                ).fetchone():
+                    raise RecordIncomplete(
+                        f"{DB} holds data but lacks {', '.join(lost)}. It is kept as it is and "
+                        "nothing is added to it. To begin a new record, move it to another folder"
+                    )
+        return lacks
 
     def _initial_state(self) -> dict:
         """Only a missing state file is empty before takeover. Never replace unreadable data."""

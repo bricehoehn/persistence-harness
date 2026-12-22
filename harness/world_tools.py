@@ -190,6 +190,7 @@ def vm_world(s: Settings) -> World:
 
     fetcher = CurlFetcher(SshShell(**ssh, max_bytes=SHELL_BYTES_FOR_PAGES, mark=mark),
                           proxy=s.vm_proxy, tell_owner=lambda text: _tell_owner(s, text))
+    fetcher.agent = getattr(s, "web_user_agent", "")
     shell = SshShell(**ssh, mark=mark, ledger=runs)
     desktop = QmpDesktop(s.vm_qmp_address, screens_dir=s.vm_screens_dir)
     files = ShellFiles(shell)
@@ -207,7 +208,8 @@ def vm_world(s: Settings) -> World:
             as_user=s.vm_user if shell.own_user else None,
             machine_started=lambda: machine_start.qemu_started_at(VmPaths.for_life(s)),
         )
-    return World(shell, fetcher, WebSearch(fetcher), desktop, files, runs)
+    search = WebSearch.of(fetcher, tuple(getattr(s, "search_sites", ())))
+    return World(shell, fetcher, search, desktop, files, runs)
 
 
 def _told(way: Callable, *what) -> bool:
@@ -1217,14 +1219,17 @@ def _site_part(group: SiteResults, tz: str = "UTC", per_site: int = RESULTS_PER_
     kept = "" if read_at is None else f"; kept from the same search at {fmt_ts(read_at, tz)}"
     page = getattr(group, "page", 1)
     on = f", page {page}" if page > 1 else ""
+    note = f"\n[{group.note}]" if group.note else ""
     if not group.hits:
-        return f"[you read this at {group.site}: no results{on}{kept}]"
+        return f"[you read this at {group.site}: no results{on}{kept}]{note}"
     lines: list[str] = []
     first = (page - 1) * per_site + 1
     for n, hit in enumerate(group.hits, first):
         lines += _hit_lines(n, hit)
-    return (f"[you read this at {group.site}: {len(group.hits)} results{on}{kept}]\n"
-            f"{_web_text(lines[:-1])}")
+    return (
+        f"[you read this at {group.site}: {len(group.hits)} results{on}{kept}]\n"
+        f"{_web_text(lines[:-1])}{note}"
+    )
 
 
 def _hit_lines(n: int, hit: SearchHit) -> list[str]:

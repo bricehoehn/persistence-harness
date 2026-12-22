@@ -6,14 +6,21 @@ prints the look as JSON (no user name, computer name or path in it).
 
 from __future__ import annotations
 
+import base64
 import ctypes
+import hashlib
 import json
 import os
 import subprocess
 import sys
 from ctypes import wintypes
+from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
+
+from vm.private import PrivateError, private_folder
+
+__all__ = ["PrivateError", "private_folder"]
 
 try:
     import winreg
@@ -271,6 +278,202 @@ def signature(path: Path) -> Signature:
         0x800B0101: "the certificate has expired",
     }.get(code, "Windows does not trust it")
     return Signature(False, signer, f"{why} (0x{code:08X})")
+
+
+def file_version(path: Path) -> tuple[str | None, tuple]:
+    """(product name, file version) from a program's version resource; (None, ()) without."""
+    if os.name != "nt":
+        return None, ()
+    version = ctypes.WinDLL(str(SYSTEM32 / "version.dll"))
+    size = version.GetFileVersionInfoSizeW(str(path), None)
+    block = ctypes.create_string_buffer(size or 1)
+    if not size or not version.GetFileVersionInfoW(str(path), 0, size, block):
+        return None, ()
+    at, length = ctypes.c_void_p(), wintypes.UINT()
+
+    def query(key: str) -> bool:
+        return bool(version.VerQueryValueW(block, key, ctypes.byref(at), ctypes.byref(length)))
+
+    numbers: tuple = ()
+    if query("\\"):
+        high, low = (wintypes.DWORD * 4).from_address(at.value)[2:4]
+        numbers = (high >> 16, high & 0xFFFF, low >> 16, low & 0xFFFF)
+    name = None
+    if query("\\VarFileInfo\\Translation") and length.value:
+        language, page = (wintypes.WORD * 2).from_address(at.value)
+        if query(f"\\StringFileInfo\\{language:04x}{page:04x}\\ProductName") and length.value:
+            name = ctypes.wstring_at(at.value)
+    return name, numbers
+
+
+
+
+ADMIN_STEP = Path(__file__).with_name("admin_step.ps1")
+WALLS = Path(__file__).resolve().parents[1] / "vm" / "walls.ps1"
+POWERSHELL = SYSTEM32 / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+QUOTES = "'\"\u2018\u2019\u201a\u201b\u201c\u201d\u201e"
+PARTS_OF_STEP = {1: "runtime", 2: "hypervisor", 4: "openssh", 8: "firewall"}
+RESTART, REFUSED, CHANGED, NOT_ADMIN, CANCELLED = 64, 100, 101, 102, 1223
+
+
+@dataclass(frozen=True)
+class AdminStep:
+    """What is missing and asked of an administrator. Full paths only: the person who
+    approves may be another account, whose folders differ."""
+
+    runtime: Path | None = None
+    hypervisor: bool = False
+    openssh: bool = False
+    machine: Path | None = None
+    group: str | None = None
+    qemu: str | None = None
+    home_address: str | None = None
+
+    def arguments(self, walls: Path = WALLS) -> list[tuple[str, str | None]]:
+        given: list[tuple[str, str | None]] = []
+        if self.runtime:
+            given.append(("Runtime", str(self.runtime)))
+        given += [
+            (n, None)
+            for n, on in (("Hypervisor", self.hypervisor), ("OpenSsh", self.openssh))
+            if on
+        ]
+        if self.machine or self.group or self.qemu:
+            given += [
+                ("Walls", str(walls)),
+                ("WallsSha256", hashlib.sha256(walls.read_bytes()).hexdigest()),
+                ("Group", self.group or ""),
+                ("Machine", str(self.machine or "")),
+                ("Qemu", self.qemu or ""),
+            ]
+            if self.home_address:
+                given.append(("HomeAddress", self.home_address))
+        for name, value in given:
+            if value is not None and any(c in QUOTES or c < " " for c in value):
+                raise ValueError(f"{name} holds a quotation mark or control character: refused.")
+        return given
+
+
+class AdminResult(NamedTuple):
+    status: str
+    restart: bool
+    failed: tuple
+    message: str
+
+
+def admin_plan(step: AdminStep) -> list[str]:
+    """What the step would do, in plain words, as the script itself says it (-WhatIf: no
+    administrator, nothing changed). ValueError: something given is refused."""
+    line = [str(POWERSHELL), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass"]
+    line += ["-File", str(ADMIN_STEP)]
+    for name, value in step.arguments():
+        line += [f"-{name}"] if value is None else [f"-{name}", value]
+    done = subprocess.run(
+        [*line, "-WhatIf"],
+        capture_output=True,
+        text=True,
+        errors="replace",
+        timeout=60,
+        check=False,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    if done.returncode:
+        raise ValueError(done.stdout.strip() or done.stderr.strip() or "the step was refused")
+    return done.stdout.splitlines()
+
+
+def admin_parameters(step: AdminStep, script: Path = ADMIN_STEP) -> str:
+    """PowerShell's parameters for the elevated process. It reads the script once, compares
+    its hash with the one taken now, and runs exactly the bytes it compared."""
+    given = " ".join(f"-{n}" if v is None else f"-{n} '{v}'" for n, v in step.arguments())
+    if any(c in QUOTES for c in str(script)):
+        raise ValueError("The application's folder name holds a quotation mark: refused.")
+    want = hashlib.sha256(script.read_bytes()).hexdigest()
+    command = "\n".join(
+        (
+            "trap { exit 103 }",
+            "$ErrorActionPreference = 'Stop'",
+            f"$bytes = [IO.File]::ReadAllBytes('{script}')",
+            "$sha = [Security.Cryptography.SHA256]::Create()",
+            "$hash = -join ($sha.ComputeHash($bytes) | % { $_.ToString('x2') })",
+            f"if ($hash -ne '{want}') {{ exit {CHANGED} }}",
+            f"& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString($bytes))) {given}",
+            "exit $LASTEXITCODE",
+        )
+    )
+    encoded = base64.b64encode(command.encode("utf-16-le")).decode("ascii")
+    return f"-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {encoded}"
+
+
+class _SHELL_EXECUTE(ctypes.Structure):
+    _fields_ = [
+        ("size", wintypes.DWORD),
+        ("mask", wintypes.ULONG),
+        ("window", wintypes.HWND),
+        ("verb", wintypes.LPCWSTR),
+        ("file", wintypes.LPCWSTR),
+        ("parameters", wintypes.LPCWSTR),
+        ("directory", wintypes.LPCWSTR),
+        ("show", ctypes.c_int),
+        ("instance", wintypes.HINSTANCE),
+        ("id_list", ctypes.c_void_p),
+        ("class_name", wintypes.LPCWSTR),
+        ("class_key", wintypes.HKEY),
+        ("hot_key", wintypes.DWORD),
+        ("icon", wintypes.HANDLE),
+        ("process", wintypes.HANDLE),
+    ]
+
+
+def _start_elevated(program: str, parameters: str) -> int:
+    """Raise Windows' administrator question, run, wait. CANCELLED when it was declined."""
+    shell = ctypes.WinDLL("shell32", use_last_error=True)
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+
+    info = _SHELL_EXECUTE(
+        size=ctypes.sizeof(_SHELL_EXECUTE),
+        mask=0x40 | 0x100,
+        verb="runas",
+        file=program,
+        parameters=parameters,
+        directory=str(SYSTEM32),
+        show=1,
+    )
+    if not shell.ShellExecuteExW(ctypes.byref(info)):
+        return ctypes.get_last_error() or CANCELLED
+    try:
+        kernel.WaitForSingleObject(info.process, 0xFFFFFFFF)
+        code = wintypes.DWORD()
+        if not kernel.GetExitCodeProcess(info.process, ctypes.byref(code)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return code.value
+    finally:
+        kernel.CloseHandle(info.process)
+
+
+def admin_step(step: AdminStep, start=None) -> AdminResult:
+    """Ask once, for exactly this step. Call only after the user has read admin_plan and
+    said yes. A declined question changes nothing and is not an error."""
+    code = (start or _start_elevated)(str(POWERSHELL), admin_parameters(step))
+    if code == CANCELLED:
+        return AdminResult(
+            "declined", False, (), "The administrator question was not approved. Nothing changed."
+        )
+    if code in (REFUSED, CHANGED, NOT_ADMIN):
+        return AdminResult(
+            "refused", False, (), "The step was refused before doing anything. Nothing changed."
+        )
+    if code & ~(RESTART | 15):
+        return AdminResult("failed", False, (), f"The step ended unexpectedly ({code}).")
+    failed = tuple(name for bit, name in PARTS_OF_STEP.items() if code & bit)
+    restart = bool(code & RESTART)
+    message = f"Not done: {', '.join(failed)}." if failed else "Done."
+    if restart:
+        message += " Restart the PC to finish."
+    return AdminResult("failed" if failed else "done", restart, failed, message)
 
 
 def look() -> dict:
