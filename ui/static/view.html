@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="window-token" content="{{TOKEN}}">
+<meta name="window-run" content="{{RUN}}">
+<meta name="window-start" content="{{START}}">
+<meta name="color-scheme" content="light dark">
+<title>View only</title>
+<link rel="icon" href="data:,">
+<script src="/static/theme.js"></script>
+<link rel="stylesheet" href="/static/style.css">
+<script src="/static/change.js" defer></script>
+<script src="/static/connection.js" defer></script>
+<script src="/static/view.js" defer></script>
+</head>
+<body class="view-only">
+<!-- The page of a view-only access. It has no buttons that change anything, and is sent nothing it does not show. -->
+<header>
+  <div><div id="view-state" class="big">…</div><div id="view-name" class="small muted"></div></div>
+  <span class="tag">View only</span>
+</header>
+<div id="view-trouble" class="trouble" role="status" hidden><strong id="view-trouble-title"></strong><span id="view-trouble-words"></span></div>
+<main id="view-main">
+  <table class="facts-table"><tbody id="view-facts"></tbody></table>
+  <section id="view-activity" hidden>
+    <h3>Latest activity</h3>
+    <div id="view-items"></div>
+  </section>
+  <p id="view-note" class="small muted"></p>
+</main>
+</body>
+</html>

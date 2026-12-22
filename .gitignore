@@ -1,0 +1,17 @@
+.venv/
+__pycache__/
+*.pyc
+*.db
+*.db-shm
+*.db-wal
+*.gguf
+*.qcow2
+*.key
+*.pem
+.env
+place.txt
+LIFE.txt
+ALERT.txt
+data/
+keys/
+lives/

@@ -1,0 +1,299 @@
+"""Trusted host TOML for fresh drafts. Only choices() and inspect() return public fields.
+
+Use version = 1 and [[profiles]] with name (public), inference, model, server_url
+and context_tokens. Optional id is 32 lower-case hex digits. Managed profiles
+require local server_program and model_file, optionally vision_file and lora_file.
+For managed Strata also supply strata_config, the matching vision_file and
+the runtime's python.exe in server_program. Only the host approves runtime
+files and native engine arguments. The browser never supplies any of them.
+The host must verify binaries and model compatibility with the harness template.
+External profiles may set max_output_tokens. All capabilities and windows are
+host declarations. A server may never report the loaded size. Registration
+performs no probe. The revision pins settings and Strata profile bytes, not weights.
+"""
+
+import hashlib
+import json
+import os
+import re
+import tomllib
+from pathlib import Path
+
+from . import context_limits, endpoint, model_inspection
+from .config import Settings
+from .life_folder import LifeError, _settings_lock, _strata_digest, _toml
+from .run_library import _identity
+from .server import HOST, OWN_FLAGS, LlamaServer
+
+_MAX_BYTES = 256 * 1024
+_MAX_PROFILES = 128
+_COMMON = {"id", "name", "model", "inference", "server_url", "context_tokens"}
+_FILES = {"server_program", "model_file", "vision_file", "lora_file"}
+_REWRITES = {
+    "reasoning_loop_recovery",
+    "reasoning_close_retry",
+    "tool_call_recovery",
+    "tool_markup_retry",
+    "repeat_stop_tokens",
+}
+
+
+class ModelChoiceError(ValueError):
+    """Public error without private host details."""
+
+
+def _local(value: str) -> Path:
+    path = Path(value)
+    if not path.is_absolute() or path.drive.startswith("\\") or ".." in path.parts:
+        raise ValueError
+    return path
+
+
+def _unique(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError
+    return result
+
+
+def _engine_args(args, paths, context):
+    if not isinstance(args, list) or not all(type(arg) is str and arg for arg in args):
+        raise ValueError
+    expected = {
+        "--native": str(paths["model_file"]),
+        "--max-context": str(context),
+        "--native-dense-gguf": str(paths["model_file"]),
+        "--vision": str(paths["vision_file"]),
+    }
+    if not {"--native", "--max-context"} <= set(args):
+        raise ValueError
+    for i, arg in enumerate(args):
+        flag = arg.partition("=")[0].lower().replace("_", "-")
+        if flag in OWN_FLAGS or flag in {"--config", "--engine", "--owner-fd"}:
+            raise ValueError
+        if flag in expected or flag in {"--pack", "--ple-gguf", "--expert-profile"}:
+            if arg != flag or args.count(flag) != 1 or i + 1 == len(args):
+                raise ValueError
+            value = args[i + 1]
+            if flag == "--max-context":
+                if value != expected[flag]:
+                    raise ValueError
+            else:
+                path = _local(value)
+                if flag in expected and path != Path(expected[flag]):
+                    raise ValueError
+                _identity(path)
+
+
+def _artifacts(artifacts):
+    if not isinstance(artifacts, dict):
+        raise ValueError
+    for name, expected in artifacts.items():
+        path = _local(name)
+        _identity(path)
+        stat = path.stat()
+        if expected != [stat.st_size, stat.st_mtime_ns]:
+            raise ValueError
+
+
+def _runtime(cfg: dict) -> None:
+    _identity(_local(cfg["cwd"]), directory=True)
+    _identity(_local(cfg["tokenizer"]))
+    for engine, name in ((cfg, "strata.exe"), (cfg["vision"], "strata-vision.exe")):
+        if engine is cfg or "exe" in engine:
+            path = _local(engine["exe"])
+            if path.name.lower() != name:
+                raise ValueError
+            _identity(path)
+    _artifacts(cfg.get("harness_artifacts", {}))
+
+
+def _strata(paths: dict, row: dict) -> dict:
+    if "lora_file" in row or paths["server_program"].name != "python.exe":
+        raise ValueError
+    profile = _local(row["strata_config"])
+    source = _identity(profile)
+    with profile.open("rb") as stream:
+        raw = stream.read(_MAX_BYTES + 1)
+    if len(raw) > _MAX_BYTES or _identity(profile) != source:
+        raise ValueError
+    cfg = json.loads(raw, object_pairs_hook=_unique)
+    if (
+        not isinstance(cfg, dict)
+        or cfg.keys()
+        - _REWRITES
+        - {"model_name", "args", "vision", "cwd", "exe", "tokenizer", "arch", "harness_artifacts"}
+        or cfg["model_name"] != row["model"]
+        or any(cfg.get(key) for key in _REWRITES)
+    ):
+        raise ValueError
+    _runtime(cfg)
+    _identity(paths["server_program"])
+    _engine_args(cfg["args"], paths, row["context_tokens"])
+    vision = cfg["vision"]
+    budget = vision["max_tokens"]
+    if type(budget) is not int or budget <= 0 or _local(vision["mmproj"]) != paths["vision_file"]:
+        raise ValueError
+    _identity(paths["vision_file"])
+    return {
+        "strata_config": profile,
+        "strata_sha256": hashlib.sha256(raw).hexdigest(),
+        "image_max_tokens": budget,
+        "server_args": [],
+        "cpu_moe_layers": None,
+    }
+
+
+def _managed(row: dict) -> dict:
+    url = endpoint.origin(row["server_url"])
+    if not url.startswith(f"http://{HOST}:") or row.keys() - _COMMON - _FILES - {"strata_config"}:
+        raise ValueError
+    paths = {}
+    for key in _FILES:
+        if key not in row and key in ("vision_file", "lora_file"):
+            paths[key] = None
+            continue
+        paths[key] = _local(row[key])
+
+    program = "llama-server.exe" if os.name == "nt" else "llama-server"
+    if "strata_config" in row:
+        paths.update(_strata(paths, row))
+    elif paths["server_program"].name != program:
+        raise ValueError
+    return {
+        "inference": "managed",
+        "model": row["model"],
+        "model_maker": "unspecified",
+        "server_url": url,
+        "auto_context": True,
+        **context_limits.limits(row["context_tokens"]),
+        **paths,
+    }
+
+
+def _settings(row: dict) -> dict:
+    if not isinstance(row, dict) or type(row["context_tokens"]) is not int:
+        raise ValueError
+    if not context_limits.MIN_WINDOW <= row["context_tokens"] <= context_limits.MAX_WINDOW:
+        raise ValueError
+    for key, value in row.items():
+        if key not in ("context_tokens", "max_output_tokens") and (
+            not isinstance(value, str) or not value.isprintable() or not value.strip()
+        ):
+            raise ValueError
+    if row["inference"] == "managed":
+        return _managed(row)
+    if row["inference"] not in ("openai", "openai-vision") or row.keys() - _COMMON - {
+        "max_output_tokens"
+    }:
+        raise ValueError
+    return endpoint.profile(
+        row["server_url"],
+        row["model"],
+        row["context_tokens"],
+        row["inference"] == "openai-vision",
+        max_output_tokens=row.get("max_output_tokens"),
+    )
+
+
+def _template(values: dict) -> str:
+    return "".join(f"{key} = {_toml(value)}\n" for key, value in sorted(values.items()))
+
+
+def _profile(row: dict) -> tuple[dict, str]:
+    values = _settings(row)
+    name = row["name"]
+    if name != name.strip() or not re.fullmatch(r"\w[\w .()+-]{0,119}", name):
+        raise ValueError
+    if name.casefold().startswith(("bearer ", "basic ")):
+        raise ValueError
+    handle = row.get("id", hashlib.sha256(name.encode()).hexdigest()[:32])
+    if not re.fullmatch("[0-9a-f]{32}", handle):
+        raise ValueError
+    settings = Settings(Path("data"), Path("world"), lock_settings=True, **values)
+    if settings.external_inference:
+        endpoint.validate(settings)
+    else:
+        context_limits.check(settings)
+        if settings.strata_config:
+            LlamaServer(settings).command()
+    text = _template(values)
+
+    payload = json.dumps([handle, name, text, _settings_lock(settings, None)], sort_keys=True)
+    return {
+        "id": handle,
+        "name": name,
+        "revision": hashlib.sha256(payload.encode()).hexdigest(),
+        "capabilities": {
+            "managed": not settings.external_inference,
+            "vision": settings.supports_images,
+            **({"strata": True} if settings.strata_config else {}),
+        },
+        "context_tokens": settings.context_tokens,
+        "context_verified": False,
+    }, text
+
+
+class ModelChoices:
+    """One snapshot. A saved selection always requires both its ID and exact revision."""
+
+    def __init__(self, catalog: str | None = None):
+        self._profiles = {}
+        if catalog is None:
+            return
+        try:
+            if not isinstance(catalog, str) or len(catalog.encode()) > _MAX_BYTES:
+                raise ValueError
+            data = tomllib.loads(catalog)
+            if set(data) != {"version", "profiles"} or type(data["version"]) is not int:
+                raise ValueError
+            rows = data["profiles"]
+            if data["version"] != 1 or not isinstance(rows, list) or len(rows) > _MAX_PROFILES:
+                raise ValueError
+            names = set()
+            for row in rows:
+                summary, text = _profile(row)
+                name = summary["name"].casefold()
+                if name in names or summary["id"] in self._profiles:
+                    raise ValueError
+                names.add(name)
+                self._profiles[summary["id"]] = (summary, text, row)
+        except (KeyError, TypeError, ValueError, OverflowError, RuntimeError, OSError, LifeError):
+            raise ModelChoiceError("Invalid host model catalog.") from None
+
+    def choices(self) -> list[dict]:
+        return [
+            {**summary, "capabilities": summary["capabilities"].copy()}
+            for summary, _, _ in self._profiles.values()
+        ]
+
+    def inspect(self, model_id: str, revision: str) -> dict:
+        """Explicit owner request only. Check the pinned profile without loading a model."""
+        approved = self.resolve(model_id, revision)
+        row = self._profiles[model_id][2]
+        try:
+
+            values = _settings(row)
+            if _template(values) != approved:
+                raise ValueError
+            settings = Settings(Path("data"), Path("world"), **values)
+            if settings.external_inference:
+                return model_inspection.external(settings)
+            return model_inspection.files(settings)
+        except (OSError, RuntimeError, KeyError, TypeError, ValueError, LifeError):
+            status = "files_unavailable" if row["inference"] == "managed" else "unavailable"
+            return model_inspection.result(status)
+
+    def resolve(self, model_id: str, revision: str) -> str:
+        """Private TOML for a fresh locked draft. Never send this to the browser."""
+        if type(model_id) is str and type(revision) is str:
+            entry = self._profiles.get(model_id)
+            if entry and entry[0]["revision"] == revision:
+                if entry[0]["capabilities"].get("strata"):
+                    profile = tomllib.loads(entry[1])
+                    try:
+                        _strata_digest(Path(profile["strata_config"]), profile["strata_sha256"])
+                    except LifeError:
+                        raise ModelChoiceError("The Strata profile has changed.") from None
+                return entry[1]
+        raise ModelChoiceError("The model choice is missing or has changed.")

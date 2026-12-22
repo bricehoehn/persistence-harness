@@ -1,0 +1,152 @@
+"""Admission and handover for separate, explicitly managed viewer instances."""
+
+import math
+import threading
+from contextlib import contextmanager
+
+from harness.life_folder import lock_held
+
+MAX_DRAIN = 30.0
+STOP_MODEL = "/api/power/stop-model"
+_FOLLOWED = ("/api/power/stop", "/api/power/emergency")
+STOPS = frozenset((*_FOLLOWED, STOP_MODEL))
+PROGRESS = frozenset(path + "-progress" for path in _FOLLOWED)
+
+_changed = threading.Condition()
+
+
+def _idle(life):
+    """A returned HTTP response alone does not mean its command has finished."""
+    if not life.mode.live or life.s.world != "none" or lock_held(life.s.lock_path):
+        return False
+    if not life._power_lock.acquire(blocking=False):
+        return False
+    try:
+        pending = list(life._emergencies.values())
+        for key in ("_start", "_stop"):
+            if operation := getattr(life, key, None):
+                pending.append(operation)
+    finally:
+        life._power_lock.release()
+    return all(
+        task and task[0].poll() is not None and not getattr(task[0], "uncertain", False)
+        for task in pending
+    )
+
+
+class Transition:
+    def __init__(self, staged):
+        self.state = "staged" if staged else "open"
+        self._ordinary = {}
+        self._stops = 0
+        self._epoch = 0
+        self._commands = []
+        self._tracking = threading.Lock()
+        self._unresolved = None
+
+    def track(self, process=None):
+        """Retain each launch, even if another tab replaces its progress report."""
+        with self._tracking:
+            if process is not None:
+                self._commands.append(process)
+            self._commands = [p for p in self._commands if p.poll() is None]
+            return not self._commands
+
+    @contextmanager
+    def request(self, handler, post_path=None):
+        stop = post_path in STOPS
+        ordinary = not stop and post_path not in PROGRESS
+        with _changed:
+            admitted = self.state == "open" or (
+                self.state in {"draining", "uncertain"} and not ordinary
+            )
+            if admitted and ordinary:
+                self._ordinary[handler] = threading.get_ident() if post_path else None
+            if admitted and stop:
+                self._stops += 1
+                self._epoch += 1
+                _changed.notify_all()
+        try:
+            yield admitted
+        finally:
+            if admitted:
+                with _changed:
+                    if ordinary:
+                        del self._ordinary[handler]
+                    if stop:
+                        self._stops -= 1
+                    _changed.notify_all()
+
+    def _finish(self, other, result):
+        if result is None:
+            self.state = "uncertain"
+            self._unresolved = other
+        else:
+            self.state, other.state = ("retired", "open") if result else ("open", "staged")
+            self._unresolved = None
+
+    def resolve(self, other, committed):
+        with _changed:
+            if (
+                self.state != "uncertain"
+                or other is not self._unresolved
+                or type(committed) is not bool
+            ):
+                return False
+            self._finish(other, committed)
+            return True
+
+    def _drain(self, owner, epoch, timeout):
+        with _changed:
+            return (
+                _changed.wait_for(
+                    lambda: len(self._ordinary) == int(owner is not None) or epoch != self._epoch,
+                    timeout,
+                )
+                and epoch == self._epoch
+            )
+
+    def handover(self, old, new, commit, owner, timeout):
+        other = new.transition
+        if not other or not math.isfinite(timeout) or not 0 <= timeout <= MAX_DRAIN:
+            return False
+        with _changed:
+            if self.state != "open" or other.state != "staged" or self._stops:
+                return False
+            if owner is not None and self._ordinary.get(owner) != threading.get_ident():
+                return False
+            self.state, other.state = "draining", "reserved"
+            self._epoch += 1
+            epoch = self._epoch
+        committed = False
+
+        def before_commit():
+            nonlocal committed
+            with _changed:
+                if (
+                    self.state == "draining"
+                    and epoch == self._epoch
+                    and not old.closing
+                    and not new.closing
+                ):
+                    committed = None
+                    return True
+                return False
+
+        try:
+            if (
+                self._drain(owner, epoch, timeout)
+                and self.track()
+                and other.track()
+                and _idle(old.life)
+                and _idle(new.life)
+                and not old.closing
+                and not new.closing
+            ):
+                result = commit(old.life, new.life, before_commit)
+                if committed is None and type(result) is bool:
+                    committed = result
+        finally:
+            with _changed:
+                self._finish(other, committed)
+        return committed

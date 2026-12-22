@@ -1,0 +1,478 @@
+"""Prepare a detached, unstarted run. No launcher, machine, disk or engine is assigned.
+
+The host supplies a dedicated local parent and trusted TOML defaults. A future machine
+assignment must independently verify the environment, recovery and route before activation.
+"""
+
+import hashlib
+import os
+import stat
+import sys
+import tempfile
+import tomllib
+from pathlib import Path
+
+from . import context_limits
+from .config import MAIL_DELIVERIES, OLD_DOOR_KEYS, Settings, door_of_old
+from .draft_opening import saved_opening
+from .fixture_targets import direct
+from .life_folder import LIFE_FILE, OPENING_FILE, LifeError, _toml, target_settings
+from .model_choices import ModelChoiceError, ModelChoices, _template
+from .power import settled_stop
+from .run_draft import (
+    _DEFAULTS,
+    _NO_POLICY,
+    DraftConflict,
+    DraftError,
+    DraftStore,
+    DraftUnavailable,
+    RunDraft,
+    _check_model,
+    _check_revision,
+    _portable_tools,
+)
+from .run_options import CONTEXT_OPTIONS, RunOptions, option_schema
+from .startguard import idle_backup_check
+from .tool_policy import ToolPolicy
+
+_MAX_DIRECTORIES = 32
+_MODEL_MARK = "# model-choice-v1 "
+_OPTIONS_MARK = "# draft-options-v1 "
+_POLICY_MARK = "# draft-tool-policy-v1"
+
+
+class PreparationError(DraftError):
+    """The preparation could not be verified. No private storage details are exposed."""
+
+
+class PublishedRunError(PreparationError):
+    """Publication succeeded but reservation release or staging cleanup failed."""
+
+    def __init__(self, run_id: str):
+        self.run_id = run_id
+        super().__init__(
+            "The run was prepared, but finalization failed. Do not repeat preparation."
+        )
+
+
+def _directory(parent: Path) -> tuple[int, int]:
+    if not parent.is_absolute() or parent.drive.startswith("\\") or not parent.name:
+        raise PreparationError("A dedicated local folder is required.")
+    direct(parent)
+    info = parent.lstat()
+    if not stat.S_ISDIR(info.st_mode) or not info.st_ino:
+        raise PreparationError("The preparation folder is unavailable.")
+    for folder in (parent, *parent.parents):
+        if any((folder / marker).exists() for marker in (LIFE_FILE, "life.db")):
+            raise PreparationError("The preparation folder must be separate from existing runs.")
+    if (parent / "run-drafts.db").exists():
+        raise PreparationError("Use a dedicated folder outside draft storage.")
+    return info.st_dev, info.st_ino
+
+
+def _publish(staged: Path, target: Path) -> None:
+    """Atomic directory rename without replacing even an empty existing directory."""
+    try:
+        if os.name == "nt":
+            staged.rename(target)
+        elif sys.platform == "linux":
+            import ctypes
+
+            rename = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
+            if rename is None:
+                raise PreparationError("Atomic run preparation is unavailable on this system.")
+            at_cwd, no_replace = -100, 1
+            if rename(at_cwd, os.fsencode(staged), at_cwd, os.fsencode(target), no_replace):
+                raise OSError(ctypes.get_errno(), "Cannot publish the prepared run.")
+        else:
+            raise PreparationError("Atomic run preparation is unavailable on this system.")
+    except FileExistsError:
+        raise DraftConflict("This draft version already has a reserved folder.") from None
+
+
+def _capabilities(host: dict, plan: dict) -> Settings:
+    """Load only sizing and capability inputs. Staging still uses the full settings loader."""
+    base = Settings(Path("data"), Path("world"))
+    for key in (
+        "inference",
+        "template_kwargs",
+        "strata_config",
+        "max_output_tokens",
+        "last_reply_whole_thousand",
+        "handover",
+        "review_fixes",
+        "carry_pool",
+        "carry",
+        "carry_mail",
+        "carry_reads",
+        "carry_last_actions",
+    ):
+        if key in host:
+            setattr(base, key, host[key])
+    if "server_program" in host:
+        base.server_program = Path(host["server_program"])
+    if "chat_template_file" in host:
+        path = host["chat_template_file"]
+        base.chat_template_file = Path(path) if isinstance(path, str) and path else None
+    base.auto_context = host.get("auto_context", True)
+    for key, value in plan.items():
+        setattr(base, key, value)
+    return base
+
+
+def _pinned(host, original, catalog):
+    if any(type(host.get(k, v)) is not type(v) for k, v in original.items()):
+        raise PreparationError("Invalid host context settings.")
+
+    if catalog:
+        if any(host.get(k) != v for k, v in original.items()):
+            raise DraftError("The selected context plan is not automatic.")
+        return {key: value for key, value in host.items() if key not in original}
+    return host
+
+
+def _thresholds(schema, plan, overrides, external):
+
+    for key in ("turnover_tokens", "handover_reserve_tokens"):
+        if key not in schema:
+            continue
+        spec = schema[key]
+        default = plan[key]
+        if key in overrides:
+            automatic = {k: v for k, v in overrides.items() if k != key}
+            default = context_limits.limits(
+                plan["context_tokens"], external=external, overrides=automatic
+            )[key]
+        spec["default"] = default
+        if key == "turnover_tokens":
+            spec["maximum"] = plan["handover_second_tokens"] - 1
+        else:
+            spec["minimum"] = default
+        if not spec["minimum"] <= default <= spec["maximum"] or plan[key] < spec["minimum"]:
+            raise DraftError("The selected limits leave insufficient room for a handover.")
+
+
+def _project(template: str, options: RunOptions, *, catalog: bool):
+    if type(options) is not RunOptions:
+        raise DraftError("Invalid model options.")
+    host = tomllib.loads(template)
+    approved = host.get("context_tokens", Settings.context_tokens)
+    external = host.get("inference", "managed") != "managed"
+    original = context_limits.limits(approved, external=external)
+    host = _pinned(host, original, catalog)
+    window = options.context_tokens or approved
+    defaults = context_limits.limits(window, external=external, overrides=host)
+    base = _capabilities(host, defaults)
+    schema = {k: v for k, v in option_schema(base).items() if k not in host}
+    if host.keys() & original.keys() or "server_args" in host:
+        schema.pop("context_tokens", None)
+    if "context_tokens" in schema:
+        schema["context_tokens"].update(default=approved, maximum=approved)
+    values = options.as_dict()
+    if values.keys() - schema.keys() or window > approved:
+        raise DraftError("An option is unavailable for the selected profile.")
+    if not base.auto_context:
+        return schema, {}, template
+    plan = context_limits.limits(window, external=external, overrides=host | values)
+    for key, value in plan.items():
+        setattr(base, key, value)
+    try:
+        context_limits.check(base, external=external)
+    except ValueError:
+        raise DraftError("The selected context limits do not fit together.") from None
+    _thresholds(schema, plan, host | values, external)
+    if catalog and values.keys() & set(CONTEXT_OPTIONS):
+
+        template = _template({k: v for k, v in (host | plan).items() if k not in values})
+    return schema, {**plan, "last_reply_at": base.last_reply_at()}, template
+
+
+def _policy_tools(host, values):
+    if "tool_policy" in host:
+        return ()
+    try:
+        door = door_of_old(host).get("door", values.settings_overrides()["door"]) or "mailbox"
+    except ValueError:
+        raise DraftError("Invalid host communication settings.") from None
+    delivery = host.get("mail_delivery", Settings.mail_delivery)
+    if delivery not in MAIL_DELIVERIES or door != values.settings_overrides()["door"]:
+        raise DraftConflict("The communication settings conflict with the host template.")
+    return _portable_tools(values.communication, delivery)
+
+
+def _settings_text(
+    template: str, draft: RunDraft, opening: bytes | None, *, template_door: bool
+) -> bytes:
+    choices = draft.values.settings_overrides()
+    if template_door:
+
+        del choices["door"]
+    options = draft.options.as_dict()
+    if options:
+        _, _, template = _project(template, draft.options, catalog=draft.model_id is not None)
+    choices.update(options)
+    lines = [f"{key} = {_toml(value)}" for key, value in choices.items()]
+    if options:
+        lines.insert(0, _OPTIONS_MARK + " ".join(options))
+    if draft.model_id is not None:
+        lines.insert(0, f"{_MODEL_MARK}{draft.model_id} {draft.model_revision}")
+    if opening is not None:
+        lines.append(f'opening_sha256 = "{hashlib.sha256(opening).hexdigest()}"')
+    if draft.tool_policy.rules:
+        if dict(draft.tool_policy.rules).keys() - _policy_tools(
+            tomllib.loads(template), draft.values
+        ):
+            raise DraftConflict("The selected tool restrictions are unavailable.")
+        lines.append(_POLICY_MARK)
+        lines.extend(f"tool_policy.{key} = {_toml(mode)}" for key, mode in draft.tool_policy.rules)
+    return "\n".join([*lines, template]).encode("utf-8")
+
+
+def _prepared_id(draft: RunDraft) -> str:
+    return hashlib.sha256(f"{draft.draft_id}:{draft.version}".encode()).hexdigest()[:32]
+
+
+def _model_template(models: ModelChoices | None, draft: RunDraft) -> str:
+    if models is not None:
+        try:
+            return models.resolve(draft.model_id, draft.model_revision)
+        except ModelChoiceError:
+            pass
+    raise DraftConflict("The approved model profile is unavailable or has changed.")
+
+
+def _stage(folder: Path, text: bytes, draft: RunDraft, opening: bytes | None) -> set[Path]:
+    from .run import _check_start_settings
+
+    folder.mkdir()
+    settings = folder / LIFE_FILE
+    with settings.open("xb") as output:
+        output.write(text)
+    if opening is not None:
+        with (folder / OPENING_FILE).open("xb") as output:
+            output.write(opening)
+    s = target_settings(folder, for_start=True)
+    approved = draft.values.settings_overrides() | draft.options.settings_overrides(s)
+    if draft.tool_policy.rules:
+        approved["tool_policy"] = draft.tool_policy
+    if s.post_setup != "start" or any(getattr(s, key) != value for key, value in approved.items()):
+        raise PreparationError("Prepared settings do not match the approved draft.")
+    _check_start_settings(s)
+    s.make_dirs()
+    return _layout(folder, opening)
+
+
+def _idle_check(folder: Path, path: Path) -> bool:
+    """A run blocked by that one file can be chosen again (startguard.idle_backup_check)."""
+    if path.parent not in (folder / "data", folder / "data" / "mailbox"):
+        return False
+    return path.name == "backup-checks.json" and direct(path) and idle_backup_check(path)
+
+
+def _layout(folder: Path, opening: bytes | None) -> set[Path]:
+    direct(folder)
+    settings = folder / LIFE_FILE
+    direct(settings)
+    allowed = {settings}
+    if opening is not None:
+        path = folder / OPENING_FILE
+        direct(path)
+        if (
+            not path.is_file()
+            or path.stat().st_size != len(opening)
+            or path.read_bytes() != opening
+        ):
+            raise PreparationError("The prepared opening has changed.")
+        allowed.add(path)
+    allowed |= settled_stop(folder)
+    pending = [folder]
+    found = set()
+    while pending:
+        with os.scandir(pending.pop()) as entries:
+            for entry in entries:
+                path = Path(entry.path)
+                if path in allowed or _idle_check(folder, path):
+                    continue
+                if len(found) >= _MAX_DIRECTORIES or not entry.is_dir(follow_symlinks=False):
+                    raise PreparationError("Unexpected entries in the prepared run.")
+                direct(path)
+                found.add(path)
+                pending.append(path)
+    return found
+
+
+class RunPreparer:
+    """Keep routes and settings templates on the host. Accept only saved draft selections."""
+
+    def __init__(
+        self, parent: Path, drafts: DraftStore, template: str, *, models: ModelChoices | None = None
+    ):
+        try:
+            parsed = tomllib.loads(template)
+            if (
+                parsed.get("world", "none") != "none"
+                or _MODEL_MARK in template
+                or _OPTIONS_MARK in template
+                or _POLICY_MARK in template
+                or parsed.get("post_setup", "start") != "start"
+                or any(key.startswith("vm_") for key in parsed)
+                or {"lock_settings", "max_sleep_seconds", "strata_config", "opening_sha256"}
+                & parsed.keys()
+            ):
+                raise PreparationError("The template must leave machine and draft choices unset.")
+            self._template_door = any(key in parsed for key in ("door", *OLD_DOOR_KEYS))
+            self._identity = _directory(parent)
+        except (ValueError, TypeError, RuntimeError, OSError):
+            raise PreparationError("The host template or preparation folder is invalid.") from None
+        self._parent = parent
+        self._drafts = drafts
+        self._template = template
+        self._defaults = parsed
+        self._models = models
+
+    def _profile(self, draft: RunDraft) -> str:
+        if draft.model_id is None:
+            return self._template
+
+        if (
+            self._defaults.keys() - {"world", "post_setup", "door", *OLD_DOOR_KEYS}
+            or any(
+                type(self._defaults[k]) is not bool for k in OLD_DOOR_KEYS if k in self._defaults
+            )
+            or self._template_door
+            and (door_of_old(self._defaults).get("door") or "mailbox")
+            != draft.values.settings_overrides()["door"]
+        ):
+            raise PreparationError("The host template conflicts with the selected model.")
+        return _model_template(self._models, draft)
+
+    def policy_tools(self, draft: RunDraft) -> tuple[str, ...]:
+        """Canonical direct tools editable for this exact host and draft."""
+        if self._drafts.get(draft.draft_id) != draft:
+            raise DraftConflict("The draft has changed or is missing.")
+        return _policy_tools(tomllib.loads(self._profile(draft)), draft.values)
+
+    def set_policy(
+        self, draft_id: str, version: int, table: dict | None, *, authorize=None
+    ) -> RunDraft:
+        """Require a complete editor table or an explicit None to restore defaults."""
+        _check_revision(draft_id, version)
+        draft = self._drafts.get(draft_id)
+        if draft is None or draft.version != version:
+            raise DraftConflict("The draft has changed or is missing.")
+        if table is None:
+            return self._drafts._set_policy(draft, _NO_POLICY, authorize)
+        tools = _policy_tools(tomllib.loads(self._profile(draft)), draft.values)
+        if not tools or type(table) is not dict or table.keys() != set(tools):
+            raise DraftError("Expected a permission for each available tool.")
+        if dict(draft.tool_policy.rules).keys() - tools:
+            raise DraftConflict("The saved restrictions include unavailable tools.")
+        try:
+            policy = ToolPolicy.from_table(table)
+        except ValueError:
+            raise DraftError("Invalid tool policy.") from None
+        return self._drafts._set_policy(draft, policy, authorize)
+
+    def option_schema(self, draft: RunDraft) -> dict:
+        return self.preview_options(draft, draft.options)["schema"]
+
+    def preview_options(self, draft: RunDraft, options: RunOptions) -> dict:
+        """Return checked token allocations and character caps, without promising request fit."""
+        if self._drafts.get(draft.draft_id) != draft:
+            raise DraftConflict("The draft has changed or is missing.")
+        try:
+            schema, preview, _ = _project(
+                self._profile(draft), options, catalog=draft.model_id is not None
+            )
+        except (TypeError, ValueError, OverflowError):
+            raise PreparationError("Invalid context limits or host template.") from None
+        return {"schema": schema, "preview": preview}
+
+    def validate_options(self, draft: RunDraft, options: RunOptions) -> None:
+        self.preview_options(draft, options)
+
+    def _approved_text(
+        self, draft, opening, *, model_id=None, model_revision=None, options=_DEFAULTS
+    ):
+        _check_model(model_id, model_revision)
+        if (draft.model_id, draft.model_revision) != (model_id, model_revision):
+            raise DraftConflict("The model selection does not match the approved draft.")
+        if type(options) is not RunOptions or draft.options != options:
+            raise DraftConflict("The selected options do not match the approved draft.")
+        return _settings_text(
+            self._profile(draft),
+            draft,
+            opening,
+            template_door=draft.model_id is None and self._template_door,
+        )
+
+    def prepare(
+        self,
+        draft_id: str,
+        version: int,
+        *,
+        opening_sha256: str | None = None,
+        authorize=None,
+        tool_policy: ToolPolicy = _NO_POLICY,
+        **selection,
+    ) -> str:
+        """Require the approved model_id and model_revision for any bound draft."""
+        draft = self._drafts.get(draft_id)
+        if draft is None or type(version) is not int or draft.version != version:
+            raise DraftConflict("The draft has changed or is missing.")
+        if type(tool_policy) is not ToolPolicy or tool_policy != draft.tool_policy:
+            raise DraftConflict("The tool policy does not match the approved draft.")
+        opening = self._opening(draft, opening_sha256)
+        key = _prepared_id(draft)
+        target = self._parent / f"run-{key}"
+        published = False
+        try:
+            text = self._approved_text(draft, opening, **selection)
+            if tool_policy.rules:
+                selection["tool_policy"] = tool_policy
+            self._check_parent()
+            if direct(target, optional=True):
+                raise DraftConflict("This draft version already has a reserved folder.")
+            with tempfile.TemporaryDirectory(dir=self._parent, prefix=".prepare-") as tmp:
+                staged = Path(tmp) / target.name
+                expected = _stage(staged, text, draft, opening)
+                with self._drafts.reserve(draft, **selection):
+                    if authorize is not None and authorize() is not True:
+                        raise DraftConflict("The preparation authorization has changed.")
+                    self._check_parent()
+                    if (
+                        _layout(staged, opening) != expected
+                        or (staged / LIFE_FILE).read_bytes() != text
+                        or self._opening(draft, opening_sha256) != opening
+                    ):
+                        raise PreparationError("Prepared files changed before publication.")
+                    _publish(staged, target)
+                    published = True
+        except (
+            OSError,
+            RuntimeError,
+            TypeError,
+            ValueError,
+            LifeError,
+            OverflowError,
+            DraftUnavailable,
+        ):
+            if published:
+                raise PublishedRunError(key) from None
+            raise PreparationError("The fresh run could not be prepared.") from None
+        return key
+
+    def _opening(self, draft: RunDraft, digest: str | None) -> bytes | None:
+        if not draft.has_opening and digest is None:
+            return None
+        if draft.has_opening and type(digest) is str:
+            prompt = saved_opening(self._drafts, draft.draft_id, draft.version)
+            if prompt is not None:
+                raw = prompt.text.encode("utf-8")
+                if hashlib.sha256(raw).hexdigest() == digest:
+                    return raw
+        raise DraftConflict("The saved opening does not match the approved selection.")
+
+    def _check_parent(self) -> None:
+        if _directory(self._parent) != self._identity:
+            raise PreparationError("The preparation folder has changed.")

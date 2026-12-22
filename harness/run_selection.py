@@ -1,0 +1,748 @@
+"""Durable host route selection. This service neither starts a run nor edits its files.
+
+Only the host registers completed preparations and branches. The host must exclude
+concurrent operations through authorization, commit and viewer rebinding. Restart
+from current() on an uncertain outcome, resolving only the recorded identifiers.
+"""
+
+import hashlib
+import re
+import secrets
+import sqlite3
+import tomllib
+from contextlib import closing, contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+
+from .config import OLD_DOOR_KEYS, Settings, door_of_old
+from .fixture_targets import direct
+from .life_folder import LIFE_FILE, OPENING_FILE, _strata_digest
+from .model_choices import ModelChoiceError, ModelChoices
+from .owner_checkpoints import _held, _storage
+from .prompt_library import TEXT_BYTES, PromptLibrary
+from .run_draft import PAGE_LIMIT, DraftError, DraftStore, DraftValues, RunDraft, _insert
+from .run_library import _identity, _route
+from .run_options import RunOptions
+from .run_prepare import (
+    _MODEL_MARK,
+    _OPTIONS_MARK,
+    _POLICY_MARK,
+    RunPreparer,
+    _layout,
+    _model_template,
+    _prepared_id,
+    _settings_text,
+)
+from .tool_policy import ToolPolicy
+from .world.clean import defuse_special_tokens
+
+_KEY = re.compile("[0-9a-f]{32}")
+_OPTION_LINE = re.compile(b"^" + re.escape(_OPTIONS_MARK.encode()) + b"(.*)$", re.MULTILINE)
+_PREFIX = {"prepared": "run-", "branch": "branch-"}
+_SCHEMA = 2
+_RUN = """SELECT r.run_key, r.name, r.kind, c.version, c.checkpoint_id, r.description,
+                 r.revision, r.trashed
+          FROM runs r LEFT JOIN choices c ON c.version=(
+              SELECT version FROM choices WHERE previous_id=r.run_key
+              ORDER BY version DESC LIMIT 1)"""
+
+
+class SelectionError(Exception):
+    """Invalid registration or choice."""
+
+
+class SelectionConflict(SelectionError):
+    """The approved choice no longer matches the registered runs."""
+
+
+class SelectionUnavailable(SelectionError):
+    """The host could not verify storage or a stopped run."""
+
+
+class SelectionIncompatible(SelectionError):
+    """The registered settings cannot be represented in a fresh draft."""
+
+
+@dataclass(frozen=True)
+class RegisteredRun:
+    run_id: str
+    name: str
+    kind: str
+    archived: bool = False
+    checkpoint_id: str | None = None
+    description: str = ""
+    revision: int = 1
+    trashed: bool = False
+
+
+@dataclass(frozen=True)
+class DiscardTo:
+    """Explicit confirmation to move the current managed run to Trash on switch."""
+
+    target_id: str
+    source_revision: int
+    target_revision: int
+
+
+@dataclass(frozen=True)
+class Selection:
+    run_id: str
+    version: int
+    previous_id: str | None
+    checkpoint_id: str | None
+
+
+def _key(value: str) -> str:
+    if type(value) is not str or not _KEY.fullmatch(value):
+        raise SelectionError("Invalid selection identifier.")
+    return value
+
+
+def _label(name: str, description: str = "") -> None:
+    try:
+        DraftValues(name, description)
+    except DraftError:
+        raise SelectionError("Invalid run name or description.") from None
+    if not name.isprintable():
+        raise SelectionError("Invalid run name.")
+
+
+def _upgrade(db):
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    columns = tuple(row[1] for row in db.execute("PRAGMA table_info(runs)"))
+    legacy = ("run_id", "name", "kind", "signature", "archive")
+    labeled = (*legacy, "description", "revision")
+    if version == _SCHEMA and columns == ("run_key", *labeled[1:], "trashed"):
+        return
+    if version == 0 and columns == legacy:
+        db.execute("ALTER TABLE runs ADD COLUMN description TEXT NOT NULL DEFAULT ''")
+        db.execute("ALTER TABLE runs ADD COLUMN revision INTEGER NOT NULL DEFAULT 1")
+    elif version != 1 or columns != labeled:
+        raise SelectionUnavailable("Unsupported run selection storage.")
+
+    db.execute("ALTER TABLE runs RENAME COLUMN run_id TO run_key")
+    db.execute(
+        "ALTER TABLE runs ADD COLUMN trashed INTEGER NOT NULL DEFAULT 0 CHECK(trashed IN (0,1))"
+    )
+    db.execute(f"PRAGMA user_version={_SCHEMA}")
+
+
+def _digest(value) -> str:
+    return hashlib.sha256(repr(value).encode()).hexdigest()
+
+
+def _opening(folder, profile):
+    path = folder / OPENING_FILE
+    if _identity(path, optional=True) is None and "opening_sha256" not in profile:
+        return None
+    with path.open("rb") as stream:
+        raw = stream.read(TEXT_BYTES + 1)
+    if len(raw) > TEXT_BYTES or hashlib.sha256(raw).hexdigest() != profile.get("opening_sha256"):
+        raise SelectionUnavailable("The selected opening cannot be verified.")
+    return raw
+
+
+@dataclass(frozen=True)
+class _Registration:
+    """Only registration can admit a new profile. Its signature then covers all raw bytes."""
+
+    models: ModelChoices | None = None
+    approved_draft: RunDraft | None = None
+    approved_opening_sha256: str | None = None
+    approved_preparer: RunPreparer | None = None
+
+    def verify(self, raw, opening, binding):
+        draft = self.approved_draft
+        if draft is None:
+            if binding[0] is not None:
+                raise SelectionConflict("The model selection was not approved.")
+            return
+        digest = hashlib.sha256(opening).hexdigest() if opening is not None else None
+        if draft.has_opening != (opening is not None) or digest != self.approved_opening_sha256:
+            raise SelectionConflict("The prepared opening has changed.")
+        if draft.model_id is not None:
+            expected = _settings_text(
+                _model_template(self.models, draft), draft, opening, template_door=False
+            )
+        elif self.approved_preparer is not None:
+            expected = self.approved_preparer._approved_text(draft, opening, options=draft.options)
+        else:
+            raise SelectionConflict("The approved default template is unavailable.")
+        if raw != expected:
+            raise SelectionConflict("The prepared settings have changed.")
+
+
+def _binding(raw: bytes):
+    first = raw.partition(b"\n")[0]
+    marker = _MODEL_MARK.encode()
+    match = re.fullmatch(marker + rb"([0-9a-f]{32}) ([0-9a-f]{64})", first)
+    if match:
+        return match[1].decode(), match[2].decode()
+    if marker in raw:
+        raise SelectionIncompatible("The model selection is invalid.")
+    return None, None
+
+
+def _options(raw: bytes, profile: dict) -> RunOptions:
+    """Only marked fields are editable overrides. Other profile values remain host defaults."""
+    lines = _OPTION_LINE.findall(raw)
+    if not lines:
+        return RunOptions()
+    try:
+        (line,) = lines
+        names = line.decode().split(" ")
+        options = RunOptions.from_dict({key: profile[key] for key in names})
+        if names == list(options.as_dict()):
+            return options
+    except (KeyError, ValueError):
+        pass
+    raise SelectionIncompatible("The selected model options are invalid.")
+
+
+def _policy(raw, profile):
+    try:
+        policy = ToolPolicy.from_table(profile.get("tool_policy", {}))
+    except ValueError:
+        raise SelectionIncompatible("Invalid tool restrictions.") from None
+
+    if bool(policy.rules) != (_POLICY_MARK.encode() in raw):
+        raise SelectionIncompatible("The tool restrictions cannot be copied safely.")
+    return policy
+
+
+def _inspect(folder: Path, *, stopped: bool, registration=None):
+    """Use file identity only. Confirm a clean layout before allowing no backup."""
+    *route, archive = _route(folder)
+    world = _identity(folder / "world", directory=True)
+    raw = (folder / LIFE_FILE).read_bytes()
+    profile = tomllib.loads(raw.decode("utf-8"))
+    binding = _binding(raw)
+    if (
+        profile.get("world", "none") != "none"
+        or profile.get("lock_settings") is not True
+        or (binding[0] is None and profile.get("inference", "managed") != "managed")
+        or (binding[0] is None and {"strata_config", "strata_sha256"} & profile.keys())
+        or any(arg.split("=", 1)[0] == "--queue" for arg in profile.get("server_args", ()))
+        or any(key.startswith("vm_") for key in profile)
+        or direct(folder / "standin", optional=True)
+    ):
+        raise SelectionUnavailable("This run does not have a portable locked profile.")
+    opening = _opening(folder, profile)
+    if registration is not None:
+        registration.verify(raw, opening, binding)
+    if stopped:
+        locks = ("harness.lock", "control/supervising.lock", "control/window.lock")
+        if any(_held(folder / "data" / lock) for lock in locks):
+            raise SelectionConflict("A selected run is active.")
+        if archive is None:
+            _layout(folder, opening)
+    signature = _digest((folder, route, world, raw))
+    if binding[0] is not None:
+
+        signature = "model-v1:" + signature
+    if _OPTION_LINE.search(raw):
+        signature = "options-v1:" + signature
+    if _POLICY_MARK.encode() in raw:
+        signature = "policy-v1:" + signature
+    return signature, _digest(archive) if archive else None, profile, opening, binding, raw
+
+
+def _communication(profile: dict) -> str:
+    """Project only the supported door from the exact, verified portable profile."""
+    if any(type(profile[key]) is not bool for key in OLD_DOOR_KEYS if key in profile):
+        raise SelectionIncompatible("Invalid legacy communication settings.")
+    try:
+        door = door_of_old(profile).get("door", Settings.door)
+    except ValueError:
+        raise SelectionIncompatible("Conflicting communication settings.") from None
+    if (
+        door not in ("", "mailbox", "none")
+        or profile.get("post_setup", Settings.post_setup) != "start"
+    ):
+        raise SelectionIncompatible("This communication mode is unavailable in portable drafts.")
+    return "none" if door == "none" else "start"
+
+
+def _marks(folder: Path) -> tuple:
+    """Catch state changes during the host decision without reading archive contents."""
+    marks = []
+    for name in (
+        "life.db",
+        "life.db-wal",
+        "life.db-journal",
+        "mailbox/in",
+        "mailbox/out",
+        "control/stop-generation",
+        "control/stop",
+        "control/emergency",
+        "control/stop-pending",
+    ):
+        path = folder / "data" / name
+        identity = _identity(
+            path,
+            directory=name in ("mailbox/in", "mailbox/out", "control/stop-pending"),
+            optional=True,
+        )
+        if identity:
+            info = path.stat()
+            marks.append((name, identity, info.st_size, info.st_mtime_ns))
+    return tuple(marks)
+
+
+def _current(db) -> Selection:
+    row = db.execute(
+        "SELECT run_id, version, previous_id, checkpoint_id "
+        "FROM choices ORDER BY version DESC LIMIT 1"
+    ).fetchone()
+    if row is None:
+        raise SelectionUnavailable("The current selection is missing.")
+    return Selection(*row)
+
+
+def _registered(row, current):
+    key, name, kind, version, checkpoint, description, revision, trashed = row
+    _label(name, description)
+    if type(revision) is not int or not 1 <= revision < 2**53:
+        raise SelectionUnavailable("Invalid run revision.")
+    return RegisteredRun(
+        key,
+        name,
+        kind,
+        version is not None and key != current,
+        checkpoint,
+        description,
+        revision,
+        bool(trashed),
+    )
+
+
+def _metadata(db, run_id):
+    row = db.execute(_RUN + " WHERE r.run_key=?", (run_id,)).fetchone()
+    if row is None:
+        raise SelectionConflict("Unknown registered run.")
+    return _registered(row, _current(db).run_id)
+
+
+def _check_choice(db, current_id, version, target_id):
+    if type(version) is not int or not 1 <= version < 2**53:
+        raise SelectionError("Invalid run selection.")
+    current = _current(db)
+    if (
+        _key(current_id) == _key(target_id)
+        or current.run_id != current_id
+        or current.version != version
+    ):
+        raise SelectionConflict("The current run selection has changed.")
+
+
+def _managed(db, key, revision, *, trashed=False):
+    if type(revision) is not int or not 1 <= revision < 2**53:
+        raise SelectionError("Invalid run revision.")
+    row = _metadata(db, key)
+    if row.revision != revision or row.trashed != trashed or row.kind not in _PREFIX:
+        raise SelectionConflict("This run cannot be moved.")
+    return row
+
+
+def _move(db, row):
+    if not db.execute(
+        "UPDATE runs SET trashed=?, revision=revision+1 WHERE run_key=? AND revision=?",
+        (not row.trashed, row.run_id, row.revision),
+    ).rowcount:
+        raise SelectionConflict("The run has changed.")
+    return _metadata(db, row.run_id)
+
+
+def _discard_source(db, current_id, discard):
+    source = _managed(db, current_id, discard.source_revision)
+    target = _managed(db, discard.target_id, discard.target_revision)
+    if target.kind != "prepared" or target.archived:
+        raise SelectionConflict("Discard requires a fresh prepared target.")
+    return source
+
+
+class RunSelection:
+    """Supply initialize_as only when naming the initial run at first provisioning."""
+
+    def __init__(
+        self,
+        directory: Path,
+        *,
+        initial: Path,
+        prepared: Path,
+        branches: Path | None = None,
+        initialize_as: str | None = None,
+    ):
+        if initialize_as is not None:
+            _label(initialize_as)
+        self._path = directory / "run-selection.db"
+        self._initial = initial
+        self._parents = {"prepared": prepared, "branch": branches}
+        self._roots = tuple(p for p in (directory, prepared, branches) if p is not None)
+        self._store_id = None
+        with self._connect(create=initialize_as is not None) as db:
+            if initialize_as is not None:
+                if db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone():
+                    raise SelectionConflict("Run selection was already initialized.")
+                signature, archive, *_ = _inspect(
+                    initial, stopped=False, registration=_Registration()
+                )
+                db.execute("""CREATE TABLE runs (
+                    run_id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL,
+                    signature TEXT NOT NULL UNIQUE, archive TEXT)""")
+                db.execute("""CREATE TABLE choices (
+                    version INTEGER PRIMARY KEY, run_id TEXT NOT NULL, previous_id TEXT,
+                    checkpoint_id TEXT)""")
+                db.execute("CREATE INDEX previous ON choices(previous_id)")
+                key = secrets.token_hex(16)
+                db.execute(
+                    "INSERT INTO runs VALUES (?, ?, 'initial', ?, ?)",
+                    (key, initialize_as, signature, archive),
+                )
+                db.execute("INSERT INTO choices VALUES (1, ?, NULL, NULL)", (key,))
+                db.execute("CREATE TABLE binding (roots TEXT NOT NULL)")
+                db.execute("INSERT INTO binding VALUES (?)", (self._binding,))
+            if db.execute("SELECT roots FROM binding").fetchone() != (self._binding,):
+                raise SelectionConflict("The registered storage roots have changed.")
+            _upgrade(db)
+            (initial_id,) = db.execute("SELECT run_id FROM choices WHERE version=1").fetchone()
+            selected = _current(db).run_id
+            self._resolve(db, initial_id, selected, stopped=False)
+            if selected != initial_id:
+                self._resolve(db, selected, selected, stopped=False)
+
+    def _root_signature(self):
+        paths = (*self._roots, self._initial)
+        for i, path in enumerate(paths):
+            if (
+                not path.is_absolute()
+                or not path.name
+                or path.drive.startswith("\\")
+                or any(path.is_relative_to(p) or p.is_relative_to(path) for p in paths[:i])
+            ):
+                raise SelectionUnavailable("Separate local run storage is required.")
+        return _digest([(p, _storage(p)) for p in self._roots])
+
+    @contextmanager
+    def _connect(self, *, create=False, read=False, before_commit=None):
+        try:
+            binding = self._root_signature()
+            if self._store_id is None:
+                self._binding = binding
+            if self._binding != binding:
+                raise SelectionConflict("The registered storage roots have changed.")
+            for suffix in ("", "-journal", "-wal", "-shm"):
+                _identity(self._path.with_name(self._path.name + suffix), optional=True)
+            mode = "rwc" if create else "rw"
+            with closing(sqlite3.connect(f"{self._path.as_uri()}?mode={mode}", uri=True)) as db, db:
+                if self._store_id is None:
+                    self._store_id = _identity(self._path)
+                if _identity(self._path) != self._store_id:
+                    raise SelectionConflict("The selection store changed.")
+                db.execute("PRAGMA trusted_schema=OFF")
+                db.execute("BEGIN" if read else "BEGIN IMMEDIATE")
+                yield db
+                if self._root_signature() != binding or _identity(self._path) != self._store_id:
+                    raise SelectionConflict("The selection store changed.")
+                if before_commit is not None and before_commit() is not True:
+                    raise SelectionConflict("The host canceled the selection change.")
+        except SelectionError:
+            raise
+        except Exception:
+            raise SelectionUnavailable("The run selection could not be verified.") from None
+
+    def _folder(self, key: str, kind: str) -> Path:
+        parent = self._parents.get(kind) if type(kind) is str else None
+        if parent is None:
+            raise SelectionError("Unsupported run registration.")
+        return parent / (_PREFIX[kind] + _key(key))
+
+    def register(
+        self,
+        run_id: str,
+        name: str,
+        *,
+        kind: str,
+        description: str = "",
+        **approval,
+    ) -> RegisteredRun:
+        """Host only, immediately after a successful preparation or branch operation."""
+        _label(name, description)
+        folder = self._folder(run_id, kind)
+        with self._connect() as db:
+            registration = _Registration(**approval)
+            draft = registration.approved_draft
+            if draft is not None and (kind != "prepared" or run_id != _prepared_id(draft)):
+                raise SelectionConflict("The prepared draft has changed.")
+            signature, archive, *_, raw = _inspect(folder, stopped=True, registration=registration)
+            if draft is None and kind == "prepared" and _POLICY_MARK.encode() in raw:
+                raise SelectionConflict("The tool restrictions were not approved.")
+            if (archive is not None) != (kind == "branch"):
+                raise SelectionUnavailable("The run does not match the registration.")
+            if not db.execute(
+                "INSERT OR IGNORE INTO runs (run_key,name,kind,signature,archive,description) "
+                "VALUES (?,?,?,?,?,?)",
+                (run_id, name, kind, signature, archive, description),
+            ).rowcount:
+                raise SelectionConflict("This run is already registered.")
+            return RegisteredRun(run_id, name, kind, description=description)
+
+    def current(self) -> Selection:
+        with self._connect(read=True) as db:
+            return _current(db)
+
+    def current_run(self, folder: Path) -> tuple[Selection, str]:
+        """Read the current label and version only for the matching viewer."""
+        with self._connect(read=True) as db:
+            choice = _current(db)
+            key = choice.run_id
+            if self._resolve(db, key, key, stopped=False, pin=False)[0] != folder:
+                raise SelectionConflict("The active viewer changed.")
+            (name,) = db.execute("SELECT name FROM runs WHERE run_key=?", (key,)).fetchone()
+            _label(name)
+            return choice, name
+
+    def matches_parent(self, parent: Path, *, kind: str) -> bool:
+        """Check the host's publication destination before creating a copy."""
+        return parent is not None and self._parents.get(kind) == parent
+
+    def register_published(
+        self,
+        parent: Path,
+        run_id: str,
+        name: str,
+        *,
+        kind: str,
+        description: str = "",
+        **approval,
+    ) -> RegisteredRun:
+        """Refuse a publication made in a different service's parent directory."""
+        if not self.matches_parent(parent, kind=kind):
+            raise SelectionConflict("The publication folder does not match.")
+        return self.register(
+            run_id,
+            name,
+            kind=kind,
+            description=description,
+            **approval,
+        )
+
+    def metadata(self, run_id: str) -> RegisteredRun:
+        with self._connect(read=True) as db:
+            return _metadata(db, _key(run_id))
+
+    def edit(self, run_id: str, revision: int, name: str, description: str) -> RegisteredRun:
+        """Change only the private label. Selection and locked settings are independent."""
+        _label(name, description)
+        if type(revision) is not int or not 1 <= revision < 2**53:
+            raise SelectionError("Invalid run revision.")
+        with self._connect() as db:
+            if not db.execute(
+                "UPDATE runs SET name=?, description=?, revision=revision+1 "
+                "WHERE run_key=? AND revision=? AND trashed=0",
+                (name, description, _key(run_id), revision),
+            ).rowcount:
+                raise SelectionConflict("The run has changed or is missing.")
+            return _metadata(db, run_id)
+
+    def list_runs(
+        self, *, before: str | None = None, limit: int = 25, trashed: bool = False
+    ) -> list[RegisteredRun]:
+        if type(trashed) is not bool or type(limit) is not int or not 1 <= limit <= PAGE_LIMIT:
+            raise SelectionError("Invalid selection page size.")
+        with self._connect(read=True) as db:
+            start = "" if before is None else _key(before)
+            query = (
+                _RUN
+                + """ WHERE r.trashed=?
+                       AND (?='' OR r.rowid<(SELECT rowid FROM runs WHERE run_key=?))
+                       ORDER BY r.rowid DESC LIMIT ?"""
+            )
+            current = _current(db).run_id
+            rows = db.execute(query, (trashed, start, start, limit))
+            return [_registered(row, current) for row in rows]
+
+    def _resolve(self, db, key, current, *, stopped, pin=True):
+        row = db.execute(
+            "SELECT kind, signature, archive FROM runs WHERE run_key=? AND trashed=0", (_key(key),)
+        ).fetchone()
+        if row is None:
+            raise SelectionConflict("Unknown registered run.")
+        kind, expected, pinned = row
+        folder = self._initial if kind == "initial" else self._folder(key, kind)
+        signature, archive, profile, *details = _inspect(folder, stopped=stopped)
+        if signature != expected:
+            raise SelectionConflict("A registered run has changed.")
+        if "strata_config" in profile:
+            _strata_digest(Path(profile["strata_config"]), profile["strata_sha256"])
+        if key == current and pinned is None and archive is not None:
+            if pin:
+                db.execute("UPDATE runs SET archive=? WHERE run_key=?", (archive, key))
+        elif archive != pinned:
+            raise SelectionConflict("A registered archive has changed.")
+        return folder, archive, profile, *details
+
+    def resolve(self, run_id: str) -> Path:
+        """Return a verified folder to the host. Never expose this path to the client."""
+        with self._connect() as db:
+            return self._resolve(db, run_id, _current(db).run_id, stopped=False)[0]
+
+    def _copy_source(
+        self,
+        run_id,
+        revision,
+        *,
+        models: ModelChoices | None = None,
+        preparer: RunPreparer | None = None,
+        copied: RunDraft | None = None,
+    ):
+        with self._connect(read=True) as db:
+            row = _metadata(db, _key(run_id))
+            if type(revision) is not int or not 1 <= revision < 2**53:
+                raise SelectionError("Invalid run revision.")
+            if revision != row.revision:
+                raise SelectionConflict("The run label has changed.")
+            _, _, profile, raw, binding, original = self._resolve(
+                db, run_id, _current(db).run_id, stopped=False, pin=False
+            )
+            if binding[0] is not None:
+                if models is None:
+                    raise SelectionIncompatible("The selected model catalog is unavailable.")
+                try:
+                    models.resolve(*binding)
+                except ModelChoiceError:
+                    raise SelectionIncompatible(
+                        "The selected model profile is unavailable."
+                    ) from None
+            pause = profile.get("max_sleep_seconds", Settings.max_sleep_seconds)
+            options = _options(original, profile)
+            policy = _policy(original, profile)
+            if copied is not None and (options != RunOptions() or policy.rules):
+                approval = _Registration(models, copied, profile.get("opening_sha256"), preparer)
+                approval.verify(original, raw, binding)
+            try:
+                return (
+                    DraftValues(row.name, row.description, pause, _communication(profile)),
+                    raw,
+                    binding,
+                    options,
+                    policy,
+                )
+            except DraftError:
+                raise SelectionIncompatible(
+                    "The pause must be a whole number of minutes from 1 to 60."
+                ) from None
+
+    def copy_settings(
+        self,
+        run_id: str,
+        revision: int,
+        *,
+        drafts: DraftStore,
+        library: PromptLibrary,
+        authorize,
+        **catalog,
+    ) -> RunDraft:
+        """Copy a verified profile into a fresh editable draft without reading the archive."""
+        source = self._copy_source(run_id, revision, **catalog)
+        values, raw, binding, options, policy = source
+        try:
+            opening = library.matching(raw) if raw is not None else None
+            if raw is not None and (
+                opening is None
+                or opening.text.encode() != raw
+                or defuse_special_tokens(opening.text)[1]
+            ):
+                raise SelectionIncompatible(
+                    "No matching usable opening is available in the prompt library."
+                )
+            with drafts._connect() as db:
+                draft = _insert(
+                    db,
+                    values,
+                    opening,
+                    model_id=binding[0],
+                    model_revision=binding[1],
+                    options=options,
+                    tool_policy=policy,
+                )
+                if (
+                    authorize() is not True
+                    or opening is not None
+                    and library.matching(raw, only=opening) != opening
+                    or self._copy_source(run_id, revision, copied=draft, **catalog) != source
+                ):
+                    raise SelectionConflict("The run or approved opening has changed.")
+                return draft
+        except SelectionError:
+            raise
+        except Exception:
+            raise SelectionUnavailable("The settings could not be copied.") from None
+
+    def trash(self, run_id, revision, *, current_id, version, authorize) -> RegisteredRun:
+        """Hide an inactive managed run without moving or deleting any files."""
+        return self._change_trash(run_id, revision, (current_id, version), authorize, True)
+
+    def restore(self, run_id, revision, *, current_id, version, authorize) -> RegisteredRun:
+        """Return a run to the library without switching or restoring a checkpoint."""
+        return self._change_trash(run_id, revision, (current_id, version), authorize, False)
+
+    def _change_trash(self, key, revision, current, authorize, trashed):
+        with self._connect() as db:
+            current_id, version = current
+            _check_choice(db, current_id, version, key)
+            row = _managed(db, key, revision, trashed=not trashed)
+
+            if not trashed:
+                row = _move(db, row)
+            source = self._resolve(db, key, current_id, stopped=True)
+            marks = _marks(source[0])
+            if (
+                authorize() is not True
+                or source != self._resolve(db, key, current_id, stopped=True)
+                or marks != _marks(source[0])
+            ):
+                raise SelectionConflict("The run or authorization has changed.")
+            return _move(db, row) if trashed else row
+
+    def archive_and_select(
+        self,
+        current_id: str,
+        version: int,
+        target_id: str | DiscardTo,
+        *,
+        authorize,
+        before_commit=None,
+    ) -> Selection:
+        """Host authorization attests both stops and the exact source recovery checkpoint.
+
+        Return the verified checkpoint ID, or True only for a clean unstarted source.
+        The host retains its operation guard until the new viewer is bound.
+        Only an explicit DiscardTo moves the old run to Trash in this transaction.
+        """
+        discard = target_id if type(target_id) is DiscardTo else None
+        if discard:
+            target_id = discard.target_id
+        with self._connect(before_commit=before_commit) as db:
+            _check_choice(db, current_id, version, target_id)
+            dropping = _discard_source(db, current_id, discard) if discard else None
+            source = self._resolve(db, current_id, current_id, stopped=True)
+            target = self._resolve(db, target_id, current_id, stopped=True)
+            marks = _marks(source[0]), _marks(target[0])
+            proof = authorize(source[0], target[0])
+            if source[1] is None and proof is True:
+                proof = None
+            elif source[1] is None or type(proof) is not str or not _KEY.fullmatch(proof):
+                raise SelectionUnavailable("Stopped runs and a verified recovery are required.")
+            if (
+                source != self._resolve(db, current_id, current_id, stopped=True)
+                or target != self._resolve(db, target_id, current_id, stopped=True)
+                or marks != (_marks(source[0]), _marks(target[0]))
+            ):
+                raise SelectionConflict("A selected archive has changed.")
+            db.execute(
+                "INSERT INTO choices VALUES (?,?,?,?)", (version + 1, target_id, current_id, proof)
+            )
+            if dropping:
+                _move(db, dropping)
+            return Selection(target_id, version + 1, current_id, proof)

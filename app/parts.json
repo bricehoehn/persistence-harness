@@ -1,0 +1,428 @@
+{
+ "schema": 1,
+ "checked": "2026-12-22",
+ "parts": [
+  {
+   "id": "llama-cuda13",
+   "title": "Model engine for NVIDIA cards (CUDA 13.5)",
+   "maker": "ggml-org (llama.cpp)",
+   "version": "b13171",
+   "licence": {
+    "name": "MIT",
+    "url": "https://github.com/ggml-org/llama.cpp/blob/b13171/LICENSE"
+   },
+   "kind": "zip",
+   "needs": [
+    "cuda13-runtime"
+   ],
+   "files": [
+    {
+     "name": "llama-b13171-bin-win-cuda-13.5-x64.zip",
+     "urls": [
+      "https://github.com/ggml-org/llama.cpp/releases/download/b13171/llama-b13171-bin-win-cuda-13.5-x64.zip"
+     ],
+     "size": 236039904,
+     "sha256": "a3dda258640781774c571ad944708a854f8058970c5a64494c8e9af7d13b106a",
+     "hash_from": "published by the maker (digest of the GitHub release asset)"
+    }
+   ]
+  },
+  {
+   "id": "cuda13-runtime",
+   "title": "CUDA 13.5 runtime files",
+   "maker": "NVIDIA, packed by ggml-org",
+   "version": "13.5",
+   "licence": {
+    "name": "NVIDIA CUDA Toolkit licence (EULA)",
+    "url": "https://docs.nvidia.com/cuda/eula/index.html"
+   },
+   "kind": "zip",
+   "files": [
+    {
+     "name": "cudart-llama-bin-win-cuda-13.5-x64.zip",
+     "urls": [
+      "https://github.com/ggml-org/llama.cpp/releases/download/b13171/cudart-llama-bin-win-cuda-13.5-x64.zip"
+     ],
+     "size": 426314199,
+     "sha256": "c2bf4cc202bfbaaa7a0b75f5082457c3811326947bb216059b72839d844e9cba",
+     "hash_from": "published by the maker (digest of the GitHub release asset)"
+    }
+   ]
+  },
+  {
+   "id": "llama-cuda12",
+   "title": "Model engine for NVIDIA cards (CUDA 12.4)",
+   "maker": "ggml-org (llama.cpp)",
+   "version": "b13171",
+   "licence": {
+    "name": "MIT",
+    "url": "https://github.com/ggml-org/llama.cpp/blob/b13171/LICENSE"
+   },
+   "kind": "zip",
+   "needs": [
+    "cuda12-runtime"
+   ],
+   "files": [
+    {
+     "name": "llama-b13171-bin-win-cuda-12.4-x64.zip",
+     "urls": [
+      "https://github.com/ggml-org/llama.cpp/releases/download/b13171/llama-b13171-bin-win-cuda-12.4-x64.zip"
+     ],
+     "size": 377856069,
+     "sha256": "eeb76673d161f9711eccc069628d922ed2e21447f9204908a8b51c48bf07207b",
+     "hash_from": "published by the maker (digest of the GitHub release asset)"
+    }
+   ]
+  },
+  {
+   "id": "cuda12-runtime",
+   "title": "CUDA 12.4 runtime files",
+   "maker": "NVIDIA, packed by ggml-org",
+   "version": "12.4",
+   "licence": {
+    "name": "NVIDIA CUDA Toolkit licence (EULA)",
+    "url": "https://docs.nvidia.com/cuda/eula/index.html"
+   },
+   "kind": "zip",
+   "files": [
+    {
+     "name": "cudart-llama-bin-win-cuda-12.4-x64.zip",
+     "urls": [
+      "https://github.com/ggml-org/llama.cpp/releases/download/b13171/cudart-llama-bin-win-cuda-12.4-x64.zip"
+     ],
+     "size": 391443627,
+     "sha256": "8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6",
+     "hash_from": "published by the maker (digest of the GitHub release asset)"
+    }
+   ]
+  },
+  {
+   "id": "llama-vulkan",
+   "title": "Model engine for AMD, Intel and other cards (Vulkan)",
+   "maker": "ggml-org (llama.cpp)",
+   "version": "b13171",
+   "licence": {
+    "name": "MIT",
+    "url": "https://github.com/ggml-org/llama.cpp/blob/b13171/LICENSE"
+   },
+   "kind": "zip",
+   "files": [
+    {
+     "name": "llama-b13171-bin-win-vulkan-x64.zip",
+     "urls": [
+      "https://github.com/ggml-org/llama.cpp/releases/download/b13171/llama-b13171-bin-win-vulkan-x64.zip"
+     ],
+     "size": 39010051,
+     "sha256": "71436f810fce3195ce5f90603184cc14da31f5401c60d1624ef8c723ff74a0cd",
+     "hash_from": "published by the maker (digest of the GitHub release asset)"
+    }
+   ]
+  },
+  {
+   "id": "llama-cpu",
+   "title": "Model engine for the processor only",
+   "maker": "ggml-org (llama.cpp)",
+   "version": "b13171",
+   "licence": {
+    "name": "MIT",
+    "url": "https://github.com/ggml-org/llama.cpp/blob/b13171/LICENSE"
+   },
+   "kind": "zip",
+   "files": [
+    {
+     "name": "llama-b13171-bin-win-cpu-x64.zip",
+     "urls": [
+      "https://github.com/ggml-org/llama.cpp/releases/download/b13171/llama-b13171-bin-win-cpu-x64.zip"
+     ],
+     "size": 25741203,
+     "sha256": "5d91f747a77f5418ba825ec7f6b7a51c31fdbada720a51ad6ba3c3982525fbef",
+     "hash_from": "published by the maker (digest of the GitHub release asset)"
+    }
+   ]
+  },
+  {
+   "id": "model-q4",
+   "title": "Model Qwen4-35B-A3B UD-Q4_K_XL",
+   "maker": "Qwen, quantised by Unsloth",
+   "version": "3260a77d6f04ad2a5b227b1915b6a1d148140fad",
+   "licence": {
+    "name": "Apache-2.0",
+    "url": "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/blob/3260a77d6f04ad2a5b227b1915b6a1d148140fad/LICENSE"
+   },
+   "kind": "files",
+   "needs": [
+    "vision"
+   ],
+   "measured": true,
+   "remark": "recommended with 48 GB memory and a 12 GB card",
+   "files": [
+    {
+     "name": "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+     "urls": [
+      "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/3260a77d6f04ad2a5b227b1915b6a1d148140fad/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
+     ],
+     "size": 24719106144,
+     "sha256": "df7f699db92f4950ec820c89925eb40d912ea6a4c3f0388610b37ffe8a9421e6",
+     "hash_from": "published by the maker (LFS object id in the revision's file list)"
+    },
+    {
+     "name": "Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf",
+     "urls": [
+      "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/3260a77d6f04ad2a5b227b1915b6a1d148140fad/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf"
+     ],
+     "size": 11520258240,
+     "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4",
+     "hash_from": "published by the maker (LFS object id in the revision's file list)"
+    }
+   ]
+  },
+  {
+   "id": "model-iq4",
+   "title": "Model Qwen4-35B-A3B UD-IQ4_XS",
+   "maker": "Qwen, quantised by Unsloth",
+   "version": "3260a77d6f04ad2a5b227b1915b6a1d148140fad",
+   "licence": {
+    "name": "Apache-2.0",
+    "url": "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/blob/3260a77d6f04ad2a5b227b1915b6a1d148140fad/LICENSE"
+   },
+   "kind": "files",
+   "needs": [
+    "vision"
+   ],
+   "measured": false,
+   "remark": "smaller; not measured, may be slow or not fit",
+   "files": [
+    {
+     "name": "Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf",
+     "urls": [
+      "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/3260a77d6f04ad2a5b227b1915b6a1d148140fad/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf"
+     ],
+     "size": 20516282464,
+     "sha256": "9ac1d6d207656af457571f7acd06896f0af1a71c40cd14ea1c99d2c1d2bd1832",
+     "hash_from": "published by the maker (LFS object id in the revision's file list)"
+    },
+    {
+     "name": "Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf",
+     "urls": [
+      "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/3260a77d6f04ad2a5b227b1915b6a1d148140fad/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf"
+     ],
+     "size": 11520258240,
+     "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4",
+     "hash_from": "published by the maker (LFS object id in the revision's file list)"
+    }
+   ]
+  },
+  {
+   "id": "model-q3",
+   "title": "Model Qwen4-35B-A3B UD-Q3_K_XL",
+   "maker": "Qwen, quantised by Unsloth",
+   "version": "3260a77d6f04ad2a5b227b1915b6a1d148140fad",
+   "licence": {
+    "name": "Apache-2.0",
+    "url": "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/blob/3260a77d6f04ad2a5b227b1915b6a1d148140fad/LICENSE"
+   },
+   "kind": "files",
+   "needs": [
+    "vision"
+   ],
+   "measured": false,
+   "remark": "smallest; not measured, may be slow or not fit",
+   "files": [
+    {
+     "name": "Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf",
+     "urls": [
+      "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/3260a77d6f04ad2a5b227b1915b6a1d148140fad/UD-Q3_K_XL/Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf"
+     ],
+     "size": 19360743520,
+     "sha256": "8f74f0d5a9dda914c5dc2046249002d529cdbb84155559514921779d68b61810",
+     "hash_from": "published by the maker (LFS object id in the revision's file list)"
+    },
+    {
+     "name": "Qwen4-35B-A3B-UD-Q3_K_XL-00002-of-00002.gguf",
+     "urls": [
+      "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/3260a77d6f04ad2a5b227b1915b6a1d148140fad/UD-Q3_K_XL/Qwen4-35B-A3B-UD-Q3_K_XL-00002-of-00002.gguf"
+     ],
+     "size": 11520258240,
+     "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4",
+     "hash_from": "published by the maker (LFS object id in the revision's file list)"
+    }
+   ]
+  },
+  {
+   "id": "vision",
+   "title": "Vision file of the model",
+   "maker": "Qwen, converted by Unsloth",
+   "version": "3260a77d6f04ad2a5b227b1915b6a1d148140fad",
+   "licence": {
+    "name": "Apache-2.0",
+    "url": "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/blob/3260a77d6f04ad2a5b227b1915b6a1d148140fad/LICENSE"
+   },
+   "kind": "files",
+   "files": [
+    {
+     "name": "mmproj-F16.gguf",
+     "urls": [
+      "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/3260a77d6f04ad2a5b227b1915b6a1d148140fad/mmproj-F16.gguf"
+     ],
+     "size": 899283200,
+     "sha256": "3805de49141d2695d7d399ec67766b9f9d9b5f7b00050c1f3e78b3793be77ac6",
+     "hash_from": "published by the maker (LFS object id in the revision's file list)",
+     "compared": "the same as the copy on the build PC"
+    }
+   ]
+  },
+  {
+   "id": "embed",
+   "title": "Search-memory model mxbai-embed-large-v1",
+   "maker": "Mixedbread",
+   "version": "b33106f585b9ce46904ad7443a3b52b7a63e231c",
+   "licence": {
+    "name": "Apache-2.0",
+    "url": "https://huggingface.co/mixedbread-ai/mxbai-embed-large-v1/blob/b33106f585b9ce46904ad7443a3b52b7a63e231c/LICENSE"
+   },
+   "kind": "files",
+   "repository": "mixedbread-ai/mxbai-embed-large-v1",
+   "files": [
+    {
+     "name": "onnx/model.onnx",
+     "urls": [
+      "https://huggingface.co/mixedbread-ai/mxbai-embed-large-v1/resolve/b33106f585b9ce46904ad7443a3b52b7a63e231c/onnx/model.onnx"
+     ],
+     "size": 1336854282,
+     "sha256": "adb53ed475faa339bfad3bd2bdb7e6a30b4f47280ade9811f81bef7953f9ab77",
+     "hash_from": "published by the maker (LFS object id in the revision's file list)",
+     "compared": "the same as the copy on the build PC"
+    },
+    {
+     "name": "config.json",
+     "urls": [
+      "https://huggingface.co/mixedbread-ai/mxbai-embed-large-v1/resolve/b33106f585b9ce46904ad7443a3b52b7a63e231c/config.json"
+     ],
+     "size": 677,
+     "sha256": "ce13f118fc183c005236901d2662ced752de632ebb161e6af800aadda2d176f7",
+     "hash_from": "measured from the maker's file of this revision; the file's git id matches the maker's list"
+    },
+    {
+     "name": "tokenizer.json",
+     "urls": [
+      "https://huggingface.co/mixedbread-ai/mxbai-embed-large-v1/resolve/b33106f585b9ce46904ad7443a3b52b7a63e231c/tokenizer.json"
+     ],
+     "size": 711396,
+     "sha256": "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66",
+     "hash_from": "measured from the maker's file of this revision; the file's git id matches the maker's list"
+    },
+    {
+     "name": "tokenizer_config.json",
+     "urls": [
+      "https://huggingface.co/mixedbread-ai/mxbai-embed-large-v1/resolve/b33106f585b9ce46904ad7443a3b52b7a63e231c/tokenizer_config.json"
+     ],
+     "size": 1242,
+     "sha256": "0b29c7bfc889e53b36d9dd3e686dd4300f6525110eaa98c76a5dafceb2029f53",
+     "hash_from": "measured from the maker's file of this revision; the file's git id matches the maker's list"
+    },
+    {
+     "name": "special_tokens_map.json",
+     "urls": [
+      "https://huggingface.co/mixedbread-ai/mxbai-embed-large-v1/resolve/b33106f585b9ce46904ad7443a3b52b7a63e231c/special_tokens_map.json"
+     ],
+     "size": 695,
+     "sha256": "5d5b662e421ea9fac075174bb0688ee0d9431699900b90662acd44b2a350503a",
+     "hash_from": "measured from the maker's file of this revision; the file's git id matches the maker's list"
+    }
+   ]
+  },
+  {
+   "id": "qemu",
+   "title": "QEMU, runs the model's machine",
+   "maker": "QEMU project; Windows build by Stefan Weil",
+   "version": "11.1.0 (20260811)",
+   "licence": {
+    "name": "GPL-2.0",
+    "url": "https://www.qemu.org/license.html"
+   },
+   "kind": "exe",
+   "remark": "Unpacked with 7-Zip, never run as an installer (it asks for administrator rights).",
+   "files": [
+    {
+     "name": "qemu-w64-setup-20260811.exe",
+     "urls": [
+      "https://qemu.weilnetz.de/w64/2026/qemu-w64-setup-20260811.exe"
+     ],
+     "size": 206615928,
+     "sha512": "5bcf9eed634e8575a37b74f445af41a2fe4106da512d0c30c368301d4c105037fdfab40a5287367a28a957624cddebbc8c07e16c88ab6634f554cdf3d16bf543",
+     "hash_from": "published by the maker (.sha512 file beside the download); size from the server. The file itself was not loaded here"
+    }
+   ]
+  },
+  {
+   "id": "7zip",
+   "title": "7-Zip, only to unpack QEMU",
+   "maker": "Igor Pavlov",
+   "version": "26.06",
+   "licence": {
+    "name": "GNU LGPL (with the unRAR restriction)",
+    "url": "https://www.7-zip.org/license.txt"
+   },
+   "kind": "msi",
+   "files": [
+    {
+     "name": "7z2606-x64.msi",
+     "urls": [
+      "https://github.com/ip7z/7zip/releases/download/26.06/7z2606-x64.msi"
+     ],
+     "size": 2003456,
+     "sha256": "6dc822569e777d9a3ecd5ffcbc22b55600af87e6c5d9810a64e8566cf5a4af9f",
+     "hash_from": "published by the maker (digest of the GitHub release asset)",
+     "compared": "the same as the file loaded for the check"
+    }
+   ]
+  },
+  {
+   "id": "vc-runtime",
+   "title": "Microsoft Visual C++ runtime (x64), only if missing",
+   "maker": "Microsoft",
+   "version": "the newest of the 14 series at the time of loading",
+   "licence": {
+    "name": "Microsoft Software Licence Terms (Visual C++ runtime)",
+    "url": "https://visualstudio.microsoft.com/license-terms/vs2022-cruntime/"
+   },
+   "kind": "exe",
+   "files": [
+    {
+     "name": "vc_redist.x64.exe",
+     "urls": [
+      "https://aka.ms/vc14/vc_redist.x64.exe"
+     ],
+     "size": null,
+     "sha256": null,
+     "signer": "Microsoft Corporation",
+     "hash_from": "open: the maker's permanent address always gives the newest file, so no hash or size is pinned; Microsoft's signature is checked instead"
+    }
+   ]
+  },
+  {
+   "id": "debian-dvd",
+   "title": "Debian installation disc, to build the model's machine",
+   "maker": "Debian project",
+   "version": "13.8.0",
+   "licence": {
+    "name": "Various free licences",
+    "url": "https://www.debian.org/legal/licenses/"
+   },
+   "kind": "iso",
+   "remark": "The second address answers 404 until Debian releases the next version.",
+   "files": [
+    {
+     "name": "debian-13.8.0-amd64-DVD-1.iso",
+     "urls": [
+      "https://cdimage.debian.org/debian-cd/current/amd64/iso-dvd/debian-13.8.0-amd64-DVD-1.iso",
+      "https://cdimage.debian.org/cdimage/archive/13.8.0/amd64/iso-dvd/debian-13.8.0-amd64-DVD-1.iso"
+     ],
+     "size": 3964551168,
+     "sha512": "1f0d11daf546bf7e081fb2064aba1d8e3a6208a4ee71dcc4818c298beca23b63f852c4e48fb558702c6471521c3d72e0a84b83b6cf44eeda4e27498192cd9e43",
+     "hash_from": "published by the maker (SHA512SUMS; its signature checked with the Debian CD key DF9B9C49EAA9298432589D76DA87E80D6294BE9B); size from the server"
+    }
+   ]
+  }
+ ]
+}

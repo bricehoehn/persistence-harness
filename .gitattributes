@@ -1,0 +1,6 @@
+*.jinja -text
+BUILD.txt export-subst
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+*.sh text eol=lf
+vm/build/preseed.cfg text eol=lf

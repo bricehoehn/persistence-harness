@@ -1,0 +1,5 @@
+The build of the code in this folder: the commit it was made from and that commit's time (seconds since 1970).
+git archive fills in the two lines below (the attribute export-subst in .gitattributes); in a git
+working copy they stay as placeholders, and the build counts as not known (harness/startguard.py).
+$Format:commit %H$
+$Format:time %ct (%cI)$

@@ -1,0 +1,7 @@
+# Copy this file to place.txt and fill in your own paths. Leave a value empty if you have none.
+# No spaces around the "=". The rules are at the top of harness/place.py.
+machine=
+ssh port=
+engine=
+model=
+embedding=

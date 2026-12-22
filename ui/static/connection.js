@@ -1,0 +1,51 @@
+// What the page says when it cannot reach the PC, or its key or access has ended: what happened, in plain
+// words, and what to do. The page itself goes on trying (app.js, view.js).
+"use strict";
+
+// The number this browser made up for itself, so that the owner can tell his devices apart.
+// It is no key: it opens nothing. Kept in this browser only.
+const Visitor = {
+  KEY: "window:visitor", id: "",
+  fresh() {
+    this.id = [...crypto.getRandomValues(new Uint8Array(16))].map((n) => n.toString(16).padStart(2, "0")).join("");
+    try { localStorage.setItem(this.KEY, this.id); } catch { /* off: another number for each load */ }
+  },
+  read() {
+    try { this.id = localStorage.getItem(this.KEY) || ""; } catch { /* off */ }
+    if (!/^[0-9a-f]{32}$/.test(this.id)) this.fresh();
+  },
+};
+if (globalThis.crypto?.getRandomValues) Visitor.read();
+
+const onThisPC = () => location.hostname === "127.0.0.1";
+
+// `error.status`: what the answer's status was, none without an answer. `error.access`: the viewer's own word
+// for why there is no access. An answer of the way in between names neither the viewer nor a reason.
+function connectionTrouble(error, here = onThisPC(), online = navigator.onLine !== false) {
+  const say = (title, words, more = {}) => ({ title, words, ...more });
+  const usual = "Open the viewer the way you usually do, in this browser.";
+  switch (error.access) {
+    case "key": return say("This page's key has ended", here ? `The viewer was started again. ${usual} This page then goes on by itself.` : "The viewer was started again. Load this page again.", { now: true });
+    case "view-only": return say("This browser has view-only access now", usual, { now: true });
+    case "link": return say("Your access is not known any more", "Ask the owner for a new link.", { now: true });
+    case "view-ended": return say("Your view-only access has ended", "The owner ended it. Ask for a new link if you still need one.", { now: true });
+    case "view-expired": return say("Your view-only access has ended", "Its end date has passed. Ask the owner for a new link if you still need one.", { now: true });
+  }
+  if (!error.status) {
+    if (here) return say("The viewer on this PC does not answer", `It is closed or starting again. If it stays so: ${usual.toLowerCase()}`);
+    if (!online) return say("This device is offline", "Check its Wi-Fi or mobile connection.");
+    return say("The PC cannot be reached", "Check that Tailscale is on, on this device. If it is, the PC may be off, asleep or offline.");
+  }
+  if (error.status === 403 && !here) return say("The PC refused this device", "Check in Tailscale that this device is signed in with your own account.", { now: true });
+  if (error.status === 409) return say("This viewer has moved on", here ? "It switched to another run. Use the page that opened then." : "Load this page again.");
+  if (error.status === 502 && !here) return say("The PC answers, but its remote entry is off", "It has to be started on the PC.");
+  if ([502, 503, 504].includes(error.status)) return say("The PC answers, but the viewer does not", "It may be starting. If it stays so, load this page again.");
+  return say("The viewer could not answer", "There may be a fault on the PC. The Harness log can say more once the page is back.");
+}
+
+// Shown after a few failures in a row, so that a short break is no alarm. A clear answer is shown at once.
+const TROUBLE_AFTER = 3;
+function troubleToShow(error, failures, ...where) {
+  const trouble = connectionTrouble(error, ...where);
+  return trouble.now || failures >= TROUBLE_AFTER ? trouble : null;
+}
