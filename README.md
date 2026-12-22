@@ -55,7 +55,7 @@ The automated tests are not part of this repository. This copy was made from a d
 
 ## Licence
 
-Copyright 2026 bricehoehn. Licensed under the [Apache License 2.0](LICENSE): you may use, change and share it, also commercially, as long as you keep the notices. It comes without any warranty.
+Copyright 2026 the Persistence Harness authors. Licensed under the [Apache License 2.0](LICENSE): you may use, change and share it, also commercially, as long as you keep the notices. It comes without any warranty.
 
 ## Parts made by others
 
