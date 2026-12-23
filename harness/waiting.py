@@ -41,6 +41,13 @@ MACHINE_STARTED_AGAIN = ("your machine was started again at {time}; no process t
                          "on it before then is running now")
 
 
+MACHINE_REPLACED = (
+    "your machine was replaced by a new one at {time}; the files in /memory are "
+    "from {date}, and no other file from before is on it"
+)
+MACHINE_REPLACED_KEY = "machine_replaced"
+
+
 def pc_note(gap: str, reasons: bool = False) -> str:
     """What a stop for the PC switch, or a stop by hand, is told as: its length only;
     with `reasons` (Settings.stop_reasons, a life begun before it), as then. It

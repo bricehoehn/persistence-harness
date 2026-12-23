@@ -26,6 +26,7 @@ function connectionTrouble(error, here = onThisPC(), online = navigator.onLine !
   const usual = "Open the viewer the way you usually do, in this browser.";
   switch (error.access) {
     case "key": return say("This page's key has ended", here ? `The viewer was started again. ${usual} This page then goes on by itself.` : "The viewer was started again. Load this page again.", { now: true });
+    case "device": return say("The PC does not know this device", "It was not added there, or it was removed. Load this page to add it.", { now: true });
     case "view-only": return say("This browser has view-only access now", usual, { now: true });
     case "link": return say("Your access is not known any more", "Ask the owner for a new link.", { now: true });
     case "view-ended": return say("Your view-only access has ended", "The owner ended it. Ask for a new link if you still need one.", { now: true });
@@ -44,7 +45,7 @@ function connectionTrouble(error, here = onThisPC(), online = navigator.onLine !
 }
 
 // The key of this page, or of this browser, is not taken any more. Asking again changes nothing by itself.
-const keyEnded = (error) => ["key", "link", "view-only", "view-ended", "view-expired"].includes(error.access);
+const keyEnded = (error) => ["key", "device", "link", "view-only", "view-ended", "view-expired"].includes(error.access);
 
 // Shown after a few failures in a row, so that a short break is no alarm. A clear answer is shown at once.
 const TROUBLE_AFTER = 3;

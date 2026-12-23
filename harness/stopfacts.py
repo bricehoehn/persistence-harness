@@ -145,7 +145,7 @@ def thinking(s: Settings, *, lock: Optional[bool] = None,
         supervisor = _record(data / power.SUPERVISOR_RECORD, unknown)
         for what, record, programs in (
             ("the harness's process", harness, power.PYTHON_PROGRAMS),
-            ("the model server it started", server, power.server_programs(s)),
+            ("the model server it started", server, power.server_programs(s, server)),
         ):
             runs = _runs(record, programs)
             if runs:

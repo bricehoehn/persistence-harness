@@ -10,6 +10,7 @@ a floor); it never runs in the loop's thread and holds nothing a stop needs. Eac
 data_dir/growth.jsonl, which `projection` reads for the rate over the last week."""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -48,9 +49,14 @@ def category_paths(s) -> dict[str, list[Path]]:
         "host logs": [s.host_log_path, s.server_log_path, d / "health.jsonl"],
     }
     if s.world == "vm":
+        from . import run_disks
+
         machine = Path(s.vm_qmp_address).parent.parent
         out["proxy logs"] = [machine / "logs"]
         out["disk image"] = [machine / "disk"]
+        if run_disks.separate(machine):
+            with contextlib.suppress(run_disks.DiskError):
+                out["disk image"] = [run_disks.disk_of(machine, d.parent)]
     return out
 
 

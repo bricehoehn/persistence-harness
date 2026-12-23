@@ -58,6 +58,7 @@ CUT_REPLY_KEPT = CUT_REPLY + "; item {item} keeps it"
 
 FOR_PC_USE = "for PC use"
 BY_A_STOP = "by a stop of the harness"
+STILL_WHOLE = 0.8
 EMPTY_REPLY = "a reply with no text and no action"
 EMPTY_THINKING_ONLY = "a reply with thinking only: no text and no action"
 NO_ANSWER = "the model server did not answer"
@@ -287,6 +288,9 @@ class Replies:
         if reply.stopped and reply.stopped.kind == "hold":
             self._cut_reply(ctx, call_id, reply)
             return "held"
+        if lost := self._beginning_lost(ctx, reply):
+            self.usage.drop(call_id)
+            self._fatal("the model server is not usable", lost, told=CANNOT_RUN)
         self._record_reply(
             ctx,
             call_id,
@@ -336,7 +340,7 @@ class Replies:
         self._model_checked = False
         self.report(
             "the external model request was interrupted for PC use"
-            if self.s.external_inference
+            if self.s.external_inference and self.server is None
             else "the model server was stopped for PC use before a reply was written"
         )
         return "held"
@@ -598,6 +602,8 @@ class Replies:
             used = exact
         elif self.s.auto_context and self.s.external_inference:
             used = self._byte_estimate(system, messages, tools)
+            if getattr(self.model, "reports_size", False):
+                used = min(used, self._reported_estimate(ctx, messages, used))
         else:
             used = self._estimate_request(ctx, system, messages, tools, probe=probe)
         if (
@@ -613,13 +619,40 @@ class Replies:
             return getattr(self.model, "max_output_tokens", None) or self.s.max_output_tokens
         return self.s.max_output_tokens
 
+    def _reported_estimate(self, ctx, messages, otherwise):
+        """The size the engine reported with the last reply, and a token for every byte that came
+        since. What the harness changes in what was sent before only makes it smaller. For engines
+        whose reports were found to be whole (own_engine.FOUND)."""
+        known = self.store.get("context_size")
+        if not known or known["ctx"] != ctx or not known["tokens"] or self._quiet_rollover():
+            return otherwise
+        rest = messages[known["messages"] :]
+        size = len(json.dumps(rest, ensure_ascii=False).encode())
+        return known["tokens"] + size + self.s.screenshot_tokens * _pictures_in(rest)
+
+    def _beginning_lost(self, ctx, reply):
+        """A server started anew with a smaller window can cut off the beginning without a word.
+        Within a context a request only grows, but for the last one, which offers no tools."""
+        known = self.store.get("context_size") or {}
+        told = (reply.usage or {}).get("input_tokens")
+        if not getattr(self.model, "reports_size", False) or known.get("ctx") != ctx or not told:
+            return ""
+        before = known.get("asked") or 0
+        if told >= before * STILL_WHOLE or self.store.get("turnover_asked") == ctx:
+            return ""
+        return (
+            f"The server read {told} tokens of a request that had {before} before and only grew, so"
+            f" it leaves out the beginning. Start it with a window of {self.s.context_tokens}"
+            " tokens, then start the run again. This reply was not kept."
+        )
+
     def _byte_estimate(self, system, messages, tools):
         """Recount the actual candidate on every edit, including the tool-free handover.
 
         A byte per token is conservative for ordinary byte-fallback tokenizers.
         The configured safety margin covers unobserved template overhead.
         """
-        if self.s.external_inference:
+        if self.s.external_inference and not getattr(self.model, "keeps_thinking", False):
 
             messages = [
                 {**m, "content": [b for b in m["content"] if b["type"] != THINKING]}
@@ -747,6 +780,8 @@ class Replies:
         measured = {"ctx": ctx, "tokens": size, "messages": self._message_count(ctx)}
         if self._quiet_rollover():
             measured["notice"] = bool(self._handover(ctx).get("notice"))
+        if getattr(self.model, "reports_size", False):
+            measured["asked"] = (reply.usage or {}).get("input_tokens") or 0
         self.store.set("context_size", measured)
         for b in reply.content:
             kind = b["type"]

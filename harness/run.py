@@ -34,7 +34,7 @@ import traceback
 from pathlib import Path
 from typing import Callable, Optional
 
-from . import approval_session, describe, machine_start, startwindow
+from . import approval_session, describe, machine_start, memory_return, own_engine, startwindow
 from .build import build
 from .config import Settings
 from .control import (
@@ -349,7 +349,10 @@ def _claim_life(s, began, window_id):
 
 
 def _managed_server(s):
-    return None if s.external_inference else LlamaServer(s)
+    if not s.external_inference:
+        return LlamaServer(s)
+    engine = own_engine.of(s)
+    return own_engine.OwnEngine(s, engine) if engine and engine.start else None
 
 
 def _check_port(server):
@@ -358,10 +361,17 @@ def _check_port(server):
 
 
 def _connect_model(s, server, control, lock):
-    if server is None:
+    if s.external_inference:
         from .endpoint import EndpointModel
 
-        model = EndpointModel(s, held=control.pc_in_use)
+        engine = own_engine.of(s)
+        key = own_engine.key_of(engine) if engine else ""
+        model = EndpointModel(
+            s,
+            held=control.pc_in_use,
+            found=engine.found if engine else None,
+            api_key=(lambda: server.api_key) if server else (lambda: key) if key else None,
+        )
         lock.callback(model.http.close)
         return model
     return LocalModel(s, api_key=lambda: server.api_key, lora_facts=lambda: server.lora_facts)
@@ -547,6 +557,11 @@ def main(argv: Optional[list[str]] = None) -> int:
                     sys.stderr.write(f"{problem}\n")
                     return EXIT_SETUP
                 _prepare_copies(h)
+                if not memory_return.put_back(
+                    h, lambda: stopping.is_set() or control.stop_request() or control.emergency()
+                ):
+                    console("stopped (before the first step); the model was not started")
+                    return EXIT_BY_HAND
                 with h.store.tx():
                     _pin_sources(server, digest, record_begun_with(s, h.store))
                 record_build(args.life, h.store)

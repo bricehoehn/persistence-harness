@@ -43,6 +43,7 @@ _REFUSED = "is not a valid field"
 
 SLOW_TOKENS_PER_SECOND = 35
 SLOW_LINES_SHOWN = 8
+OWN_SLOW_SHARE = 0.7
 LAST_LINE_BYTES = 16_384
 
 MACHINE_DISK_COMMAND = "df -P -B1 / | tail -n 1"
@@ -842,11 +843,29 @@ def _slow_lines(lines: list[dict], zone: str) -> list[str]:
     return out + [_slow_detail(line, zone) for line in slow[-SLOW_LINES_SHOWN:]]
 
 
-def summary(lines: list[dict], zone: str = "UTC") -> str:
+def _own_slow_lines(lines: list[dict], samples: list[dict], zone: str) -> list[str]:
+    """Slow replies measured against what this run itself usually does, for a PC whose speed is
+    not the one the fixed number stands for."""
+    from .text import fmt_ts
+
+    usual = _median(samples, "tokens_per_second")
+    if not usual:
+        return []
+    limit = round(usual * OWN_SLOW_SHARE)
+    slow = [x for x in lines if is_number(x.get(SLOWEST)) and x[SLOWEST] < limit]
+    head = (f"The usual writing speed here is {usual:.0f} tokens/s. Lines with a reply under "
+            f"{limit} tokens/s: {len(slow):,} of {len(lines):,}")
+    head += f"; the newest {SLOW_LINES_SHOWN}:" if len(slow) > SLOW_LINES_SHOWN else ":" if slow else "."
+    return [head] + [f"  line of {fmt_ts(x['ts'], zone)}: the slowest {_shown(x[SLOWEST])} tokens/s"
+                     for x in slow[-SLOW_LINES_SHOWN:]]
+
+
+def summary(lines: list[dict], zone: str = "UTC", own: bool = False) -> str:
     """The first hour against the last hour and the last 24 hours (medians; the slowest
     reply and the count of slow ones as they are), the slow replies, the growth of the files
     per day, and a line for each number that moved by more than CHANGE_WORTH_A_LINE between
-    the first hour and the last. `zone`: the zone the lines' times are shown in."""
+    the first hour and the last. `zone`: the zone the lines' times are shown in. `own`: slow
+    replies are measured against the run's usual speed, not SLOW_TOKENS_PER_SECOND."""
     if not lines:
         return "No health lines yet: they are written while the life runs."
     first_ts, last_ts = lines[0]["ts"], lines[-1]["ts"]
@@ -869,11 +888,11 @@ def summary(lines: list[dict], zone: str = "UTC") -> str:
                 f"{WORDS[key]}: {shown(a)} in the first hour, {shown(b)} in the "
                 f"last hour ({(b - a) / abs(a):+.0%})"
             )
-    for key in (SLOWEST, SLOW):
+    for key in (SLOWEST,) if own else (SLOWEST, SLOW):
         cells = [_slow_cell(part, key) for part in (first, hour, day)]
         if cells != ["-", "-", "-"]:
             out.append(f"{WORDS[key]:48}" + "".join(f"{cell:>12}" for cell in cells))
-    out += _slow_lines(lines, zone)
+    out += _own_slow_lines(lines, samples, zone) if own else _slow_lines(lines, zone)
     if days > 0:
         out.append("Growth per day:")
         for key in FILES:

@@ -17,19 +17,19 @@ from pathlib import Path
 from typing import Callable, NoReturn, Optional, Sequence
 
 from . import archive as A
-from . import backup, contacts, health, mailbox, pressure, stopfacts
+from . import backup, contacts, health, mailbox, own_engine, pressure, stopfacts
 from .archive import Archive
 from .config import Settings, StopDefaults
 from .control import (ALERT_FILE, GENTLE_STOP_SECONDS, Control, for_terminal, owner_log,
                       remove_held)
 from .mailbox import his_mail, mark_read, unread_mail, unread_names
 from .life_folder import (
-    ENDED_FILE,
     LIFE_FILE,
     NOT_STARTED,
     SETTINGS_LOCK,
     LifeError,
     begun_with,
+    end_file,
     end_mark,
     harness_running,
     target_path,
@@ -427,7 +427,7 @@ def _stop_life(s: Settings, at_once: bool, *, with_machine: bool, say, wait_seco
         f"the model is stopped at once)"
         + (
             ". The external server stays running."
-            if s.external_inference
+            if s.external_inference and not own_engine.starts(s)
             else ", then everything is saved and the model server is unloaded."
         )
     )
@@ -986,7 +986,7 @@ def _end_evidence(s: Settings, store: Store) -> tuple[int, dict | None, bytes | 
     last = Archive(store).last_id()
     record = store.get("ended_by_him")
     try:
-        mark = (s.data_dir / ENDED_FILE).read_bytes()
+        mark = end_file(s).read_bytes()
     except FileNotFoundError:
         mark = None
     except OSError as error:
@@ -1009,10 +1009,11 @@ def _clear_end(s: Settings, store: Store, evidence: tuple, ended_ts: float | Non
     with store.tx():
         if _end_evidence(s, store) != (last, None, contents):
             raise OwnerError("The end record changed. The current mark was left alone.")
-        if not remove_held(s.data_dir / ENDED_FILE):
+        mark = end_file(s)
+        if not remove_held(mark):
             raise OwnerError(
                 f"The model's end is cleared in the archive, but its mark beside it "
-                f"({s.data_dir / ENDED_FILE}) could not be removed (another program "
+                f"({mark}) could not be removed (another program "
                 f"holds it open), so starts are still refused. Type "
                 f"{COMMAND} start-again once more in a moment."
             )
@@ -1469,7 +1470,7 @@ def main(argv: Optional[list[str]] = None) -> int:
 
 
 def _pc_on_notice(s):
-    if s.external_inference:
+    if s.external_inference and not own_engine.starts(s):
         return "PC switch on. Requests pause. The external server stays running."
     return (
         "PC switch on. The model server ends within a few seconds (about 2 while "

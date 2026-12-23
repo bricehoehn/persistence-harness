@@ -41,7 +41,9 @@ param(
     # start of QEMU or a proxy (stopcount.py lists each such act and its guard).
     [switch]$Authorized,
     [ValidateRange(1, 8)][int]$ProfileCpus,
-    [ValidateRange(1024, 16384)][int]$ProfileMemoryMB
+    [ValidateRange(1024, 16384)][int]$ProfileMemoryMB,
+    # By hand, where every run has a disk of its own: the folder of the run whose disk is meant.
+    [string]$ForLife
 )
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\config.ps1"
@@ -122,6 +124,11 @@ if ($RefuseDuringEmergencyStop) {
 }
 # The zone the proxy tells times in (it reads this file; Start the model.cmd writes it too).
 Set-Content -Encoding ascii -NoNewline -Path "$RunDir\shown-timezone.txt" -Value $ShownTimezone
+
+# The disk is this start's run's (harness\run_disks.py has put it there, under the same lock).
+. "$PSScriptRoot\disks.ps1"
+try { Assert-DiskOwner $(if ($Authorized) { Get-StartedLife } else { $ForLife }) }
+catch { Deny-Start 5 $_.Exception.Message }
 
 # Integrity labels. The proxy always runs at low integrity, so its log folder is
 # labelled low. QEMU's sockets and disk are labelled low only when QEMU runs low:

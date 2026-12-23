@@ -391,20 +391,32 @@ def snapshot_command(vm: Path, *args: str) -> list[str]:
             "-File", str(vm / "snapshot.ps1"), *args]
 
 
-def take_disk_snapshot(vm: Path, name: str, run: Runner = subprocess.run) -> str:
+def _whose_disk(s: Settings) -> list[str]:
+    """Where each run of the machine has a disk of its own, snapshot.ps1 is told whose is meant,
+    and refuses another's."""
+    from harness import run_disks
+
+    if not run_disks.separate(Path(s.vm_qmp_address).parent.parent):
+        return []
+    return ["-ForLife", str(Path(s.data_dir).parent)]
+
+
+def take_disk_snapshot(vm: Path, name: str, run: Runner = subprocess.run, whose=()) -> str:
     """Take a snapshot of the model's machine's disk through vm\\snapshot.ps1 -Name, and confirm
     it with -List; the name it was given (snapshot.ps1 adds the time). The script itself
     refuses while any process of the machine runs."""
     if not NAME_OK.match(name):
         raise CheckpointError(f"{name!r} is not a name snapshot.ps1 takes")
-    r = run(snapshot_command(vm, "-Name", name), capture_output=True, text=True, timeout=600)
+    r = run(
+        snapshot_command(vm, "-Name", name, *whose), capture_output=True, text=True, timeout=600
+    )
     found = SNAPSHOT_TAKEN.search(r.stdout or "")
     if r.returncode != 0 or not found:
         said = " ".join(((r.stderr or "") + " " + (r.stdout or "")).split())[:400]
         raise CheckpointError(f"the snapshot of the model's machine's disk was not taken "
                               f"(snapshot.ps1 exit code {r.returncode}): {said}")
     taken = found.group(1)
-    listed = run(snapshot_command(vm, "-List"), capture_output=True, text=True, timeout=120)
+    listed = run(snapshot_command(vm, "-List", *whose), capture_output=True, text=True, timeout=120)
     if listed.returncode != 0 or taken not in (listed.stdout or "").split():
         raise CheckpointError(f"snapshot.ps1 said {taken} was taken, but -List does not show it")
     return taken
@@ -779,8 +791,8 @@ def _disk(s: Settings, disk: str, name: Optional[str], vm: Path, run: Runner, co
     if disk == "take":
         base = f"ckpt-{re.sub(r'[^A-Za-z0-9_-]', '_', Path(s.data_dir).parent.name)[:40]}" \
                f"-item{counted['archive']['highest_item']}"
-        return {"snapshot": take_disk_snapshot(vm, base, run), "how": "taken by this command",
-                "vm": str(vm), "note": where}
+        taken = take_disk_snapshot(vm, base, run, _whose_disk(s))
+        return {"snapshot": taken, "how": "taken by this command", "vm": str(vm), "note": where}
     if disk == "named":
         if not name or not NAME_OK.match(name.split("_")[0]):
             raise CheckpointError(f"{name!r} is not a snapshot name")

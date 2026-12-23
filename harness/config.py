@@ -2,13 +2,15 @@
 PC that the defaults rest on (paths, measured server flags)."""
 from __future__ import annotations
 
+import ctypes
 import os
 import re
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
-from . import place
+from . import backup_places, place
 from .machine_profile import MachineProfile
 from .naming import OLD_FOLDER, SAVED, folder_of, second
 from .tool_policy import ToolPolicy
@@ -393,7 +395,21 @@ MAKER_TEMPLATE = TEMPLATES / "qwen4-35b-a3b.maker.jinja"
 
 
 
-WINDOWS_SSH = Path(r"C:\Windows\System32\OpenSSH\ssh.exe")
+
+
+def _system32() -> str:
+    """The system's own folder, wherever Windows is installed. On C: it is written as here: Windows
+    itself has it in capitals on some PCs, and the machine's scripts and the programs they start
+    know each other by the exact text (vm/config.ps1, vm/egress_proxy.py)."""
+    usual = r"C:\Windows\System32"
+    if sys.platform != "win32":
+        return usual
+    found = ctypes.create_unicode_buffer(32768)
+    size = ctypes.windll.kernel32.GetSystemDirectoryW(found, len(found))
+    return found.value if size and found.value.casefold() != usual.casefold() else usual
+
+
+WINDOWS_SSH = Path(_system32(), "OpenSSH", "ssh.exe")
 
 
 
@@ -470,6 +486,10 @@ class Settings:
     strata_config: Path | None = None
 
     strata_sha256: str = field(default="", kw_only=True, repr=False)
+
+
+    engine_file: Path | None = field(default=None, kw_only=True)
+    engine_sha256: str = field(default="", kw_only=True, repr=False)
     model_file: Path = place.HERE.model or place.NOWHERE / "model.gguf"
     vision_file: Path | None = place.HERE.vision
 
@@ -1473,9 +1493,10 @@ class Settings:
         """Where the daily copies of life.db and /memory go (`backup.py`): with
         `backup_dir` set, a folder of this life's own in it (named as its life folder,
         and marked with its data folder: backup._own_folder), so lives sharing one
-        backup_dir never mix their copies."""
+        backup_dir never mix their copies. Else the folder the application gave this run
+        (backup_places.py), if it did."""
         if self.backup_dir is None:
-            return self.data_dir / "backups"
+            return backup_places.folder_of(self.data_dir) or self.data_dir / "backups"
         return self.backup_dir / (self.data_dir.resolve().parent.name or "life")
 
     @property

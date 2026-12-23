@@ -5,6 +5,8 @@ The default setting, inference = "managed", keeps the existing launcher. To use 
 
 Set the model, context size, quantization, reasoning mode and chat template in the server. It must support GET /v1/models and streaming POST /v1/chat/completions with tool calls, call indices, a tool_calls finish reason and tool replies. Verify that its template safely handles control tokens in untrusted text. A plain text completion API alone is insufficient.
 
+In the application, setup does this for you: "It already runs" for a server you start yourself, and "Start my own engine program" for a program that is started and ended with each run (harness/own_engine.py). It tests what the engine can do and keeps the result in the data folder under storage/engines, one file for each engine, never changed. A run names that file with engine_file and engine_sha256. The steps below are for a run made by hand.
+
 Check the connection
 --------------------
 

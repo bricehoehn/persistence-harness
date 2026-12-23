@@ -19,6 +19,7 @@ from harness.owner_checkpoints import (
     SavedCheckpoint,
 )
 
+from . import application
 from .life import Life
 
 ROUTE = "/api/checkpoints"
@@ -95,10 +96,13 @@ class CheckpointView:
     ):
         folder, world = life.folder, life.s.world
         if world == "vm":
-            if (
-                branch_directory is not None
-                or type(snapshot) is not MachineCheckpoint
-                or snapshot.is_bound_to(folder) is not True
+
+
+            missing = snapshot is None and application.of(life) is not None
+            if branch_directory is not None or not (
+                missing
+                or type(snapshot) is MachineCheckpoint
+                and snapshot.is_bound_to(folder) is True
             ):
                 raise CheckpointUnavailable("A matching machine registration is required.")
         elif world != "none" or snapshot is not None:
@@ -113,6 +117,9 @@ class CheckpointView:
         self.world = world
         self._run_id = secrets.token_hex(16)
         self.schedule = Schedule(self._service)
+
+    def of_application(self, profiles) -> None:
+        self._service.of_application(profiles)
 
     def enable_siblings(self, directory: Path) -> None:
         self._service.enable_siblings(directory)

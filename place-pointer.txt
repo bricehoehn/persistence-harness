@@ -1,1 +1,2 @@
+# The one line below names the file that says where the machine, its port and the programs are.
 .\place.txt

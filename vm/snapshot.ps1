@@ -9,12 +9,15 @@ room only for what changes afterwards.
 
 The machine must be stopped: a disk snapshot taken while the guest is writing
 would be like pulling the plug at that moment. Run stop.ps1 first, then
-start.ps1 afterwards. (A snapshot with the running memory, QEMU's savevm, is
+start.ps1 afterwards. Where every run has a disk of its own, -ForLife <run's folder> says whose
+disk is meant, and any other disk in the machine is refused. (A snapshot with the running memory, QEMU's savevm, is
 also possible but was not made the default; see README.txt.)
 #>
-param([string]$Name, [switch]$List, [switch]$Delete)
+param([string]$Name, [switch]$List, [switch]$Delete, [switch]$Exact, [string]$ForLife)
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\config.ps1"
+. "$PSScriptRoot\disks.ps1"
+Assert-DiskOwner $ForLife
 
 if ($List) { & $QemuImg snapshot -l $Disk; exit $LASTEXITCODE }
 if (-not $Name) { throw 'give -Name (letters, digits, - and _), or -List' }
@@ -23,12 +26,14 @@ if ($Name -notmatch '^[A-Za-z0-9_-]+$') { throw "use only letters, digits, - and
 # QEMU runs after a guest reboot only its supervisor runs, about to open the disk again.
 if (@(Get-VmLeftovers)) { throw 'the machine is running (a process of it runs): run stop.ps1 first' }
 
+Assert-DiskOwner $ForLife  # (once more: a start may have changed the disk meanwhile)
 if ($Delete) {
     & $QemuImg snapshot -d $Name $Disk
     if ($LASTEXITCODE -ne 0) { throw "qemu-img could not delete snapshot $Name" }
     Write-Output "snapshot $Name deleted"
 } else {
-    $stamped = "{0}_{1:yyyyMMdd-HHmmss}" -f $Name, (Get-Date)
+    # (-Exact: the page's checkpoints, whose name is never used twice and is kept in their record)
+    $stamped = if ($Exact) { $Name } else { "{0}_{1:yyyyMMdd-HHmmss}" -f $Name, (Get-Date) }
     & $QemuImg snapshot -c $stamped $Disk
     if ($LASTEXITCODE -ne 0) { throw "qemu-img could not take the snapshot" }
     Write-Output "snapshot $stamped taken"

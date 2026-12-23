@@ -73,6 +73,7 @@ _HANDLERS: list = []
 WINDOW_ID = "HARNESS_WINDOW_ID"
 START_LOG = "HARNESS_START_LOG"
 SYSTEM_RESERVE_MIB = 6 * 1024
+SERVED_RESERVE_MIB = 2 * 1024
 _OTHER_RESOURCES = "The running machine is not confirmed to have this run's processors and memory."
 _NOTHING_STARTED = {
     3: "The machine was not started. The programs running on this PC could not be listed or "
@@ -80,6 +81,7 @@ _NOTHING_STARTED = {
     "Start again in a moment.",
     4: "The machine was not started. Part of it is still running from an earlier start. Shut the "
     "machine down first, then start again.",
+    5: "The machine was not started. The disk in it is not this run's.",
 }
 
 
@@ -433,6 +435,79 @@ def before_lines(s: Settings, vm=None) -> tuple[int, list[str]]:
     return _machine_available(vm, last_start(vm) or {}, s, observed)
 
 
+def _other_run_words(folder, *, frozen):
+    still = "still frozen by an emergency stop" if frozen else "still on"
+    how = "Shut that machine down first, then start this run."
+    if not Path(folder).is_dir():
+        how = (
+            "The folder of that run is gone, so stop this run with its machine: that shuts down "
+            "the same machine. Then start it."
+        )
+    return f"The machine of the run {_run_name(folder)} is {still}. {how}"
+
+
+def machine_of_other_run(s: Settings) -> dict | None:
+    """The state of a refusal because of another run's machine: that run's folder and name, and
+    whether an emergency stop has frozen the machine. None when no other run's machine is on, or
+    when that is not known for sure. Only looks."""
+    from . import power
+
+    vm = power.VmPaths.for_life(s)
+    if vm is None:
+        return None
+    folder = (last_start(vm) or {}).get("life_folder")
+    if not isinstance(folder, str) or not folder or _same_folder(folder, s.data_dir.parent):
+        return None
+
+    seen = power._machine_processes(vm)
+    if not (seen.verified or (seen.absent and not power.supervisor_absent(vm))):
+        return None
+    return {"folder": Path(folder), "name": _run_name(folder), "frozen": vm.mark.exists()}
+
+
+def stop_of_other_run(s: Settings, expected: Path, registered: Callable[[Path], bool]) -> list[str]:
+    """The command that shuts down the machine of the run which keeps `s` from starting: that
+    run's own stop with the machine, the same as on its own page, also for a frozen machine.
+    `expected` is the run the owner was shown. `registered` is the host's own list of runs, never
+    a path from a browser. LifeError when the machine is not (or no longer) that run's."""
+    found = machine_of_other_run(s)
+    if found is None or not _same_folder(found["folder"], expected):
+        raise LifeError("The machine is no longer in use by that run. Try the start again.")
+    folder = found["folder"]
+    if registered(folder) is not True:
+        raise LifeError(f"The run {found['name']} is not one of the runs here.")
+    settings = life_settings(folder)
+    from . import power
+
+    if power.VmPaths.for_life(settings) != power.VmPaths.for_life(s):
+        raise LifeError(f"The run {found['name']} does not name this machine.")
+    program = [sys.executable, "-m", "harness.owner", "--life", str(folder)]
+    return [*program, "stop", "--with-machine"]
+
+
+def _used_by_other(vm, folder):
+    from . import run_disks
+
+    if not folder or not isinstance(folder, str):
+        return "It is not known which run used the machine last."
+    if run_disks.separate(vm.root):
+        return _other_run_words(folder, frozen=vm.mark.exists())
+    if vm.mark.exists():
+        return f"The machine still belongs to another run ({_run_name(folder)})."
+
+
+    how = (
+        "Use Stop the model.cmd of that run and answer Y."
+        if Path(folder).is_dir()
+        else "The folder of that run is gone, so use Stop the model.cmd of this run "
+        "and answer Y. It shuts down the same machine."
+    )
+    return (
+        f"The machine is in use by another run ({_run_name(folder)}). "
+        f"Shut the machine down before you start this run. {how}"
+    )
+
+
 def _machine_available(vm, record, s, observed):
     from . import power
 
@@ -442,24 +517,7 @@ def _machine_available(vm, record, s, observed):
     folder = record.get("life_folder")
     same = isinstance(folder, str) and bool(folder) and _same_folder(folder, s.data_dir.parent)
     if observed.verified and not same:
-        if not folder or not isinstance(folder, str):
-            return BEFORE_REFUSED, ["It is not known which run used the machine last."]
-        if vm.mark.exists():
-            return BEFORE_REFUSED, [
-                f"The machine still belongs to another run ({_run_name(folder)})."
-            ]
-
-
-        how = (
-            "Use Stop the model.cmd of that run and answer Y."
-            if Path(folder).is_dir()
-            else "The folder of that run is gone, so use Stop the model.cmd of this run "
-            "and answer Y. It shuts down the same machine."
-        )
-        return BEFORE_REFUSED, [
-            f"The machine is in use by another run ({_run_name(folder)}). "
-            f"Shut the machine down before you start this run. {how}"
-        ]
+        return BEFORE_REFUSED, [_used_by_other(vm, folder)]
     if observed.verified and not _record_matches(s, record):
         return BEFORE_REFUSED, [_OTHER_RESOURCES]
     return 0, []
@@ -595,7 +653,17 @@ def _available_cpus():
     return None
 
 
-def _host_room(profile, fresh):
+def kept_free(s):
+    """What must stay free beside the machine. An engine that the harness starts, ours or the
+    owner's, loads its model after this look. A server that the owner runs has done so before it,
+    and its memory is no longer among the free."""
+    from . import own_engine
+
+    served = getattr(s, "external_inference", False) and not own_engine.starts(s)
+    return SERVED_RESERVE_MIB if served else SYSTEM_RESERVE_MIB
+
+
+def _host_room(profile, fresh, kept=SYSTEM_RESERVE_MIB):
     from .health import PcSampler
 
     cpus = _available_cpus()
@@ -607,7 +675,7 @@ def _host_room(profile, fresh):
             f"The machine needs {profile.cpus}, and one is kept free."
         )
 
-    needed = SYSTEM_RESERVE_MIB + (profile.memory_mb if fresh else 0)
+    needed = kept + (profile.memory_mb if fresh else 0)
     free = PcSampler().available_ram_mib()
     if type(free) not in (float, int) or not math.isfinite(free):
         return "The free memory of this PC could not be read."
@@ -653,7 +721,7 @@ def _resource_problem(s, vm, *, running=None):
     refused, lines = _machine_available(vm, record or {}, s, seen)
     if refused:
         return " ".join(lines)
-    problem = _host_room(profile, seen.absent)
+    problem = _host_room(profile, seen.absent, kept_free(s))
     if problem or seen.absent:
         return problem
     return _guest_problem(vm, profile, seen.verified.copy(), record)
@@ -679,6 +747,17 @@ def _guest_problem(vm, profile, identity, record):
     return ""
 
 
+def _own_disk(s, vm):
+    """This run's disk into the machine that is off. Why not, or nothing."""
+    from . import run_disks
+
+    try:
+        run_disks.bring_in(vm, s.data_dir.parent, starting=True)
+    except run_disks.DiskError as error:
+        return str(error)
+    return ""
+
+
 def _machine_start(s, vm, began, say):
     """The existing machine script and rollback, inside the same lock as authorization."""
     from . import power
@@ -694,7 +773,7 @@ def _machine_start(s, vm, began, say):
     problem = _resource_problem(s, vm, running=False)
     if not problem and not power.supervisor_absent(vm):
         problem = "Part of the machine may still be running from an earlier start."
-    if problem:
+    if problem := problem or _own_disk(s, vm):
         say(problem)
         return False
     window = os.urandom(16).hex()
@@ -711,11 +790,14 @@ def _machine_start(s, vm, began, say):
 
 def _prepare_reuse(s, vm, began, say):
     """Leave the old window in control until its replacement reaches the supervisor."""
-    from . import power
+    from . import power, run_disks
 
     refused, lines = before_lines(s, vm)
     if refused:
         say(" ".join(lines))
+        return False
+    if problem := run_disks.not_mine(vm.root, s.data_dir.parent):
+        say(problem)
         return False
     if problem := _resource_problem(s, vm, running=True):
         say(problem)
@@ -736,6 +818,35 @@ def _prepare_reuse(s, vm, began, say):
 
     os.environ[WINDOW_ID] = record.get("window", "") + ":" + os.urandom(16).hex()
     return True
+
+
+def _launch_machine(s, vm, began, command, say):
+    """vm\\start.ps1 and its exit code. None: it failed, that was said, and it was cleared away.
+    A machine with one disk for all its runs is started and left as before."""
+    from . import power, run_disks
+
+    if not run_disks.separate(vm.root):
+        return subprocess.call(command, cwd=PROJECT)
+    from . import start_watch
+
+    def clear(responds):
+        count, window = power.machine_generation(vm), os.environ.get(WINDOW_ID)
+        if not owns_machine(s, vm, began, window, count):
+            return False
+        this_start = stop_arguments(s, began, window, count)
+        if not responds:
+            this_start += ("-WaitSeconds", "5")
+        ok, out = power.shut_down_machine(vm, for_start=this_start)
+        say(out)
+        return ok
+
+    return start_watch.run(
+        command,
+        vm,
+        say,
+        stopped=lambda: power.stopped_since(s, vm, began),
+        clear=clear,
+    )
 
 
 def _start_fresh(s, vm, began, say):
@@ -761,7 +872,10 @@ def _start_fresh(s, vm, began, say):
         command.extend(
             ["-ProfileCpus", str(profile.cpus), "-ProfileMemoryMB", str(profile.memory_mb)]
         )
-    if code := subprocess.call(command, cwd=PROJECT):
+    code = _launch_machine(s, vm, began, command, say)
+    if code is None:
+        return False
+    if code:
         unconfirmed = "Machine startup was not confirmed. The machine may still be running."
         say(_NOTHING_STARTED.get(code, unconfirmed))
         return False
@@ -933,12 +1047,14 @@ def _reuse_id(s, vm, began, proposal):
 
 def _claim(s, vm, began, expected):
     """A direct command claims the existing machine without starting or resuming it."""
-    from . import power
+    from . import power, run_disks
 
     if power.stopped_since(s, vm, began) or power.stop_marks(s, vm) != (None, None):
         raise LifeError("A stop was made, or it could not be checked whether one was.")
     if harness_running(s.lock_path):
         raise LifeError("This run is already in use by another start.")
+    if problem := run_disks.not_mine(vm.root, s.data_dir.parent):
+        raise LifeError(problem)
     if problem := _resource_problem(s, vm, running=True):
         raise LifeError(problem)
     current = life_settings(s.data_dir.parent, for_start=True)

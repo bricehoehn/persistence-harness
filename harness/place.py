@@ -27,6 +27,9 @@ LARGEST = 65536
 LAST_PORT = 65535
 
 MACHINE_NAME = "his-machine"
+
+
+NEUTRAL_NAME = "computer"
 _PART = r'[^\\/:*?"<>|\x00-\x1f]*[^\\/:*?"<>|\x00-\x1f. ]'
 _PATH = re.compile(rf"[A-Za-z]:(?:\\{_PART})+")
 
@@ -50,6 +53,7 @@ class Place:
     vision: Path | None = None
     lora: Path | None = None
     embedding: Path | None = None
+    backups: Path | None = None
     folder: Path | None = None
     problem: str = ""
 
@@ -120,6 +124,7 @@ def read(folder: Path) -> Place:
         vision=path("vision"),
         lora=path("lora"),
         embedding=path("embedding"),
+        backups=path("backups"),
         folder=file.parent,
     )
 
@@ -133,6 +138,8 @@ def found(folder: Path) -> Place:
 
 
 HERE = found(Path(__file__).resolve().parents[1])
+
+INSTALLED = (Path(__file__).resolve().parents[1] / "Host.exe").is_file()
 
 _SCRIPTS_TAKE = (
     '. "$PSScriptRoot\\place.ps1"',

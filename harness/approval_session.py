@@ -17,6 +17,8 @@ from .run_library import _identity, _route
 
 LOCATOR = "HARNESS_APPROVAL_SESSION"
 _KEY_SIZE = 32
+
+NO_ASK = "A run with a machine cannot ask before a tool call. Choose Allow or Disabled instead."
 _INVALID = (OSError, RuntimeError, ValueError, TypeError)
 
 

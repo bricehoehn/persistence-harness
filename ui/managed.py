@@ -3,16 +3,18 @@
 import sys
 import threading
 import webbrowser
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
-from harness import approval_session, startguard
+from harness import approval_session, place, startguard
 from harness.life_folder import LifeLock
+from harness.machine_settings import MachineSettingsError
 from harness.owner_checkpoints import _storage
 from harness.run_library import _identity
 from harness.run_selection import RunSelection, _inspect, _label
 
-from . import access, run_drafts
+from . import access, copies, run_drafts
+from .application import checkpoints_of
 from .life import RUN_REGISTRY, Life
 from .run_choices import _FORWARDED
 from .run_host import RunHost
@@ -21,6 +23,10 @@ from .server import HOST, WindowServer, _GuardedHandler
 _FOLDERS = ("registry", "drafts", "prompts", "prepared", "branches", "recovery")
 _LOCK = "viewer.lock"
 _ACCESS = "access"
+
+
+class StorageError(ValueError):
+    """The storage folder is not as it has to be. The words are for the application's user."""
 
 
 class _LocalHandler(_GuardedHandler):
@@ -49,15 +55,22 @@ class _Listener(WindowServer):
     timeout = 0.2
     moves = True
 
+    @property
+    def page(self):
+        """The viewer that is active now, for the background host. Read without waiting: a stop
+        comes through it. `finished` is set when the last one has ended."""
+        return self._choices.host.active if self._choices else self
+
 
 class _Managed:
-    def __init__(self, storage, registry, backend, catalog=None):
+    def __init__(self, storage, registry, backend, catalog=None, application=None):
+        self.application = application
         self.storage = storage
         self.catalog = catalog
         self.registry = registry
         self.backend = backend
         self._listeners = set()
-        self._guard = threading.Lock()
+        self._guard = threading.RLock()
         self._closing = False
         self.finished = threading.Event()
         self.host = None
@@ -81,6 +94,9 @@ class _Managed:
         recovery.mkdir(exist_ok=True)
         _storage(recovery)
 
+        vm = server.life.s.world == "vm"
+        machine = self.application.machine if vm else None
+
         def owner(request):
             return request.server is server and self._owned(server)
 
@@ -93,7 +109,9 @@ class _Managed:
                 recovery,
                 owner,
                 backend=self.backend,
-                branch_directory=None if folder.parent == branches else branches,
+                branch_directory=None if vm or folder.parent == branches else branches,
+                snapshot=checkpoints_of(machine, folder, self.backend) if vm else None,
+                profiles=self._profiles if self.application else None,
             )
             and (folder.parent == prepared or server.enable_run_prepare(prepared))
             and (
@@ -103,9 +121,18 @@ class _Managed:
             and server.enable_run_choices(self.host, direct_owner=owner)
         ):
             raise ValueError("The local owner services could not be bound.")
+        if vm:
+            with suppress(MachineSettingsError):
+                server.enable_machine(machine.size_of(folder, lambda: self._guard), owner)
         if approval_session.eligible(server.life.s):
             server.life.approval_session = approval_session.ApprovalSession(
                 server, self.host, root / "registry"
+            )
+        if self.application:
+            own = (place.HERE.folder, Path(__file__).resolve().parents[1], root)
+            apart, machine = tuple(filter(None, own)), self.application.machine
+            server.copies = copies.Copies(
+                self.registry, root / "branches", apart, self._profiles, machine
             )
 
         server._policy_binding = (
@@ -114,6 +141,9 @@ class _Managed:
             server._catalog,
             server.life.approval_session,
         )
+
+    def _profiles(self):
+        return self.catalog.current().profiles() if self.catalog else []
 
     def _serve(self, server):
         try:
@@ -140,7 +170,7 @@ class _Managed:
                 raise RuntimeError("The viewer is still closing.")
 
     def open(self, folder):
-        life = Life(life_folder=folder, allow_first_start=True)
+        life = Life(life_folder=folder, allow_first_start=True, application=self.application)
         if folder.parent not in (self.storage / "prepared", self.storage / "branches"):
             life.initial_of = self.storage / RUN_REGISTRY
         server = None
@@ -191,8 +221,10 @@ class _Managed:
 
 
 @contextmanager
-def viewer(life: Path, storage: Path, initialize_as: str | None, *, backend):
-    """Use the same original life and storage on reopen. Provision only once."""
+def viewer(life: Path, storage: Path, initialize_as: str | None, *, backend, application=None):
+    """Use the same original life and storage on reopen. Provision only once. `application`: only
+    the installed application's background host gives one (ui/application.py)."""
+    machine = application.machine if application else None
     if (
         startguard.elevated_refusal()
         or any(
@@ -205,16 +237,22 @@ def viewer(life: Path, storage: Path, initialize_as: str | None, *, backend):
     _storage(storage)
     if initialize_as is not None:
         _label(initialize_as)
-        _inspect(life, stopped=False)
+        _inspect(life, stopped=False, machine=machine)
     lock = storage / _LOCK
     _identity(lock, optional=True)
     with LifeLock(lock, wait=0):
         entries = {entry.name for entry in storage.iterdir()} - {_LOCK}
         catalog = None
-        if run_drafts.CATALOG_FILE in entries:
-            entries.remove(run_drafts.CATALOG_FILE)
-            catalog = run_drafts.ModelCatalog(storage)
+        if run_drafts.CATALOG_FILE in entries or application:
+            entries.discard(run_drafts.CATALOG_FILE)
+            catalog = run_drafts.ModelCatalog(storage, named=application is not None)
         entries.discard(_ACCESS)
+        if application:
+
+            application.unknown = sorted(entries - set(_FOLDERS))
+            entries &= set(_FOLDERS)
+            if initialize_as is None and (lacking := sorted(set(_FOLDERS) - entries)):
+                raise StorageError(f"This is missing in {storage}: {', '.join(lacking)}.")
         if entries != (set() if initialize_as is not None else set(_FOLDERS)):
             raise ValueError("The storage folder does not match this setup.")
         for name in _FOLDERS:
@@ -222,14 +260,16 @@ def viewer(life: Path, storage: Path, initialize_as: str | None, *, backend):
             if initialize_as is not None:
                 path.mkdir()
             _storage(path)
-        registry = RunSelection(
+        registry = RunSelection.of_application(
+            machine,
             storage / "registry",
             initial=life,
             initialize_as=initialize_as,
+            approved_first=application.approved_first if application else None,
             prepared=storage / "prepared",
             branches=storage / "branches",
         )
-        managed = _Managed(storage, registry, backend, catalog)
+        managed = _Managed(storage, registry, backend, catalog, application)
         try:
             yield managed.open(registry.resolve(registry.current().run_id))
         finally:

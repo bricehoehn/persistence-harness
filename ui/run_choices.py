@@ -1,15 +1,19 @@
 """Authenticated local run selection, only on direct owner listeners without a proxy."""
 
+import hashlib
 import hmac
 import re
 import secrets
 import threading
+from pathlib import Path
 from time import monotonic
 
+from harness.life_folder import LIFE_FILE
 from harness.owner_checkpoints import (
     CheckpointConflict,
     CheckpointError,
     CheckpointIncompatible,
+    CheckpointNotHere,
     CheckpointUnavailable,
 )
 from harness.run_draft import NAME_LIMIT
@@ -20,6 +24,8 @@ from harness.run_selection import (
     SelectionIncompatible,
     SelectionUnavailable,
 )
+
+from . import application
 
 ROUTE = "/api/run-choices"
 METADATA = "/api/run-metadata"
@@ -74,12 +80,23 @@ def _publish_copy(view, selection, approved):
         return view.submit(selection, branch=True, authorize=approved)
     except CheckpointConflict:
         raise SelectionConflict from None
+    except CheckpointNotHere as error:
+        raise SelectionIncompatible(str(error)) from None
     except CheckpointIncompatible:
         raise SelectionIncompatible("This checkpoint cannot be restored separately.") from None
     except CheckpointUnavailable:
         raise SelectionUnavailable from None
     except CheckpointError:
         raise SelectionError from None
+
+
+def _approval(server, directory: Path, key: str) -> dict:
+    """A run of the application names a model of the list, so it is taken in only with the very
+    settings that were just made for it, in a folder that no other user of this PC can change."""
+    if application.of(server.life) is None:
+        return {}
+    settings = (directory / f"branch-{key}" / LIFE_FILE).read_bytes()
+    return {"approved_first": hashlib.sha256(settings).hexdigest()}
 
 
 class RunChoices:
@@ -320,6 +337,7 @@ class RunChoices:
                 ("Restored " + source.name)[:NAME_LIMIT],
                 kind="branch",
                 description=source.description,
+                **_approval(server, view.branch_directory, key),
             )
         except Exception:
             result["warning"] = "Copy created. Registration unconfirmed. No switch attempted."
@@ -386,6 +404,8 @@ class RunChoices:
             or target.origin != f"http://127.0.0.1:{target.port}"
         ):
             raise SelectionUnavailable
+        if app := getattr(target.life, "application", None):
+            return {"start_url": f"{app.address}/"}
         return {"start_url": f"{target.origin}/?t={choices._issue(current)}"}
 
     def register(self, server, result: dict, directory, draft=None, **approval) -> None:
@@ -394,7 +414,9 @@ class RunChoices:
             registry, _, _ = self._current(server)
             if draft is None:
                 key = result["branch_id"]
-                registry.register_published(directory, key, f"Branch {key[:8]}", kind="branch")
+                name = f"Branch {key[:8]}"
+                given = _approval(server, directory, key)
+                registry.register_published(directory, key, name, kind="branch", **given)
             else:
                 key = result["run_id"]
                 values = draft.values

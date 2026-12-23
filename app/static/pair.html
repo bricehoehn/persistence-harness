@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Add this device</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1 1'%3E%3Crect width='1' height='1' rx='0.1875' fill='%231f5f99'/%3E%3Ccircle cx='.5' cy='.5' r='0.268' fill='none' stroke='%23fff' stroke-width='0.136' pathLength='360' stroke-dasharray='300 60' transform='rotate(310 .5 .5)'/%3E%3Ccircle cx='.5' cy='.5' r='0.1125' fill='%23fff'/%3E%3C/svg%3E">
+<script src="/static/theme.js"></script>
+<link rel="stylesheet" href="/static/style.css">
+<script src="/static/pair.js" defer></script>
+</head>
+<body class="view-only">
+<!-- All that a device sees before it was added (app/entry.py). It names neither the PC nor a run. -->
+<main>
+  <h1>Add this device</h1>
+  <p>On the PC, open Settings, Remote Access and press “Add a device”. Then type the code it shows.</p>
+  <form id="pair">
+    <p><label for="code">Code</label><br>
+    <input id="code" type="text" maxlength="12" autocomplete="off" autocapitalize="characters" spellcheck="false" required></p>
+    <p><label for="name">Name of this device</label><br>
+    <input id="name" type="text" maxlength="40" autocomplete="off" value="{{NAME}}" required></p>
+    <p><button id="add" type="submit" class="primary">Add</button></p>
+    <p id="said" class="problem" role="alert"></p>
+  </form>
+  <p class="small muted">If you add the page to the home screen of an iPhone or iPad, the page there is a device of its own and needs its own code.</p>
+</main>
+</body>
+</html>

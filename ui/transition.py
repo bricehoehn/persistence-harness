@@ -6,6 +6,8 @@ from contextlib import contextmanager
 
 from harness.life_folder import harness_running
 
+from . import application
+
 MAX_DRAIN = 30.0
 STOP_MODEL = "/api/power/stop-model"
 _FOLLOWED = ("/api/power/stop", "/api/power/emergency")
@@ -18,7 +20,11 @@ _changed = threading.Condition()
 def _idle(life):
     """A returned HTTP response alone does not mean its command has finished."""
 
-    if not life.mode.live or life.s.world != "none" or harness_running(life.s.lock_path):
+    if not life.mode.live or harness_running(life.s.lock_path):
+        return False
+
+
+    if life.s.world != "none" and application.of(life) is None:
         return False
     if not life._power_lock.acquire(blocking=False):
         return False

@@ -57,6 +57,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import ctypes
 import http.client
 import ipaddress
 import itertools
@@ -2009,6 +2010,15 @@ def selftest() -> None:
           f"ports 25/0/70000 refused, stale home address refuses all, bad names refused")
 
 
+def windows_ssh() -> str:
+    """Windows' own ssh, wherever Windows is, as harness/config.py and config.ps1 write it."""
+    usual = r"C:\Windows\System32"
+    found = ctypes.create_unicode_buffer(32768)
+    size = ctypes.windll.kernel32.GetSystemDirectoryW(found, len(found))
+    folder = found.value if size and found.value.casefold() != usual.casefold() else usual
+    return folder + r"\OpenSSH\ssh.exe"
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--port", type=int, default=0, help="host port on 127.0.0.1 (0: any free one)")
@@ -2016,7 +2026,7 @@ def main() -> None:
     p.add_argument("--qemu-pid", type=int, help="end when this process ends")
     p.add_argument("--block", action="append", default=[], help="another CIDR range to refuse")
     p.add_argument("--tunnel", action="store_true", help="hold the ssh remote forward into the model's machine")
-    p.add_argument("--ssh", default=r"C:\Windows\System32\OpenSSH\ssh.exe")
+    p.add_argument("--ssh", default=windows_ssh())
     p.add_argument("--ssh-user", default="user",
                    help="the account of the model's machine the tunnel logs in as: \"user\", or the "
                         "harness's own account there, with its own key (--ssh-key)")

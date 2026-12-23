@@ -1,7 +1,7 @@
-"""Prepare a detached, unstarted run. No launcher, machine, disk or engine is assigned.
+"""Prepare a detached, unstarted run. No launcher or engine is assigned, and nothing starts.
 
-The host supplies a dedicated local parent and trusted TOML defaults. A future machine
-assignment must independently verify the environment, recovery and route before activation.
+The host supplies a dedicated local parent and trusted TOML defaults. The installed application
+also supplies its machine (run_machine): a draft that asks for it gets a run with a disk of its own.
 """
 
 import hashlib
@@ -10,6 +10,7 @@ import stat
 import sys
 import tempfile
 import tomllib
+from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 
@@ -20,6 +21,7 @@ from .fixture_targets import direct
 from .life_folder import LIFE_FILE, OPENING_FILE, LifeError, _toml, target_settings
 from .model_choices import ModelChoiceError, ModelChoices, _template
 from .power import settled_stop
+from .run_disks import RUN_ID, DiskError, id_of, name_run
 from .run_draft import (
     _DEFAULTS,
     _NO_POLICY,
@@ -32,6 +34,7 @@ from .run_draft import (
     _check_revision,
     _portable_tools,
 )
+from .run_machine import RunMachine
 from .run_options import _TOKENS, CONTEXT_OPTIONS, RunOptions, option_schema
 from .startguard import idle_backup_check
 from .tool_policy import ToolPolicy
@@ -44,6 +47,17 @@ _POLICY_MARK = "# draft-tool-policy-v1"
 
 class PreparationError(DraftError):
     """The preparation could not be verified. No private storage details are exposed."""
+
+
+class ModelNeeded(DraftConflict):
+    """In the installed application every run names its model."""
+
+    def __init__(self):
+        super().__init__("Choose a model for this draft first.")
+
+
+class MachineRefused(PreparationError):
+    """The run needs a disk for its machine and cannot have one now. Its words are the owner's."""
 
 
 class PublishedRunError(PreparationError):
@@ -292,7 +306,19 @@ def _stage(folder: Path, text: bytes, draft: RunDraft, opening: bytes | None) ->
         raise PreparationError("Prepared settings do not match the approved draft.")
     _check_start_settings(s)
     s.make_dirs()
+    if draft.values.machine:
+        name_run(folder, _prepared_id(draft))
     return _layout(folder, opening)
+
+
+def untouched(folder: Path) -> bool:
+    """Whether this run still is as preparing left it: no trace of a start, and nothing else."""
+    try:
+        path = folder / OPENING_FILE
+        _layout(folder, path.read_bytes() if direct(path, optional=True) else None)
+    except (OSError, RuntimeError, ValueError, PreparationError):
+        return False
+    return True
 
 
 def _idle_check(folder: Path, path: Path) -> bool:
@@ -318,6 +344,8 @@ def _layout(folder: Path, opening: bytes | None) -> set[Path]:
             raise PreparationError("The prepared opening has changed.")
         allowed.add(path)
     allowed |= settled_stop(folder)
+    if id_of(folder) is not None:
+        allowed.add(folder / RUN_ID)
     pending = [folder]
     found = set()
     while pending:
@@ -335,10 +363,19 @@ def _layout(folder: Path, opening: bytes | None) -> set[Path]:
 
 
 class RunPreparer:
-    """Keep routes and settings templates on the host. Accept only saved draft selections."""
+    """Keep routes and settings templates on the host. Accept only saved draft selections.
+    `named`: every draft must name its model (the installed application)."""
+
+    named = False
 
     def __init__(
-        self, parent: Path, drafts: DraftStore, template: str, *, models: ModelChoices | None = None
+        self,
+        parent: Path,
+        drafts: DraftStore,
+        template: str,
+        *,
+        models: ModelChoices | None = None,
+        machine: RunMachine | None = None,
     ):
         try:
             parsed = tomllib.loads(template)
@@ -362,8 +399,17 @@ class RunPreparer:
         self._template = template
         self._defaults = parsed
         self._models = models
+        self._machine = machine
 
     def _profile(self, draft: RunDraft) -> str:
+        plain = self._plain_profile(draft)
+        if not draft.values.machine:
+            return plain
+        if self._machine is None or self._machine.root is None:
+            raise MachineRefused("No machine is set up on this PC for this run.")
+        return self._machine.template(plain)
+
+    def _plain_profile(self, draft: RunDraft) -> str:
         if draft.model_id is None:
             return self._template
 
@@ -431,6 +477,8 @@ class RunPreparer:
         self, draft, opening, *, model_id=None, model_revision=None, options=_DEFAULTS
     ):
         _check_model(model_id, model_revision)
+        if self.named and draft.model_id is None:
+            raise ModelNeeded
         if (draft.model_id, draft.model_revision) != (model_id, model_revision):
             raise DraftConflict("The model selection does not match the approved draft.")
         if type(options) is not RunOptions or draft.options != options:
@@ -458,6 +506,8 @@ class RunPreparer:
             raise DraftConflict("The draft has changed or is missing.")
         if type(tool_policy) is not ToolPolicy or tool_policy != draft.tool_policy:
             raise DraftConflict("The tool policy does not match the approved draft.")
+        if draft.values.machine and self._machine and (problem := self._machine.problem()):
+            raise MachineRefused(problem)
         opening = self._opening(draft, opening_sha256)
         key = _prepared_id(draft)
         target = self._parent / f"run-{key}"
@@ -472,7 +522,7 @@ class RunPreparer:
             with tempfile.TemporaryDirectory(dir=self._parent, prefix=".prepare-") as tmp:
                 staged = Path(tmp) / target.name
                 expected = _stage(staged, text, draft, opening)
-                with self._drafts.reserve(draft, **selection):
+                with self._disk(draft, target, key), self._drafts.reserve(draft, **selection):
                     if authorize is not None and authorize() is not True:
                         raise DraftConflict("The preparation authorization has changed.")
                     self._check_parent()
@@ -484,6 +534,10 @@ class RunPreparer:
                         raise PreparationError("Prepared files changed before publication.")
                     _publish(staged, target)
                     published = True
+        except DiskError as error:
+            if published:
+                raise PublishedRunError(key) from None
+            raise MachineRefused(str(error)) from None
         except (
             OSError,
             RuntimeError,
@@ -497,6 +551,9 @@ class RunPreparer:
                 raise PublishedRunError(key) from None
             raise PreparationError("The fresh run could not be prepared.") from None
         return key
+
+    def _disk(self, draft: RunDraft, target: Path, key: str):
+        return self._machine.disk_for(target, key) if draft.values.machine else nullcontext()
 
     def _opening(self, draft: RunDraft, digest: str | None) -> bytes | None:
         if not draft.has_opening and digest is None:

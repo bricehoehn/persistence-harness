@@ -1,0 +1,71 @@
+/* The first-time setup: one thing per screen, in the page's own look (style.css). */
+html:has(body.setup), body.setup { height: auto; min-height: 100%; overflow: visible; }
+body.setup { display: block; background: var(--bg); font-size: 16px; }
+.setup #head, .setup #status, .setup #screen { width: min(600px, 100% - 24px); margin-inline: auto; }
+.setup #head { padding-top: 14px; }
+.head-line { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.setup progress { display: block; width: 100%; height: 10px; margin: 0 0 14px; accent-color: var(--accent); }
+.setup #head progress { margin: 4px 0 0; }
+.setup #left { margin-bottom: 4px; }
+.setup #now { margin-bottom: 4px; }
+.setup #status { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 8px;
+                 padding: 8px 12px; border: 1px solid var(--edge); border-radius: 9px; background: var(--panel); }
+.setup #screen { margin-block: 12px 32px; padding: 20px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
+.setup h1 { font-size: 22px; line-height: 1.3; margin: 0 0 12px; outline: none; }
+.setup h2 { font-size: 18px; margin: 0 0 8px; }
+.setup p { margin: 0 0 12px; }
+.setup .title-line { display: flex; align-items: flex-start; gap: 4px; }
+.setup .buttons { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 20px; }
+.setup .buttons .primary { margin-left: auto; min-height: 42px; padding: 6px 22px; font-weight: 600; white-space: normal; }
+.setup button { white-space: normal; }
+.setup .field { display: grid; gap: 5px; margin-bottom: 14px; }
+.setup .field-head { display: flex; align-items: center; gap: 4px; font-weight: 600; }
+.setup .field-row { display: flex; gap: 8px; }
+.setup .field-row input, .setup .field-row select { flex: 1; min-width: 0; }
+.setup :is(input:not([type=radio], [type=checkbox]), textarea, select) { width: 100%; border: 1px solid var(--edge); border-radius: 8px;
+                 padding: 8px 10px; background: var(--panel); font-size: 16px; }
+.setup textarea { min-height: 170px; field-sizing: content; resize: vertical; }  /* (the opening is shown whole) */
+.setup input.short { width: 120px; }
+.choice { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; margin-bottom: 8px; border: 1px solid var(--line);
+          border-radius: 9px; cursor: pointer; }
+.choice:has(input:checked) { border-color: var(--accent); background: var(--selected); }
+.choice:has(input:disabled) { cursor: not-allowed; color: var(--muted); }
+.choice input { width: 18px; height: 18px; margin: 3px 0 0; flex: none; }
+.choice > span { display: grid; min-width: 0; overflow-wrap: anywhere; }
+.setup .inner { margin: 0 0 16px 14px; padding-left: 14px; border-left: 2px solid var(--line); }
+.agree { padding: 10px 14px; margin: 12px 0; border: 1px solid var(--edge); border-radius: 8px; overflow-wrap: anywhere; }
+.setup .note { font-size: 14px; color: var(--muted); }
+.setup .picked { font-size: 13px; color: var(--accent); }
+.problem, .fault { border: 1px solid var(--danger); background: var(--danger-bg); border-radius: 9px; padding: 8px 12px; margin: 0 0 12px; overflow-wrap: anywhere; }
+.fault p { margin: 0; }
+.verdict { border: 1px solid var(--edge); border-radius: 9px; padding: 10px 12px; font-weight: 600; }
+.setup dl { display: grid; grid-template-columns: minmax(0, auto) minmax(0, 1fr); gap: 6px 16px; margin: 0 0 12px; }
+.setup dt { color: var(--muted); }
+.setup dd { margin: 0; overflow-wrap: anywhere; }
+.setup ul { margin: 0 0 12px; padding-left: 20px; }
+.items, .tasks { list-style: none; padding: 0 !important; }
+.items li { padding: 10px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.items li > div:first-child { display: flex; justify-content: space-between; gap: 10px; font-weight: 600; }
+.tasks li { display: flex; gap: 8px; padding: 3px 0; }
+.tasks .sign { width: 1.3em; flex: none; text-align: center; }
+.tasks .open, .tasks .skipped { color: var(--muted); }
+.tasks .working { font-weight: 600; }
+.setup details { margin-bottom: 12px; }
+.setup .said { font-family: var(--mono); font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.setup summary { cursor: pointer; color: var(--accent); margin-bottom: 8px; }
+.links { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+.setup .switch-line { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; }
+#reader { width: min(640px, calc(100vw - 24px)); max-height: 85dvh; border: 1px solid var(--edge); border-radius: 12px;
+          background: var(--panel); color: var(--text); padding: 18px; overflow: auto; }
+#reader::backdrop { background: #0008; }
+#reader-text { overflow-wrap: anywhere; }
+#reader h3 { font-size: 16px; margin: 14px 0 6px; }
+@media (max-width: 480px) {
+  .setup #screen { padding: 14px; }
+  .setup .buttons { flex-direction: column-reverse; align-items: stretch; }
+  .setup .buttons .primary { margin-left: 0; }
+  .setup .field-row { flex-wrap: wrap; }
+  .setup dl { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .setup dd { margin-bottom: 8px; }
+}
+#reader-title { outline: none; }

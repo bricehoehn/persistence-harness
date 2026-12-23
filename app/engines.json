@@ -1,0 +1,71 @@
+{
+ "about": "Start lines of common engines, as examples for the user's own engine program or server. Taken from each maker's own page. tried: whether this application was run with it.",
+ "engines": [
+  {
+   "id": "llama.cpp",
+   "name": "llama.cpp (llama-server.exe), also builds and forks of your own",
+   "way": "start",
+   "program": "llama-server.exe",
+   "args": ["-m", "{model}", "-c", "{context}", "--host", "127.0.0.1", "--port", "{port}", "--jinja", "-np", "1", "--no-context-shift"],
+   "note": "Add what your PC needs, for example -ngl for the graphics card. For pictures add --mmproj and its file.",
+   "page": "https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md",
+   "tried": false
+  },
+  {
+   "id": "koboldcpp",
+   "name": "KoboldCpp",
+   "way": "start",
+   "program": "koboldcpp.exe",
+   "args": ["--model", "{model}", "--contextsize", "{context}", "--host", "127.0.0.1", "--port", "{port}", "--skiplauncher", "--jinja", "--jinja_tools"],
+   "note": "Keep --host: without it KoboldCpp can be reached from your whole network.",
+   "page": "https://github.com/LostRuins/koboldcpp/wiki",
+   "tried": false
+  },
+  {
+   "id": "text-generation-webui",
+   "name": "text-generation-webui",
+   "way": "start",
+   "program": "python.exe",
+   "args": ["server.py", "--model", "name-of-your-model", "--ctx-size", "{context}", "--api", "--api-port", "{port}", "--nowebui"],
+   "note": "Program file: the python.exe inside its installer_files\\env folder. Working folder: its main folder. Its model is named here, not chosen as a file. Do not add --listen.",
+   "page": "https://github.com/oobabooga/text-generation-webui/wiki",
+   "tried": false
+  },
+  {
+   "id": "ollama",
+   "name": "Ollama",
+   "way": "runs",
+   "address": "http://127.0.0.1:11434",
+   "note": "Its context is small unless told otherwise: set the Windows variable OLLAMA_CONTEXT_LENGTH to at least 32768 and start Ollama again. To end it: Quit in its icon beside the clock.",
+   "page": "https://docs.ollama.com/faq",
+   "tried": false
+  },
+  {
+   "id": "lm-studio",
+   "name": "LM Studio",
+   "way": "runs",
+   "address": "http://127.0.0.1:1234",
+   "note": "Load the model with a context of at least 32768, then start the server in LM Studio or with: lms server start --port 1234. To end it: stop the server in LM Studio.",
+   "page": "https://lmstudio.ai/docs/cli/serve/server-start",
+   "tried": false
+  },
+  {
+   "id": "strata",
+   "name": "Strata",
+   "way": "runs",
+   "address": "http://127.0.0.1:8080",
+   "note": "Start it with: strata launch --no-tui. It hands its work to a program in the background, so it is not started from here and our stops do not end it. To end it: strata launch --stop. Used this way it has its own chat template, no exact counts, no limit for the thinking, no check of the model's control marks and no saved state.",
+   "page": "https://github.com/Niko1221/Strata/blob/main/docs/TERMINAL_LAUNCH.md",
+   "tried": false
+  },
+  {
+   "id": "vllm",
+   "name": "vLLM",
+   "way": "runs",
+   "address": "http://127.0.0.1:8000",
+   "note": "It does not run in Windows itself, only in WSL or Docker, so it is not started from here. Give it a tool call parser (--enable-auto-tool-choice and --tool-call-parser). To end it: end it where you started it.",
+   "page": "https://docs.vllm.ai/en/stable/getting_started/installation/gpu.html",
+   "tried": false
+  }
+ ]
+}

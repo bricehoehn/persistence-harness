@@ -16,15 +16,15 @@ import time
 from typing import Callable, Optional, Protocol
 
 from . import archive as A
-from . import background, machine_start, mailbox, naming, wake
+from . import background, clear_stop, machine_start, mailbox, naming, wake
 from .indexer import OUTSIDE_CALLS, STATE_FILE as INDEXING_FILE, Indexer
 from .archive import Archive
 from .config import Settings
 from .control import (
     GENTLE_STOP_SECONDS,
     AlertSnapshot,
-    Control,
     clear_alerts,
+    Control,
     host_log,
     write_alert,
 )
@@ -50,7 +50,14 @@ from .outages import CANNOT_RUN, OUTAGE, Outages
 from .replies import Replies
 from .stops import EndedByHim, HarnessStopped, StopRequested
 from .turnover import ENDING_CALLS, RECAP_NO_TEXT, RECAP_WITH_ACTIONS, Turnover
-from .waiting import MACHINE_STARTED_AGAIN, PC_HELD, PC_HOLD_KEY, Waiting, pc_note
+from .waiting import (
+    MACHINE_REPLACED_KEY,
+    MACHINE_STARTED_AGAIN,
+    PC_HELD,
+    PC_HOLD_KEY,
+    Waiting,
+    pc_note,
+)
 from .post import Posting
 from .state_keeping import StateKeeping
 from . import stop_records as SR
@@ -699,6 +706,9 @@ class Harness(Turnover, Replies, Outages, Actions, Waiting, StateKeeping, Postin
         if machine is not None or prior is not None:
             record = {**machine._asdict(), "seen": now} if machine else None
             self.store.set("machine_at_start", record)
+        if replaced := self.store.get(MACHINE_REPLACED_KEY):
+            self._notice(replaced)
+            self.store.set(MACHINE_REPLACED_KEY, None)
 
     def _stop_line_at(
         self, told: int, held: dict | None, began: float, now: float | None
@@ -896,10 +906,10 @@ class Harness(Turnover, Replies, Outages, Actions, Waiting, StateKeeping, Postin
                 self._interrupted = True
         finally:
 
+            if self.s.external_inference:
+                self.model.cancel(self._interruption())
             if server is not None:
                 server.stop(at_once=True)
-            elif self.s.external_inference:
-                self.model.cancel(self._interruption())
 
     def _reply_done(self) -> None:
         """A reply being asked for has ended (written, cut off, or failed). If a stop
@@ -915,11 +925,12 @@ class Harness(Turnover, Replies, Outages, Actions, Waiting, StateKeeping, Postin
         return not self._server_starting and super()._may_keep_state()
 
     def _hold_server(self, on: bool) -> bool:
-        """Disconnect an external request or signal a managed server needs to be stopped."""
+        """Disconnect an external request or signal a server of ours needs to be stopped."""
         if self.s.external_inference:
             if (on or self._cut_now) and (reason := self._interruption()):
                 self.model.cancel(reason)
-            return False
+            if self.server is None:
+                return False
         return bool(self.server is not None and on and self.server.running())
 
     def _watch_pc(self) -> None:
@@ -1119,27 +1130,9 @@ class Harness(Turnover, Replies, Outages, Actions, Waiting, StateKeeping, Postin
         return True
 
     def clear_stop(self, alerts: AlertSnapshot | None = None) -> None:
-        """The owner has dealt with what stopped the harness; let it run again.
-        Recorded in the archive. Only the warnings captured before startup are
-        candidates for removal from ALERT.txt (control.clear_alerts).
-        The counts that led to the stop start again."""
-        with self.store.tx():
-            fact = self.store.get("stopped_fact")
-            self._system_item(
-                *SR.record(
-                    SR.SELF,
-                    SR.CLEARED_PHASE,
-                    reasons=self.s.stop_reasons,
-                    with_reason=SR.CLEARED_WITH_REASON.format(fact=fact),
-                    plain=SR.CLEARED,
-                    reason=fact,
-                )
-            )
-            self.store.set("stopped", None)
-            self.store.set("stopped_fact", None)
-            self.store.set("guard_reset_streak", 0)
-            self.store.set("rejected_streak", 0)
-        clear_alerts(self.s.data_dir, alerts)
+        """The owner has dealt with what stopped the harness; let it run again (clear_stop.record,
+        which the page uses too)."""
+        clear_stop.record(self.s, self.store, self._system_item, alerts, clear_alerts)
 
     def step(self) -> str:
         """Do the one next thing. Safe to call again after a crash at any point."""

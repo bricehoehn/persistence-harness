@@ -284,7 +284,7 @@ const Tip = {
     if (this.from !== button) this.kept = false;
     this.from = button;
     box.textContent = typeof words === "function" ? words() : words;
-    box.style.maxWidth = "";
+    box.style.maxWidth = box.style.maxHeight = "";
     box.hidden = false;
     const at = button.getBoundingClientRect(), w = box.offsetWidth, h = box.offsetHeight, edge = 8;
     const room = document.documentElement.clientWidth;
@@ -301,9 +301,12 @@ const Tip = {
       return;
     }
     box.style.left = `${Math.max(edge, Math.min(at.left + at.width / 2 - w / 2, room - w - edge))}px`;
-    // (not over the box for writing: above the button when below would reach it)
+    // (never over the box for writing: below the button if the words end above that box, else above the button;
+    // words that fit neither way take the side with more room and scroll there)
     const dock = $("dock").getBoundingClientRect().top, floor = dock > at.bottom ? dock : innerHeight;
-    box.style.top = `${at.bottom + 6 + h + edge <= floor ? at.bottom + 6 : Math.max(edge, at.top - 6 - h)}px`;
+    const below = floor - at.bottom - 6 - edge, above = at.top - 6 - edge, under = h <= below || (h > above && below >= above);
+    if (h > (under ? below : above)) box.style.maxHeight = `${under ? below : above}px`;
+    box.style.top = `${under ? at.bottom + 6 : Math.max(edge, at.top - 6 - h)}px`;
   },
   hide() { clearTimeout(this.late); this.from = null; this.kept = false; $("tip").hidden = true; },
   // (a moment's time, so that the pointer can go over to the box itself)
@@ -327,7 +330,8 @@ function infoButton(about, words) {
 function sayInvalid(e) {
   e.preventDefault();
   const box = e.target, form = box.form;
-  if (!form || form.querySelector(".invalid-words")) return;
+  if (!form) return;
+  if (form.querySelector(".invalid-words")) { form.querySelector(":invalid")?.focus(); return; }   // (pressed again)
   const said = el("div", { class: "problem invalid-words", role: "alert", text: box.validity.valueMissing ? "Fill this in first."
     : box.type === "number" && box.min !== "" && box.max !== "" ? `Enter a number from ${box.min} to ${box.max}.`
     : box.validationMessage });
@@ -1295,6 +1299,9 @@ function showRunning(d, now) {
 
 const SLOW_START = 300;                   // seconds after which a start is called long (a model loads in one or two minutes)
 const DOING = { tool: "Running a tool", waiting: "Waiting", paused: "Pausing" };
+// What a start waits for (ui/life.py _waits_for), in the few words the line under the title has room for.
+const startWaits = (what) => /start failed/.test(what) ? "start failed, shutting its computer down"
+  : /still starting up/.test(what) ? "its computer is starting up" : "waiting for its computer";
 
 function showStatus(st) {
   const runningChanged = S.status?.running !== st.running;
@@ -1318,6 +1325,9 @@ function showStatus(st) {
   const info = S.info;
   const d = st.doing || {};
   let head = st.state_words;
+  // (the title stays short and inside its column: what a start waits for is in the small line below it)
+  const waits = st.state === "starting" && !st.running && st.waits_for || "";
+  let slow = "";
   if (st.state === "never_started") head = stateWords(st);
   if (st.state === "starting") {
     head = "Starting…";
@@ -1335,17 +1345,19 @@ function showStatus(st) {
   const began = st.state === "starting" ? st.starting_since : st.state === "running" && d.what === "starting" ? d.since : null;
   if (began) {
     if (st.state === "starting") head += ` ${span(st.now - began)}`;
-    if (st.now - began > SLOW_START) head += " · longer than usual. You can press Stop.";
+    if (st.now - began > SLOW_START) slow = `longer than usual. You can press ${st.running ? "Stop" : "Emergency stop"}.`;
   }
   if (st.power?.emergency) head = "Emergency stop in effect";
   head = head[0].toUpperCase() + head.slice(1);
   setText("state", head);
-  $("state").title = head + (began && st.now - began > SLOW_START ? " The file harness-log.txt in the run's folder says more." : "");
-  // (words that stay are shown whole; those that change every second keep to one line)
-  $("state").className = "big" + (st.state === "running" ? "" : " whole") + (/stopped_by_harness|emergency|crashed|down/.test(st.state) ||
+  const under = st.power?.emergency ? [] : [slow, waits && startWaits(waits)].filter(Boolean);
+  const whole = st.power?.emergency ? [] : [waits && `Waiting for ${waits}.`, slow && `${slow[0].toUpperCase()}${slow.slice(1)}`,
+    slow && "The file harness-log.txt in the run's folder says more."].filter(Boolean);
+  $("state").title = [head, ...whole].join("\n");
+  $("state").className = "big" + (/stopped_by_harness|emergency|crashed|down/.test(st.state) ||
     st.power?.emergency || head === "Stop unconfirmed" ? " problem" : "");
-  setText("doing", d.tool ? ` · ${d.tool}` : "");
-  $("doing").parentNode.title = info.folder + (d.tool ? `\n${d.tool}` : "");
+  setText("doing", [...under, d.tool].filter(Boolean).map((words) => ` · ${words}`).join(""));
+  $("doing").parentNode.title = [info.folder, ...whole, d.tool].filter(Boolean).join("\n");
   showRunning(d, st.now);
   showFacts(st);
 
@@ -1433,6 +1445,31 @@ function stateWords(st) {
   return `${st.state_words}, the model's thinking only: ${still.join(", ")}`;
 }
 
+// Every notice (#news) floats under the row of tabs and goes by itself: off the screen only, what it says
+// stays under Alerts and in the title. A stop that failed or is not confirmed, and what needs an answer, stay
+// until closed. Each state of a notice is shown once, however often it is read again.
+const NEWS_MS = 5000;
+const newsStays = (n) => n === $("approval-alert") || n === $("changed") ||
+  n === $("other-machine") ||                                     // (the only place with its button)
+  (n === $("alert") && /\burgent\b/.test(n.className)) || (n === $("connection") && (S.shut || !$("connection-open").hidden)) ||
+  (n === $("power-said") && /\bproblem\b/.test(n.className) && (S.powerRequest?.kind !== "start" || !!S.urgent?.problem));
+const newsState = (n) => n === $("alert") ? S.shownAlertKey : n === $("notice") ? S.shownNoticeKey
+  : n === $("connection") ? $("connection-title").textContent + $("connection-words").textContent
+  : n === $("power-said") ? $("power-summary").textContent : n.textContent;
+
+function settleNews(n) {
+  const stays = !n.hidden && newsStays(n), now = n.hidden ? "" : `${stays} ${newsState(n)}`;
+  if (n._news === now) return;
+  n._news = now;
+  clearTimeout(n._newsTimer);
+  delete n.dataset.gone;
+  if (!now || stays) return;
+  n._newsTimer = setTimeout(function leave() {
+    if (document.hidden || n.matches(":hover, :focus-within")) n._newsTimer = setTimeout(leave, 1000);
+    else n.dataset.gone = "";
+  }, NEWS_MS);
+}
+
 // A dismissal lasts until the condition clears or a different event replaces it.
 function showCard(id, key, label, text, why = "", page = "") {
   const card = $(id);
@@ -1456,19 +1493,26 @@ function showCard(id, key, label, text, why = "", page = "") {
   card.hidden = false;
 }
 
+// For a minute and a half after a stop's own check found everything stopped, a quick look that cannot tell yet
+// is not said beside it. What it sees running or open is always said.
+const justChecked = (st) => !st.running && !!st.power?.emergency && !!st.alert && st.now - st.alert.ts < 90 &&
+  /emergency stop at /.test(st.alert.text) && !plainAlert(st.alert.text).urgent;
+
 function showFacts(st) {
   const f = st.facts, stopped = /stopped|crashed|never|ended/.test(st.state);
   const should = AS_IT_SHOULD[stopped ? "stopped" : "runs"];
-  // Startup checks are provisional. Details still shows the original evidence.
-  const starting = !st.power?.emergency && !st.power?.stop &&
-    (st.state === "starting" || (st.state === "never_started" && S.normal?.kind === "start"));
+  // While a start is under way the three are only not up yet; Status still shows what was seen. (A stop asked
+  // for before the start may stand until the new harness has taken over: it counts only for a run that holds.)
+  const starting = !st.power?.emergency && !(st.running && st.power?.stop) && (st.state === "starting" ||
+    (st.state === "running" && st.doing?.what === "starting") || (st.state === "never_started" && S.normal?.kind === "start") ||
+    (S.normal?.kind === "start" && !S.normal.done && !S.normal.problem && !runsAgain(st)));
   for (const [key, label] of FACTS) {
     const fact = f?.[key];
     let words = "";
     if (S.info.live && !starting && (f || stopped)) {
       if (!f || f.error) {
         if (key === "thinking") words = f ? "Status unavailable" : "Checking status…";
-      } else if (!should[key].includes(fact.value) && !(key === "thinking" && st.pc.on)) {
+      } else if (!should[key].includes(fact.value) && !(key === "thinking" && st.pc.on) && !(fact.value === "unknown" && justChecked(st))) {
         const inHeader = key === "thinking" && ((fact.value === "unknown" && st.state === "unknown") || st.state === "ending");
         if (!inHeader) {
           const name = { thinking: "Model", machine: "VM", internet: "Internet" }[key];
@@ -1499,10 +1543,30 @@ function showActivity(st) {
 
 // An alert stands above every tab until it was seen; a notice (nothing stopped, nothing to do) goes by
 // itself. Both say what happened in plain words (notices.js); every whole line is under Details, Alerts.
+// The run really works again: a harness holds it, its activity is confirmed, and no stop is in force.
+const runsAgain = (st) => !!(st.running && st.uptime_since && !st.power?.emergency && !st.power?.stop &&
+  !["starting", "unknown", "ending", "machine_down", "model_down"].includes(st.state));
+
+// A start that came up ends what an earlier stop left on screen: the words in the bar, and the card, which stays
+// under Alerts as a past entry with its time.
+function endPastStop(st) {
+  if (!runsAgain(st)) return;
+  if (st.alert && st.alert.key !== store.get("seenAlert", null) && stopsArePast(st.alert, store.get("seenAlert", null), st.uptime_since)) {
+    S.pastAlert = st.alert.key;                          // (held here too, where the browser keeps nothing)
+    store.set("seenAlert", st.alert.key);
+  }
+  const stop = S.urgent;
+  if (!stop?.done || stop.problem || !(st.uptime_since > stop.stoppedAt)) return;
+  S.urgent = null;
+  if (S.normal) setPowerLine(S.normal, S.normal.problem, S.normal.summary, !S.normal.done);
+  else $("power-said").hidden = true;
+}
+
 function showAlert(st) {
+  endPastStop(st);
   showCard("history-note", st.history_note, "history notice", st.history_note, "", "alerts");
   const { alert, notice } = st, box = $("alert"), seen = store.get("seenAlert", null);
-  box.hidden = !alert || alert.key === seen;
+  box.hidden = !alert || alert.key === seen || alert.key === S.pastAlert;
   if (!box.hidden && S.shownAlertKey !== alert.key) {
     S.shownAlertKey = alert.key;
     const card = cardAlert(alert, seen);
@@ -1523,19 +1587,9 @@ function showAlert(st) {
   const stop = /^emergency stop at \S+ \S+/.exec(st.power?.emergency || "")?.[0];
   $("emergency-mark").dataset.above = String(!box.hidden && !!stop && S.alertShown.includes(stop));
   const line = $("notice"), before = store.get("seenNotice", null);
-  line.hidden = !notice || notice.key === before || notice.key === S.dismissedNotice;
+  line.hidden = !notice || notice.key === before;
   if (!line.hidden && S.shownNoticeKey !== notice.key) {
     S.shownNoticeKey = notice.key;
-    clearTimeout(S.noticeTimer);
-    S.noticeTimer = setTimeout(function dismiss() {
-      if (line.hidden) return;
-      if (line.matches(":hover, :focus-within")) {
-        S.noticeTimer = setTimeout(dismiss, 1500);
-        return;
-      }
-      S.dismissedNotice = notice.key;
-      line.hidden = true;
-    }, 6500);
     setText("notice-text", plainAlert(notice.text).text);
     setText("notice-time", cardTime({ ts: notice.ts, more: unseenLines(notice, before) - 1 }));
     const hide = () => { store.set("seenNotice", notice.key); line.hidden = true; };
@@ -1558,7 +1612,7 @@ function alertNodes(alerts) {
   return alerts.map((a) => {
     const plain = plainAlert(a.text);
     return el("div", { class: "alert-entry" }, plain.unknown ? null : el("strong", { text: plain.text }),
-      el("div", { class: "problem hang", text: `${a.ts ? when(a.ts) + ": " : ""}${a.text}` }));
+      el("div", { class: "problem hang", text: `${a.ts ? when(a.ts) + ": " : ""}${appWords(a.text)}` }));
   });
 }
 
@@ -2184,7 +2238,7 @@ function showPower(st) {
   const busy = !!S.normal || !!(S.urgent && !S.urgent.finished);
   const held = live && st.running && st.pc?.on && !p.emergency;
   $("power-start").hidden = !live || !!held;
-  $("power-start").disabled = !live || st.running || busy || changing;
+  $("power-start").disabled = !live || st.running || st.state === "starting" || busy || changing;
   $("power-start").title = p.emergency && !st.running ? "Ends the emergency stop and starts this run" : "";
   $("pc-continue").hidden = !held;
   syncPcButton(st);
@@ -2203,8 +2257,6 @@ function setPowerLine(request, problem, summary, persistent) {
   const line = $("power-said");
   line.className = problem ? "said problem" : persistent ? "said" : "said brief";
   line.hidden = !summary;
-  clearTimeout(S.powerTimer);
-  if (!persistent && !problem) S.powerTimer = setTimeout(() => { line.hidden = true; }, 5000);
 }
 
 function closeConfirm(refocus = true) {
@@ -2222,7 +2274,16 @@ function closeConfirm(refocus = true) {
 
 // Windows console output can arrive with an escaped carriage return before each newline.
 function operationText(lines) {
-  return lines.map(line => line.replace(/\\x0d$/i, "")).join("\n");
+  return appWords(lines.map(line => line.replace(/\\x0d$/i, "")).join("\n"));
+}
+
+// What a stop or a start says names files of a project folder. A user of the application has none: its page
+// shows its buttons in their place. (Only what is shown: what is recorded stays as it was said.)
+function appWords(text) {
+  if (!S.info?.help) return text;
+  return String(text).replace(/until "?Start the model\.cmd"?/g, "until you press Start").replace(/"?Start the model\.cmd"?/g, "Start")
+    .replace(/"?Stop the model\.cmd"?( answered Y)?/g, "Stop").replace(/"?Emergency stop\.cmd"?/g, "Emergency stop")
+    .replace(/(vm\\)?stop\.ps1 stops it/g, "Emergency stop ends it");
 }
 
 // The owner command can warn about a power cut before it even checks for a running VM.
@@ -2260,7 +2321,9 @@ async function followPower(kind, machine) {
   request.time = Date.now() / 1000;
   const report = (text, problem, summary, done = false) => {
     if (!current()) return;
+    text = appWords(text);
     Object.assign(request, { text, problem, summary, done, run: request.run || asked || S.info.name });
+    if (done) request.stoppedAt ??= S.status?.now;       // (the PC's clock, as uptime_since is)
     const reports = [S.normal, S.urgent].filter(Boolean);
     setPowerLine(request, reports.some((r) => r.problem),
       reports.map((r) => r.summary).join(" · "), !done || !!S.urgent);
@@ -2306,8 +2369,9 @@ async function followPower(kind, machine) {
       const warning = !uncertain && kind === "stop" && machine === true && out.done && out.ok && shutdownWarning(text);
       const summary = uncertain ? name + " status unknown" : !out.done ? pending :
         out.running === false ? (out.held ? "Run is not running, model still held" : "Run is not running, model not held") :
-        !out.ok ? name + " failed" : warning ? warning : model ? "Stop model requested" :
+        !out.ok ? (kind === "start" && typeof out.plain === "string" ? `Start failed. ${out.plain}` : name + " failed") : warning ? warning : model ? "Stop model requested" :
         emergency ? "Emergency stop completed" : kind === "start" ? "Run started" : "Run stopped";
+      request.see = out.see;                               // (where Details leads)
       report(text, uncertain || !!warning || (out.done ? !out.ok : emergency), summary + where(), out.done);
       if (out.done) break;
     } catch (e) {
@@ -2370,7 +2434,7 @@ function stopUnanswered(name, error) {
   const moved = S.left || !!Moved.trouble(error);
   return `${name} NOT confirmed: no answer to this page. `
     + (moved ? "The viewer moved to another run. Check the run there" : "The viewer may be closed, or showing another run. Open it and check")
-    + `, or use “${name === "Emergency stop" ? name : "Stop the model"}” in the program's folder on the PC${name === "Stop model" ? ", which stops the whole run" : ""}.`;
+    + `, or use “${name === "Emergency stop" ? name : S.info?.help ? "Stop the run" : "Stop the model"}” ${S.info?.help ? "at the program's icon beside the clock" : "in the program's folder"} on the PC${name === "Stop model" ? ", which stops the whole run" : ""}.`;
 }
 
 function setupPower() {
@@ -2426,7 +2490,7 @@ function setupPower() {
   });
   $("power-more").addEventListener("click", () => {
     $("power-said").hidden = true;
-    openDrawer("operations");
+    openDrawer(S.powerRequest?.see === "alerts" ? "alerts" : "operations");
   });
   $("power-emergency").disabled = !S.info.live;
   const go = (e) => {
@@ -2548,6 +2612,9 @@ function setupSidebarResize(compact, pin, display) {
   return finish;
 }
 
+// The entries show before the page has its first answers. A press until then is kept, and the last one counts.
+function onceReady(act) { if (S.ready) act(); else S.early = act; }
+
 function setupSidebar() {
   const sidebar = $("sidebar"), toggle = $("sidebar-toggle"), backdrop = $("sidebar-backdrop");
   const compact = matchMedia("(max-width: 1100px)");
@@ -2620,11 +2687,13 @@ function setupSidebar() {
   sidebar.addEventListener("click", (e) => {
     const button = e.target.closest("button");
     if (!button) return;
-    if (sidebarPreview()) display(false);
-    if (button.dataset.tab) return openDrawer(button.dataset.tab);
-    if (!$("drawer").hidden) closeDrawer();
-    returnToWorkspace();
-    $(`tab-${S.view}`).focus();
+    onceReady(() => {
+      if (sidebarPreview()) display(false);
+      if (button.dataset.tab) return openDrawer(button.dataset.tab);
+      if (!$("drawer").hidden) closeDrawer();
+      returnToWorkspace();
+      $(`tab-${S.view}`).focus();
+    });
   });
   return dismiss;
 }
@@ -2662,13 +2731,13 @@ function closeDrawer() {
 }
 
 async function showTab(tab, refresh = false) {
-  const settings = tab === "settings" || tab === "checkpoints" || tab === "approval" || tab === "access" || tab === "automation" || tab === "machine", panel = $("panel");
+  const settings = tab === "settings" || tab === "checkpoints" || tab === "approval" || tab === "access" || tab === "automation" || tab === "machine" || tab === "remote", panel = $("panel");
   const at = refresh ? panel.scrollTop : 0;
   if (!settings) S.tab = tab;
   S.settings = settings;
   const page = document.querySelector(`#sidebar [data-tab="${settings ? "settings" : tab}"]`);
   currentPage(page);
-  setText("drawer-title", { approval: "Tool approval", access: "Access", automation: "Automation", machine: "Environment", checkpoints: "Checkpoints" }[tab] || page.textContent);
+  setText("drawer-title", { approval: "Tool approval", access: "Access", automation: "Automation", machine: "Environment", remote: "Remote Access", checkpoints: "Checkpoints" }[tab] || page.textContent);
   Tip.hide();
   $("drawer-info").replaceChildren(...(PAGE_INFO[tab] ? [infoButton($("drawer-title").textContent, PAGE_INFO[tab])] : []));
   if (!refresh) panel.replaceChildren(el("div", { class: "muted", text: "…" }));
@@ -2703,6 +2772,28 @@ const factsTable = (rows) => el("table", { class: "facts-table" }, el("tbody", {
   el("tr", {}, el("th", { scope: "row", text: what }), el("td", {}, ...[words].flat())))));
 
 // What a page of Details, or Settings, is, where its name does not say it: behind the "i" beside its title.
+// Alerts, in the application, while the harness has stopped the run itself: why, since when, what to look
+// at first, and the owner's leave for it to start again. Nothing is started by it.
+function allowNodes(stop) {
+  const said = el("div", { id: "allow-said", role: "status" });
+  const button = el("button", { id: "allow-start", type: "button", text: "Allow this run to start again", onclick: async () => {
+    if (!await askFirst("Allow this run to start again? Do this once the cause is dealt with. It starts nothing; the alerts listed now are cleared.", "Allow") || button.disabled) return;
+    button.disabled = true;
+    try {
+      await post("/api/run/allow-start", {}, 30000);
+      sayAt(said, "Done. The run can be started with Start.");
+    } catch (e) {
+      button.disabled = false;
+      sayAt(said, e.refused ? e.message : "No answer. Look at the state above before you try again.", true);
+    }
+  } });
+  return [el("h3", { text: "This run is stopped by the harness" }),
+    el("p", { text: stop?.reason || "The reason is in the alerts below." }),
+    ...(stop?.since ? [el("p", { class: "small muted", text: `Since ${when(stop.since)}.` })] : []),
+    el("p", { class: "small", text: "Look first at the newest alert below. The Harness log says more." }),
+    el("div", { class: "row" }, button), said];
+}
+
 const PAGE_INFO = {
   health: "Current: from the latest samples. Earlier: the last one recorded, now old. Speed is the median of the replies in a sample. " +
     "Power is for all graphics cards together, temperature is the hottest one.",
@@ -2713,7 +2804,7 @@ const PAGE_INFO = {
   away: "Archive items since your last visit. Alerts and notices can arrive without an archive item.",
   notes: "The model's own notes file: every version, newest first. Pick two to compare.",
   journal: "An entry is written when a context ends.",
-  stats: "Counted over the whole archive; the same numbers as python -m harness.stats.",
+  stats: () => "Counted over the whole archive" + (S.info.help ? "." : "; the same numbers as python -m harness.stats."),
   storage: "Sizes are the ones the harness measured last while it ran. Nothing is measured when this page is opened.",
   egress: "Every connection the model's machine made, and every refused attempt that names where it was going, newest first.",
   hostlog: "What the harness writes down for you. Never shown to the model. Newest at the bottom. Codes like \\x0a or \\u2028 can stand for hidden characters or be literal text.",
@@ -2980,6 +3071,8 @@ function backupRows(b) {
     : `made ${when(newest.ts)}, ${diskSize(newest.bytes)}`]];
   rows.push(["Last checked", !check ? "never" : [`${when(check.ts)}. ${CHECK_WORDS[check.outcome]}` + (problems ? ` Not in order: ${problems}.` : ""),
     !check.of_newest && newest && check.outcome !== "unchecked" ? el("div", { class: "problem", text: "That was not the newest backup as it is now, which is not checked yet." }) : ""]]);
+  if (b.where) rows.push(["Kept on", [`${b.where.drive || "?"}${b.where.same_drive ? ", the same drive as the run. If that drive fails, both are gone." : ""}`,
+    b.where.problem ? el("div", { class: "problem", text: `No backup can be made there now: ${b.where.problem}. It is tried again every half hour while the run works.` }) : ""]]);
   if (newest) rows.push(["With it", [b.memory ? "the model's memory files" : "no memory files", b.bookmarks ? "your bookmarks" : "no bookmarks"].join(", ")]);
   const wrong = [b.failing_ts && `The last try failed, ${when(b.failing_ts)}.`, b.overdue && "A backup is overdue.",
     b.memory_failing && "The model's memory files could not be copied.", b.bookmarks_failing && "Your bookmarks could not be copied."].filter(Boolean);
@@ -3031,15 +3124,86 @@ function backupNodes(first) {
   return page;
 }
 
+// Where the backups of the runs go (ui/copies.py). Only in the application, and only at its PC.
+const COPY_HOLDS = "A backup holds the run's whole archive, the model's memory files and your bookmarks. It does not hold the disk of the run's own computer, pictures, messages still waiting, or checkpoints. " +
+  "A run that is lost can be brought back from it. If it had a computer of its own, it gets a new, clean one.";
+
+function copiesRow(run, d, act) {
+  const lines = [el("div", { class: "any-wrap", text: run.folder }), run.same_drive && el("div", { class: "small muted", text: "The same drive as the run." }),
+    run.open && el("div", { class: "small muted", text: "Not closed: everyone who uses this PC, or has the drive, can read and change them." }),
+    run.problem && el("div", { class: "problem", text: `Not usable now: ${run.problem}.` }),
+    run.earlier?.length && el("div", { class: "small muted any-wrap", text: `Older backups are still in ${run.earlier.join(" and ")}.` })];
+  const offered = d.new_runs && !run.fixed && (!run.given || run.problem);
+  const change = offered && el("button", { type: "button", text: "Use the folder for new runs", disabled: run.working || d.problems.length > 0, onclick: async () => {
+    if (await askFirst(`Make the next backups of “${run.name}” in ${d.new_runs}? The first one is made when the run works again. The ones it has stay where they are.`, "Use it")) act("/api/app/backups/run", { run_id: run.run_id });
+  } });
+  if (run.unread) return [run.name, "Its settings could not be read.", "–"];
+  return [run.name, el("div", {}, ...lines.filter(Boolean), change || "", offered && run.working ? el("div", { class: "small muted", text: "Stop the run to change this." }) : ""),
+    [run.made_ts ? when(run.made_ts) : "none yet", run.failing && el("div", { class: "problem", text: "The last try failed." })].filter(Boolean)];
+}
+
+function copiesNodes(first) {
+  const box = el("section", { id: "copies-group" }), said = el("p", { id: "copies-said", role: "status", class: "small" });
+  const say = (words, problem) => sayAt(said, words, problem);
+  let busy = false;
+  async function act(path, body, most = 30000) {
+    if (busy) return;
+    busy = true;
+    say("Working…");
+    try {
+      let d = await post(path, body, most);
+      if (d.ask) {  // (a drive that cannot close a folder: nothing is saved yet)
+        if (!await askFirst(d.ask, "Use it")) { say("Nothing was changed."); busy = false; return; }
+        d = await post(path, { ...body, open: true }, most);
+      }
+      show(d);
+      say(d.made ? `“${d.made.name}” is made from the backup of ${d.made.day} and is in the list of runs. It is not started.` +
+        (d.made.left_out ? ` ${counted(d.made.left_out, "memory file")} could not be brought back: the backup does not have ${d.made.left_out > 1 ? "them" : "it"} whole.` : "") : "Saved.");
+    } catch (e) { say(e.refused ? e.message : "Not confirmed. Open Storage again to see how it stands.", true); }
+    busy = false;
+  }
+  function show(d) {
+    const input = el("input", { id: "copies-folder", type: "text", autocomplete: "off", spellcheck: "false", placeholder: "E:\\Backups", value: d.new_runs });
+    const form = el("form", { class: "row", onsubmit: (e) => { e.preventDefault(); act("/api/app/backups", { folder: input.value.trim() }); } },
+      el("label", { for: "copies-folder", text: "Folder for the backups of new runs" }), input, el("button", { type: "submit", text: "Save" }));
+    const about = !d.new_runs ? "Empty: each new run keeps them in its own folder, on the same drive. Another drive is safer."
+      : d.problems.length ? d.problems.join(" ") : d.same_drive ? "This is the same drive as the runs. If that drive fails, both are gone." : "Each new run gets a folder of its own there.";
+    box.replaceChildren(el("h3", { class: "with-info" }, "Where backups go", infoButton("what a backup holds", COPY_HOLDS)), form,
+      el("p", { class: d.problems.length ? "problem" : "small muted", text: about }),
+      d.open && !d.problems.length ? el("p", { id: "copies-open", class: "problem", text: "This drive cannot close a folder to other people. Everyone who uses this PC, or has the drive, can read the backups there and change them." }) : "",
+      el("p", { id: "copies-limit", text: "From a backup a run comes back with its archive and its memory. A run with its own computer gets a new, clean one: every other file and program on the old one is lost." }),
+      table(["run", "backups go to", "last good one"], d.runs.map((run) => copiesRow(run, d, act))),
+      ...(d.locked?.length ? [el("div", { id: "copies-locked", class: "problem" }, el("p", { text: `There ${d.locked.length > 1 ? "are" : "is"} ${counted(d.locked.length, "folder")} of backups that this Windows account may not open. That is so after a new installation of Windows. ` +
+        `Nothing is lost. To open ${d.locked.length > 1 ? "them" : "it"}, start PowerShell as administrator, run ${d.locked.length > 1 ? "these lines" : "this line"}, then open Storage again:` }),
+        ...d.locked.map((one) => el("pre", { class: "any-wrap", text: one.line })))] : []),
+      ...(d.lost.length ? [el("h3", { text: "Runs found only in the backups" }), el("p", { class: "small muted", text: "The folders of these runs are not on this PC any more." }),
+        table(["run", "newest backup", ""], d.lost.map((run) => [run.name, run.newest, el("button", { type: "button", text: "Bring back", onclick: async () => {
+          if (await askFirst(`Make “${run.name}” again from its newest good backup? It comes into the list of runs and is not started. What it did after that backup is lost. It goes on with the engine that is set up now, and reads its context again.` +
+            (run.machine ? " It gets a new, clean computer. Its archive and memory come back. Every other file, program and setting on the old one is lost, and the model is told so. The machine has to be off while this is done." : ""), "Bring back")) act("/api/app/backups/return", { key: run.key }, 900000);
+        } })]))] : []), said);
+  }
+  show(first);
+  return box;
+}
+
 const PANELS = {
   async storage() {
-    const [sizes, backups, plan] = await Promise.all([api("/api/storage", 20000), api("/api/backups", 20000), checkPlanNodes()]);
-    return [...storageNodes(sizes), backupNodes(backups), ...plan];
+    // (an added device is refused here: the answer names folders of the PC)
+    const where = S.info.app ? api("/api/app/backups", 20000).then(copiesNodes, () => el("p", { class: "small muted", text: "Where backups go is shown and changed only at the PC itself." })) : null;
+    const [sizes, backups, plan, places] = await Promise.all([api("/api/storage", 20000), api("/api/backups", 20000), checkPlanNodes(), where]);
+    return [...storageNodes(sizes), backupNodes(backups), ...(places ? [places] : []), ...plan];
+  },
+  async help() {
+    const box = el("div");
+    if (!window.Help) return [el("p", { class: "problem", text: "The help could not be read. Load the page again." })];
+    Help.show(box);
+    return [box];
   },
   approval: approvalPage,
   access: accessPage,
   automation: automationPage,
   machine: machinePage,
+  remote: remotePage,
   async bookmarks() {
     const [first] = await Promise.all([api("/api/bookmarks", 10000), loadMarks().catch(() => {})]);
     return pagedList(first, "/api/bookmarks?", "Earlier bookmarks", (page) => page.bookmarks.map(markRow),
@@ -3071,7 +3235,7 @@ const PANELS = {
 
   async state() {
     const st = S.status, info = S.info, f = st.facts;
-    const rows = [["State", stateWords(st)], ["Doing", (st.doing.words || "–") + (st.doing.tool ? `: ${st.doing.tool}` : "")]];
+    const rows = [["State", stateWords(st) + (st.state === "starting" && st.waits_for ? `, waiting for ${st.waits_for}` : "")], ["Doing", (st.doing.words || "–") + (st.doing.tool ? `: ${st.doing.tool}` : "")]];
     for (const [key, label] of [["thinking", "Thinking"], ["machine", "Machine"], ["internet", "Internet"]])
       rows.push([label, !info.live ? "–" : !f ? "being looked at" : f.error ? `not known: ${f.error}`
         : f[key].value + (f[key].detail ? ` (${f[key].detail})` : "")]);
@@ -3082,16 +3246,18 @@ const PANELS = {
       rows.push(["PC mode", el("button", { id: "pc-resume-details", type: "button",
         text: resume.textContent, disabled: !canReleasePc(st), onclick: () => resume.click() })]);
     }
-    return [factsTable(rows),
+    // (a user of the application has no project folder and types no command; `help`: the application says it)
+    return [factsTable(rows), ...(info.help ? [] : [
       el("h3", { text: "The same as a command" }), el("div", { class: "small muted", text: IN_POWERSHELL }),
-      copyLine(info.commands.status, "the status command")];
+      copyLine(info.commands.status, "the status command")])];
   },
 
   async alerts() {
     const history = await api("/api/alerts", 10000);
-    const again = [el("h3", { text: "If the harness stopped the run" }),
+    const again = !S.info.help ? [el("h3", { text: "If the harness stopped the run" }),
       el("div", { class: "small muted", text: `Once the cause is fixed; it also empties the alerts. ${IN_POWERSHELL}` }),
-      copyLine(S.info.commands.clear_alert, "the command to clear a stop")];
+      copyLine(S.info.commands.clear_alert, "the command to clear a stop")]
+      : S.status?.state !== "stopped_by_harness" ? [] : allowNodes(S.status.self_stop);
     return S.status?.state === "stopped_by_harness" ? [...again, ...historyNodes(history, 0)] : [...historyNodes(history, 0), ...again];
   },
 
@@ -3142,9 +3308,9 @@ const PANELS = {
     out.push(el("div", { class: "row" }, el("button", { type: "button", text: "Compare the two picked", onclick: compare })),
       table(["from", "to", "", "when", "context", "characters", "who changed it"], rows),
       el("h3", { text: "The text" }), textBox,
-      el("h3", { text: "Restore an earlier version" }),
-      el("p", { class: "small", text: "Only by command, and only while the model is stopped. Put the version number in place of N:" }),
-      copyLine(S.info.commands.restore));
+      ...(S.info.help ? [] : [el("h3", { text: "Restore an earlier version" }),
+        el("p", { class: "small", text: "Only by command, and only while the model is stopped. Put the version number in place of N:" }),
+        copyLine(S.info.commands.restore)]));
     await showVersion(newest.id);
     return out;
   },
@@ -3238,7 +3404,8 @@ const PANELS = {
     out.push(el("h3", {}, "Private export", infoButton("the private export", "One file with the health, contexts, timeline and diagnostics of this run: times, counts, settings and item numbers. " +
       "It holds no text of messages, thoughts, notes or results. It reads the whole archive, so it can take a moment to begin.")),
     el("p", { text: "Private: for you only, not for sharing." }),
-    el("a", { class: "button", href: `/api/private-export?${fromHere()}`, download: true, text: "Download private export" }));
+    S.info.afar ? el("p", { class: "muted", text: "It can only be downloaded at the PC." })
+      : el("a", { class: "button", href: `/api/private-export?${fromHere()}`, download: true, text: "Download private export" }));
     return out;
   },
 
@@ -3283,7 +3450,8 @@ const PANELS = {
         el("span", { class: "any-wrap", text: c.host ?? "–" }, el("wbr"), c.port != null ? `:${c.port}` : ""),
         el("div", {}, el("span", { class: c.allowed ? "" : "refused", text: c.allowed ? "allowed" : "refused" }), c.why ? el("div", { class: "small muted", text: c.why }) : null),
         c.bytes_out ?? "", c.bytes_in ?? ""])));
-      else box.append(el("p", { text: before || r.before ? "No matches in this period." : "No matches." }));
+      else box.append(el("p", { text: r.nothing_yet ? "Nothing has been recorded yet: this run has not been started."
+        : before || r.before ? "No matches in this period." : "No matches." }));
       if (r.note) box.append(el("p", { class: "small muted", text: r.note }));
       if (r.before) box.append(historyButton("Earlier connections", r.before, (cursor) => load(asked, cursor)));
     };
@@ -3318,6 +3486,7 @@ const PANELS = {
     if (info.live) section("automation-settings", "Automation", "alarms", "planned", () => openDrawer("automation"));
     if (info.live && info.world === "vm") section("machine-settings", "Environment", "storage", "machine", () => openDrawer("machine"));
     section("access-settings", "Access", "access", "access", () => openDrawer("access"));
+    if (info.app) section("remote-settings", "Remote Access", "egress", "remote", () => openDrawer("remote"));
     if (S.observation) {
       const toggle = el("input", { id: "observation-toggle", type: "checkbox", role: "switch", onchange: changeObservation,
         "aria-describedby": "observation-scope observation-status" });
@@ -3327,7 +3496,8 @@ const PANELS = {
         el("div", { id: "observation-scope", class: "small muted",
           text: "Blocks sending, Start, Load model, switching runs, and restoring or deleting checkpoints in all tabs of this viewer. Work in progress continues. Stop and Emergency stop stay available. Turn off here." + (info.automation ? " Planned messages due meanwhile are put on hold." : "") }), status));
     }
-    return [...sections, ...(info.app ? [appNodes()] : []), ...deviceNodes(),
+    return [...sections, ...(info.app ? [appNodes()] : []),
+      ...(info.app_version ? [el("p", { class: "small muted", text: `Application: version ${info.app_version}. Its settings are on the PC.` })] : []), ...(info.help ? window.Phone?.nodes() || [] : []), ...deviceNodes(),
       el("div", { class: "read-only" }, el("h3", { text: info.live ? "Current run (read only)" : "Finished run (read only)" }), factsTable([
         ["Name", info.name], ["Folder", info.folder], ["Model", info.model], ["Machine", info.world === "vm" ? "its own, sealed" : "none"],
         ["Context", [`${num(info.context?.window)} tokens`, info.context?.ends].filter(Boolean).join(" · ")],
@@ -3344,11 +3514,29 @@ const PANELS = {
 const setting = (name, control, ...more) => el("div", { class: "setting" }, el("div", {}, name, ...more), control);
 
 // ---------------------------------------------------------------- only in the application
-// The application says it in /api/life (`app`): every other viewer sends no such thing, and none of this shows.
+// "Help": the how-to, from the application's own files (help.js). Its entry stands above Settings.
+// The application says it in /api/life (`app`, and `help` on an added device too): every other viewer sends no such
+// thing, and none of this shows.
+
+function setupHelp() {
+  document.head.append(el("link", { rel: "stylesheet", href: "/help/help.css" }), el("script", { src: "/help/help.js" }));
+  const entry = el("button", { id: "sidebar-help", type: "button", "data-tab": "help" }, icon("info"), "Help");
+  $("sidebar-settings").before(entry);
+}
 
 const APP_WORDS = { keep_awake: ["Keep the PC awake", "While a run works, the PC does not go to sleep. The screen may turn off."],
   start_with_windows: ["Start with Windows", "Opens the program when you sign in. A run is never started by itself."] };
 const APP_QUIT_MS = 310_000;                                      // (a stop with the machine takes minutes)
+
+// (the program reads its place at its start, so it closes the run's page and may start again itself)
+async function addOrRepair(say) {
+  if (!await askFirst("Open “Add or repair”? It takes the place of this page until you come back. The run and its machine have to be stopped.", "Open")) return;
+  say("Opening…");
+  try {
+    if ((await post("/api/app/add", {}, 60000))?.open !== true) throw new Error();
+    location.replace("/");
+  } catch (e) { say(e.refused ? e.message : "Not confirmed. Load this page again to see how it stands.", true); }
+}
 
 function appNodes() {
   const box = el("div", { id: "app-group" }), said = el("div", { id: "app-said", role: "status" });
@@ -3384,7 +3572,9 @@ function appNodes() {
     } });
     box.replaceChildren(el("h3", { text: "Application" }),
       factsTable([["Version", now.version], ...(now.places || []).map(({ name, path }) => [name, path])]),
-      toggle("keep_awake"), toggle("start_with_windows"),
+      toggle("keep_awake"), toggle("start_with_windows"), ...(now.notes || []).map((text) => el("p", { class: "small muted", text })),
+      el("div", { class: "row with-info" }, el("button", { id: "app-add", type: "button", text: "Add or repair", onclick: () => addOrRepair((words, problem) => say(words, problem)) }),
+        infoButton("adding or repairing", "Puts back a part that is missing, or adds another model or the AI's own computer. Your runs stay as they are.")),
       el("div", { class: "row with-info" }, quit, infoButton("quitting", "Stops the run with its machine, then closes the program. Closing the window leaves both working.")), said);
   };
   api("/api/app", 10000).then(show, () => say("The application's settings could not be read.", true));
@@ -3885,7 +4075,7 @@ async function createBranch(run_id, checkpoint_id) {   // (`again`: the source s
   } catch (error) {
     const text = {
       409: "The source changed, is active, or is busy. Reopen Checkpoints to check the source.",
-      422: "This checkpoint is incompatible with a detached branch.",
+      422: S.info.app ? error.message : "This checkpoint is incompatible with a detached branch.",
     }[error.status];
     return { problem: true, again: error.refused && error.status !== 409, text: text || (error.refused ? "The branch request was refused."
       : "Branch creation unconfirmed. A copy may exist. Do not repeat the request.") };
@@ -3909,7 +4099,7 @@ async function restoreCheckpoint(run_id, checkpoint_id, { current_id, version, s
     } else if ([400, 403, 409, 422].includes(status)) {
       uncertain = false;
       again = status !== 409;
-      text = status === 422 ? "This checkpoint is incompatible with restore." : status === 409
+      text = status === 422 ? (S.info.app && body?.error || "This checkpoint is incompatible with restore.") : status === 409
         ? why || "The source changed or is busy. Reopen Checkpoints to check it." : "The restore request was refused.";
     }
   } catch { /* A lost response or invalid ticket leaves the selected run unknown. */ }
@@ -3973,13 +4163,13 @@ function checkpointPage() {
     const cancel = el("button", { id: action + "-cancel", type: "button", text: "Cancel", onclick: close });
     const confirm = el("button", { id: action + "-confirm", type: "button", class: "primary",
       text: restore ? "Restore and switch" : "Create branch", onclick: create });
-    const warning = el("div", { role: "status", class: "problem" });
+    const warning = el("div", { role: "status", class: "problem" }), engineNow = S.info.app ? " It goes on with the engine that is set up now, and reads its context again." : "";
     const panel = el("div", { id: action + "-panel", role: "group", "aria-labelledby": action + "-title",
       onkeydown: (e) => { if (e.key === "Escape") { e.stopPropagation(); close(); } } },
       el("strong", { id: action + "-title", text: restore ? `Restore “${row.name}” · ${row.checkpoint_id.slice(0, 8)} and switch?` : `Create a detached branch from “${row.name}”?` }),
       el("div", { text: restore
-        ? `“${restore.name}” (${restore.current_id.slice(0, 8)}) will be archived unchanged after a recovery check. A separate copy opens stopped with the same locked settings, private description and history through this checkpoint. No inference state is restored. External actions are not reversed.`
-        : "The original run stays unchanged. The copy keeps the locked settings. Nothing starts and no inference state is restored." }),
+        ? `“${restore.name}” (${restore.current_id.slice(0, 8)}) will be archived unchanged after a recovery check. A separate copy opens stopped with the same locked settings, private description and history through this checkpoint. No inference state is restored. External actions are not reversed.${engineNow}`
+        : "The original run stays unchanged. The copy keeps the locked settings. Nothing starts and no inference state is restored." + engineNow }),
       warning, el("div", { class: "row" }, cancel, confirm));
     entry.append(panel);
     cancel.focus();
@@ -4140,10 +4330,11 @@ async function showPrompts(notice = "", inspect = false, choice) {
   const list = el("div", { id: "prompt-list" }), status = el("div", { id: "prompt-status", role: "status", text: notice || "Loading prompts…" });
   const retry = el("button", { type: "button", hidden: true, text: "Reload list", onclick: () => showPrompts(notice, inspect, choice) });
   const page = el("section", { class: "draft-page" },
-    el("button", { id: "prompt-back", type: "button", class: "quiet", text: choice ? "Back to draft" : inspect ? "Back to editing" : "Back to Settings",
-      onclick: () => choice ? managementPage(choice.form) : inspect ? showPrompts() : openDrawer("settings") }),
-    el("div", { class: "draft-heading" }, el("h3", { text: choice ? "Choose an opening" : "Prompt Library" }),
+    el("div", { class: "draft-heading" },
+      el("button", { id: "prompt-back", type: "button", class: "quiet", text: choice ? "Back to draft" : inspect ? "Back to editing" : "Back to Settings",
+        onclick: () => choice ? managementPage(choice.form) : inspect ? showPrompts() : openDrawer("settings") }),
       !choice && !inspect && el("button", { id: "prompt-new", type: "button", class: "primary", text: "New prompt", onclick: () => editPrompt() })),
+    el("h3", { text: choice ? "Choose an opening" : "Prompt Library" }),
     el("div", { class: "muted", text: choice ? "Select a saved prompt to review the full text."
       : "Opening text for future runs. Changes here leave existing runs unchanged." }),
     status, retry, list);
@@ -4369,7 +4560,8 @@ function sayBlocked(node, why) {
 }
 
 function runChoicesEnabled() {
-  return S.info.run_choices === true && S.info.live === true && S.info.world === "none" &&
+  // (With a machine only in the installed application: its host switches those runs too.)
+  return S.info.run_choices === true && S.info.live === true && (S.info.world === "none" || !!S.info.app) &&
     location.protocol === "http:" && location.hostname === "127.0.0.1";
 }
 
@@ -4394,6 +4586,10 @@ function setSwitching(active, uncertain = false) {
 
 function enterRun(result) {
   if (typeof result?.start_url !== "string" || Object.keys(result).length !== 1) throw new Error();
+  if (S.info?.app) {                                          // (one address for all runs: it leads to the new one)
+    if (result.start_url !== `${location.origin}/`) throw new Error();
+    return location.replace(result.start_url);
+  }
   const match = /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})\/\?t=([A-Za-z0-9_-]{43})$/.exec(result.start_url);
   if (!match || Number(match[1]) > 65535 || match[1] === (location.port || "80") || match[2] === TOKEN) throw new Error();
   Moved.tell(match[1]);
@@ -4773,9 +4969,9 @@ async function showDrafts(notice = "", inspect = false) {
   const page = el("section", { class: "draft-page" },
     el("div", { class: "draft-heading" },
       el("button", { id: "draft-back", type: "button", class: "quiet", text: inspect ? "Back to editing" : "Back to Settings",
-        onclick: () => inspect ? showDrafts() : openDrawer("settings") }), !inspect && libraryButton()),
-    el("div", { class: "draft-heading" }, el("h3", { text: inspect ? "Saved drafts" : "Run Management" }),
-      !inspect && el("button", { id: "draft-new", type: "button", class: "primary", text: "New draft", onclick: () => editDraft() })),
+        onclick: () => inspect ? showDrafts() : openDrawer("settings") }), !inspect && el("div", { class: "draft-heading" }, libraryButton(),
+        el("button", { id: "draft-new", type: "button", class: "primary", text: "New draft", onclick: () => editDraft() }))),
+    el("h3", { text: inspect ? "Saved drafts" : "Run Management" }),
     el("div", { class: "muted", text: inspect ? "Your edits are still in this tab. Compare them with the saved drafts below."
       : "Drafts are for future runs. Saving one leaves the current run unchanged." }),
     status, retry, list);
@@ -5127,7 +5323,7 @@ function modelSpecs(profile) {
 }
 
 function modelDetails(profile) {
-  if (!profile) return "Host default model";
+  if (!profile) return S.info.app ? "No model chosen" : "Host default model";
   return `${profile.name} · ${modelSpecs(profile)} Checkpoint branching is unavailable for this model.`;
 }
 
@@ -5198,7 +5394,7 @@ async function manageModels() {
   }
   let initial = stored.model_id === null ? "default" :
     profiles.get(stored.model_id)?.revision === stored.model_revision ? stored.model_id : "stale";
-  const preferred = el("select", { id: "model-default" }, el("option", { value: "default", text: "Host default" }),
+  const preferred = el("select", { id: "model-default" }, el("option", { value: "default", text: S.info.app ? "The open run's model" : "Host default" }),
     initial === "stale" && el("option", { value: "stale", text: "Saved model unavailable", disabled: true }));
   const list = el("div", { id: "model-list" }), rows = [];
   const checks = S.info.model_check === true;
@@ -5269,7 +5465,7 @@ async function manageModels() {
     const dirty = preferred.value !== initial || rows.some(({ id, hide }) => hide.checked !== stored.hidden.includes(id)) || (reset && missing);
     save.disabled = !dirty || preferred.value === "stale" || !reload.hidden;
     defaults.disabled = preferred.value === "default" && !rows.some(({ hide }) => hide.checked) && (reset || !missing);
-    status.textContent = dirty && defaults.disabled ? "Save to use the host default and show all models." : stored.stale ? notice : "";
+    status.textContent = dirty && defaults.disabled ? `Save to use ${S.info.app ? "the open run's model" : "the host default"} and show all models.` : stored.stale ? notice : "";
     cancel.textContent = dirty ? "Cancel" : "Back to Settings";
     if (dirty || S.modelEditor === form) rememberEdit(dirty ? form : null, "model");
   }
@@ -5503,7 +5699,7 @@ function editDraft(draft) {
   const description = el("textarea", { id: "draft-description", rows: 3 });
   description.value = draft?.description || "";
   const minutes = el("input", { id: "draft-minutes", type: "number", inputmode: "numeric", required: true,
-    min: 1, max: 60, step: 1, value: draft ? draft.max_sleep_seconds / 60 : 1 });
+    min: 1, max: 60, step: 1, value: draft ? draft.max_sleep_seconds / 60 : S.info.app?.pause_minutes ?? 1 });
   const status = el("div", { id: "draft-status", role: "status", tabindex: -1, class: "problem" });
   const machine = machineChoice(draft);
   let saving = false, uncertain = false;
@@ -5614,7 +5810,7 @@ function editDraft(draft) {
   }
 
   function showModel() {
-    details.textContent = model.value === "stale" ? "Saved profile changed or is missing. Choose a model or use the host default."
+    details.textContent = model.value === "stale" ? (bound ? "Saved profile changed or is missing. " : "") + (S.info.app ? "Choose a model." : "Choose a model or use the host default.")
       : model.disabled && edited() ? "Save your other edits before changing the model." : modelDetails(profiles.get(model.value));
   }
 
@@ -5622,9 +5818,10 @@ function editDraft(draft) {
     try {
       profiles = modelCatalog((await api("/api/models", 10000)).models);
       const current = profiles.get(draft.model_id);
-      initialModel = !bound ? "default" : current && current.revision === draft.model_revision ? current.id : "stale";
-      model.append(el("option", { value: "default", text: "Host default" }));
-      if (initialModel === "stale") model.append(el("option", { value: "stale", text: "Saved model unavailable", disabled: true }));
+      // The host's own values fit one PC, so the application's runs always name a model of the list.
+      initialModel = !bound ? S.info.app ? "stale" : "default" : current && current.revision === draft.model_revision ? current.id : "stale";
+      if (!S.info.app) model.append(el("option", { value: "default", text: "Host default" }));
+      if (initialModel === "stale") model.append(el("option", { value: "stale", text: bound ? "Saved model unavailable" : "No model chosen", disabled: true }));
       for (const { id, name, hidden } of profiles.values()) {
         if (!hidden || id === initialModel) model.append(el("option", { value: id, text: hidden ? name + " (hidden)" : name }));
       }
@@ -5691,7 +5888,7 @@ function editDraft(draft) {
       saved = await post("/api/run-drafts", data, 10000);
       if (!saved?.draft_id || saved.version !== (data.version || 0) + 1 ||
           !namedAs(saved.name, data.name) || saved.description !== data.description || saved.max_sleep_seconds !== data.max_sleep_seconds ||
-          (communication && saved.communication !== data.communication) || (machine && saved.machine !== data.machine) ||
+          (communication && saved.communication !== data.communication) || (machine && (saved.machine === true) !== data.machine) ||
           (data.draft_id && (data.draft_id !== saved.draft_id || !sameModel(saved, draft) || !sameOptions(saved.options, draft.options) ||
             !sameOptions(saved.tool_policy, draft.tool_policy)))) throw new Error();
     } catch (e) {
@@ -5895,6 +6092,7 @@ const Moved = {
     } catch { return ""; }
   },
   trouble(error) {
+    if (S.info?.help) return null;                            // (the application's address goes on with every run)
     const port = this.port();
     if (error.status === 409) S.movedOn = true;
     if (!port && (error.status || !S.movedOn)) return null;
@@ -5907,6 +6105,7 @@ const Moved = {
 const OPENED = "window:opened";              // (written by every page of the viewer as it opens, for the others)
 
 function showConnection(error) {
+  if (error?.access === "device") window.Phone?.ended();
   const moved = error && Moved.trouble(error), trouble = moved || (error && troubleToShow(error, S.failures));
   if (!error) S.movedOn = false;
   $("connection-open").hidden = !moved?.port;
@@ -6201,9 +6400,12 @@ async function start() {
   $("changed-load").addEventListener("click", loadByHand);
   for (const kind of ["pointerdown", "keydown", "input", "click"]) addEventListener(kind, () => { S.touched = performance.now(); S.callOff?.(); }, true);
   addEventListener("input", (e) => { if (e.target.id !== "message" && e.target.matches("textarea, input:not([type]), input[type=text], input[type=number], input[type=search]")) typedInto.add(e.target); }, true);
-  const place = Tab.take("place");
+  const place = Tab.take("place"), dismissSidebar = setupSidebar();
+  for (const b of document.querySelectorAll("#views button")) b.addEventListener("click", () => onceReady(() => showView(b.dataset.view)));
   const warn = (e) => { setText("state", "No answer from the PC. Trying again…"); S.failures += 1; showConnection(e); };
-  $("connection-info").append(infoButton("stopping without this page", "On the PC, “Stop the model” and “Emergency stop” in the program's folder work without this page."));
+  $("connection-info").append(infoButton("stopping without this page", loadedWith("app")
+    ? "On the PC, “Stop the run” and “Emergency stop” at the program's icon beside the clock work without this page. Emergency stop is in the Start menu too."
+    : "On the PC, “Stop the model” and “Emergency stop” in the program's folder work without this page."));
   $("connection-try").addEventListener("click", poll);
   // A page whose key has ended asks once more when there is a reason to: a page of the viewer was opened in this
   // browser, which gave it the new key, or the owner comes back to this one.
@@ -6237,6 +6439,8 @@ async function start() {
   setupContext();
   setupFilters();
   setupTips();
+  if (S.info.help) setupHelp();
+  if (S.info.help) window.Phone?.register();       // (`help`: the application says it, on an added device too)
   setupMail();
   setupComposer();
   showKept();
@@ -6293,7 +6497,6 @@ async function start() {
     if (e.relatedTarget && !$("stream-tools").contains(e.relatedTarget)) searchButton.setAttribute("aria-expanded", "false");
   });
   $("search").addEventListener("input", () => { if (!$("search").value && S.mode === "search") loadNewest(); });      // (emptied: back to the stream)
-  const dismissSidebar = setupSidebar();
   if (checkpointsEnabled()) {
     $("checkpoint-open").hidden = false;
     $("checkpoint-open").addEventListener("click", openCheckpoints);
@@ -6301,7 +6504,6 @@ async function start() {
   // (the charts are drawn in the colours of the moment)
   document.addEventListener("appearance", () => { if (detailVisible("health")) showTab("health", true); });
   $("drawer-close").addEventListener("click", closeDrawer);
-  for (const b of document.querySelectorAll("#views button")) b.addEventListener("click", () => showView(b.dataset.view));
   arrows("views", (b) => showView(b.dataset.view));
   // The filter closes at a click elsewhere, as a menu does.
   document.addEventListener("click", (e) => { if (!$("filter-box").contains(e.target)) $("filter-box").open = false; });
@@ -6309,25 +6511,30 @@ async function start() {
   $("overlay").addEventListener("keydown", (e) => { if (e.key === "Tab") e.preventDefault(); });        // (nothing else to go to)
   $("screen-img").addEventListener("click", () => enlarge($("screen-img").src, true));
   $("screen-img").addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); enlarge($("screen-img").src, true); } });
+  // Notices take no room: they lie under the row of tabs, centred over what is read (style.css).
   const position = () => {
-    const top = Math.ceil($("strip").getBoundingClientRect().bottom) + 8, news = $("news");
-    news.style.setProperty("--news-top", top + "px");
-    news.style.setProperty("--tabs-height", $("views-row").offsetHeight + "px");
-    $("ask").style.setProperty("--news-top", top + "px");
-    // Room only for what stays until dismissed (style.css).
-    const kept = [...news.children].filter((c) => c.offsetHeight && !c.matches("#power-said.brief, #notice"));
-    const high = Math.min(news.offsetHeight, Math.max(0, ...kept.map((c) => c.offsetTop + c.offsetHeight)));
-    $("main").style.marginTop = high ? high + 16 + "px" : "";
+    const strip = $("strip").getBoundingClientRect(), row = $("views-row").getBoundingClientRect(), news = $("news");
+    news.style.setProperty("--news-top", Math.ceil(row.height ? Math.max(strip.bottom, row.bottom) : strip.bottom) + 4 + "px");
+    const half = Math.min(440, innerWidth - 24) / 2 + 12;
+    news.style.setProperty("--news-mid", row.width ? Math.round(Math.min(Math.max(row.left + row.width / 2, half), innerWidth - half)) + "px" : "50%");
+    $("ask").style.setProperty("--news-top", Math.ceil(strip.bottom) + 8 + "px");
     lookForSeen();
     placeLarge();
   };
+  const said = () => { for (const n of $("news").children) settleNews(n); position(); };
   const placing = new ResizeObserver(position);
   placing.observe($("views-row"));
   placing.observe($("news")); placing.observe($("strip"));
   // (a card can change what it is without changing the size of the area)
-  if (globalThis.MutationObserver) new MutationObserver(position).observe($("news"), { subtree: true, attributeFilter: ["class", "hidden"] });
+  if (globalThis.MutationObserver) {
+    new MutationObserver(said).observe($("news"), { subtree: true, childList: true, characterData: true, attributeFilter: ["class", "hidden"] });
+  }
+  for (const id of ["changed", "connection"]) $(`${id}-hide`).addEventListener("click", () => { $(id).dataset.gone = ""; });
+  said();
+  addEventListener("resize", position);
   addEventListener("resize", placeLarge);
   addEventListener("scroll", placeLarge, { passive: true });
+  addEventListener("scroll", position, { passive: true });
   $("conversation").addEventListener("scroll", lookForSeen, { passive: true });
   addEventListener("resize", lookForSeen);
   addEventListener("scroll", lookForSeen, { passive: true });          // (the page itself, on a small screen)
@@ -6351,6 +6558,7 @@ async function start() {
   });
   document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(); });
   resumePlace(place);
+  S.early?.();
 }
 
 // The arrow keys, Home and End between the tabs of one row.

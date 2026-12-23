@@ -425,6 +425,288 @@
      "hash_from": "published by the maker (SHA512SUMS; its signature checked with the Debian CD key DF9B9C49EAA9298432589D76DA87E80D6294BE9B); size from the server"
     }
    ]
+  },
+  {
+   "id": "strata-cuda13",
+   "title": "Strata 0.2.38 for NVIDIA cards (CUDA 13)",
+   "maker": "Niko1221 (Strata), with NVIDIA's runtime files",
+   "version": "0.1.89-0.1.90",
+   "licence": {
+    "name": "MIT",
+    "url": "https://github.com/Niko1221/Strata/blob/v0.2.38/LICENSE",
+    "also": {
+     "name": "NVIDIA CUDA Toolkit licence (EULA), for its runtime files",
+     "url": "https://docs.nvidia.com/cuda/eula/index.html"
+    }
+   },
+   "kind": "tar.gz",
+   "needs": [
+    "strata-control"
+   ],
+   "card": {
+    "driver": "580.65",
+    "compute": 7.5,
+    "memory_gb": 11.5
+   },
+   "measured": false,
+   "files": [
+    {
+     "name": "strata-q4-lite-0.1.89-windows-x86_64-cuda-cuda13.tar.gz",
+     "urls": [
+      "https://github.com/Niko1221/Strata/releases/download/v0.2.37/strata-q4-lite-0.1.89-windows-x86_64-cuda-cuda13.tar.gz"
+     ],
+     "size": 561983608,
+     "sha256": "2999584688b54ecb7e81c8f01ee14d7dff57bb29b8242387721cb6ae6c0976cf",
+     "hash_from": "published by the maker (its release's list of components)"
+    }
+   ]
+  },
+  {
+   "id": "strata-cuda12",
+   "title": "Strata 0.2.38 for NVIDIA cards (CUDA 12)",
+   "maker": "Niko1221 (Strata), with NVIDIA's runtime files",
+   "version": "0.1.89-0.1.90",
+   "licence": {
+    "name": "MIT",
+    "url": "https://github.com/Niko1221/Strata/blob/v0.2.38/LICENSE",
+    "also": {
+     "name": "NVIDIA CUDA Toolkit licence (EULA), for its runtime files",
+     "url": "https://docs.nvidia.com/cuda/eula/index.html"
+    }
+   },
+   "kind": "tar.gz",
+   "needs": [
+    "strata-control"
+   ],
+   "card": {
+    "driver": "576.02",
+    "compute": 6.1,
+    "memory_gb": 11.5
+   },
+   "measured": false,
+   "files": [
+    {
+     "name": "strata-q4-lite-0.1.89-windows-x86_64-cuda-cuda12.tar.gz",
+     "urls": [
+      "https://github.com/Niko1221/Strata/releases/download/v0.2.37/strata-q4-lite-0.1.89-windows-x86_64-cuda-cuda12.tar.gz"
+     ],
+     "size": 896489930,
+     "sha256": "e07c38a34eb8f332608ed5ef24ba06558d92ac091b3b9e9de17bf192807a246a",
+     "hash_from": "published by the maker (its release's list of components)"
+    }
+   ]
+  },
+  {
+   "id": "strata-control",
+   "title": "Strata's server part, with its own Python 3.12",
+   "maker": "Niko1221 (Strata)",
+   "version": "0.1.90",
+   "licence": {
+    "name": "MIT",
+    "url": "https://github.com/Niko1221/Strata/blob/v0.2.38/LICENSE",
+    "also": {
+     "name": "PSF licence, for its Python",
+     "url": "https://docs.python.org/3.12/license.html"
+    }
+   },
+   "kind": "zip",
+   "into": "terminal",
+   "files": [
+    {
+     "name": "strata-control-0.1.90-windows-x86_64.zip",
+     "urls": [
+      "https://github.com/Niko1221/Strata/releases/download/v0.2.38/strata-control-0.1.90-windows-x86_64.zip"
+     ],
+     "size": 64075830,
+     "sha256": "c0f413bd9fbdcb667bf7b19e3c4a9fdba8c4b8e616a0cee4444f024c6a8958cc",
+     "hash_from": "published by the maker (its release's list of components)"
+    }
+   ]
+  },
+  {
+   "id": "model-compact",
+   "title": "Model Qwen4-35B-A3B Strata Compact",
+   "maker": "Qwen, quantised by Strata",
+   "version": "7075570aadec5c33168c9295521d032bc2b83c48",
+   "licence": {
+    "name": "Apache-2.0",
+    "url": "https://huggingface.co/strata-engine/Qwen4-35B-A3B-Strata/blob/7075570aadec5c33168c9295521d032bc2b83c48/README.md"
+   },
+   "kind": "files",
+   "engine": "strata",
+   "needs": [
+    "strata-tokenizer",
+    "strata-draft",
+    "strata-pictures",
+    "strata-ple"
+   ],
+   "measured": false,
+   "held_gb": 15.3,
+   "beside_gb": 7.6,
+   "card_gb": 11.5,
+   "made_bytes": 6400000000,
+   "remark": "for a card with 12 GB or more",
+   "files": [
+    {
+     "name": "Qwen4-35B-A3B-Compact-v3.strata",
+     "urls": [
+      "https://huggingface.co/strata-engine/Qwen4-35B-A3B-Strata/resolve/7075570aadec5c33168c9295521d032bc2b83c48/Qwen4-35B-A3B-Compact-v3.strata"
+     ],
+     "size": 15262613504,
+     "sha256": "8719b8a8062958b26345759020c6f72317ef1a1acd83df2387ca032cf226cbf7",
+     "hash_from": "published by the maker (LFS object id in the revision's file list)"
+    }
+   ]
+  },
+  {
+   "id": "model-balanced",
+   "title": "Model Qwen4-35B-A3B Strata Balanced",
+   "maker": "Qwen, quantised by Strata",
+   "version": "7075570aadec5c33168c9295521d032bc2b83c48",
+   "licence": {
+    "name": "Apache-2.0",
+    "url": "https://huggingface.co/strata-engine/Qwen4-35B-A3B-Strata/blob/7075570aadec5c33168c9295521d032bc2b83c48/README.md"
+   },
+   "kind": "files",
+   "engine": "strata",
+   "needs": [
+    "strata-tokenizer",
+    "strata-draft",
+    "strata-pictures",
+    "strata-ple"
+   ],
+   "measured": false,
+   "held_gb": 24.3,
+   "beside_gb": 10.1,
+   "card_gb": 22.0,
+   "made_bytes": 6400000000,
+   "remark": "for a card with 24 GB or more",
+   "files": [
+    {
+     "name": "Qwen4-35B-A3B-Balanced-v3.strata",
+     "urls": [
+      "https://huggingface.co/strata-engine/Qwen4-35B-A3B-Strata/resolve/7075570aadec5c33168c9295521d032bc2b83c48/Qwen4-35B-A3B-Balanced-v3.strata"
+     ],
+     "size": 24869666816,
+     "sha256": "ee776ee9d5603d0c61d8242e536235c908ba99a582a9f1a7527a0044216a8044",
+     "hash_from": "published by the maker (LFS object id in the revision's file list)"
+    }
+   ]
+  },
+  {
+   "id": "strata-ple",
+   "title": "Word table of the model, for Strata",
+   "maker": "Qwen, converted by Strata",
+   "version": "7075570aadec5c33168c9295521d032bc2b83c48",
+   "licence": {
+    "name": "Apache-2.0",
+    "url": "https://huggingface.co/strata-engine/Qwen4-35B-A3B-Strata/blob/7075570aadec5c33168c9295521d032bc2b83c48/README.md"
+   },
+   "kind": "files",
+   "files": [
+    {
+     "name": "Qwen4-35B-A3B-PLE-Q4.gguf",
+     "urls": [
+      "https://huggingface.co/strata-engine/Qwen4-35B-A3B-Strata/resolve/7075570aadec5c33168c9295521d032bc2b83c48/Qwen4-35B-A3B-PLE-Q4.gguf"
+     ],
+     "size": 11520226288,
+     "sha256": "2d98fe1c307fa80497dfc5e10ac47afddee0154a210f420431fe51831cda2c60",
+     "hash_from": "published by the maker (LFS object id in the revision's file list)"
+    }
+   ]
+  },
+  {
+   "id": "strata-draft",
+   "title": "Draft layer of the model, for Strata",
+   "maker": "Qwen, converted by Strata",
+   "version": "7075570aadec5c33168c9295521d032bc2b83c48",
+   "licence": {
+    "name": "Apache-2.0",
+    "url": "https://huggingface.co/strata-engine/Qwen4-35B-A3B-Strata/blob/7075570aadec5c33168c9295521d032bc2b83c48/README.md"
+   },
+   "kind": "files",
+   "files": [
+    {
+     "name": "Qwen4-35B-A3B-MTP-ptq-e45bb9529f2e.strata",
+     "urls": [
+      "https://huggingface.co/strata-engine/Qwen4-35B-A3B-Strata/resolve/7075570aadec5c33168c9295521d032bc2b83c48/Qwen4-35B-A3B-MTP-ptq-e45bb9529f2e.strata"
+     ],
+     "size": 375226368,
+     "sha256": "33251c4b0d37c7f1daae070c85d27636310a097a7353f5595f6e9114a4632248",
+     "hash_from": "published by the maker (LFS object id in the revision's file list)"
+    }
+   ]
+  },
+  {
+   "id": "strata-pictures",
+   "title": "Vision file of the model, for Strata",
+   "maker": "Qwen, converted by Strata",
+   "version": "7075570aadec5c33168c9295521d032bc2b83c48",
+   "licence": {
+    "name": "Apache-2.0",
+    "url": "https://huggingface.co/strata-engine/Qwen4-35B-A3B-Strata/blob/7075570aadec5c33168c9295521d032bc2b83c48/README.md"
+   },
+   "kind": "files",
+   "files": [
+    {
+     "name": "Qwen4-35B-A3B-Vision.strata",
+     "urls": [
+      "https://huggingface.co/strata-engine/Qwen4-35B-A3B-Strata/resolve/7075570aadec5c33168c9295521d032bc2b83c48/Qwen4-35B-A3B-Vision.strata"
+     ],
+     "size": 893190144,
+     "sha256": "950cf1924f70cc7022d77a8608e2530441c877c4668095571392ded39f2005b0",
+     "hash_from": "published by the maker (LFS object id in the revision's file list)"
+    }
+   ]
+  },
+  {
+   "id": "strata-tokenizer",
+   "title": "Tokenizer of the model, for Strata",
+   "maker": "Qwen, converted by Strata",
+   "version": "7075570aadec5c33168c9295521d032bc2b83c48",
+   "licence": {
+    "name": "Apache-2.0",
+    "url": "https://huggingface.co/strata-engine/Qwen4-35B-A3B-Strata/blob/7075570aadec5c33168c9295521d032bc2b83c48/README.md"
+   },
+   "kind": "files",
+   "files": [
+    {
+     "name": "strata-tokenizer/tokenizer.json",
+     "urls": [
+      "https://huggingface.co/strata-engine/Qwen4-35B-A3B-Strata/resolve/7075570aadec5c33168c9295521d032bc2b83c48/tokenizer/tokenizer.json"
+     ],
+     "size": 13305274,
+     "sha256": "acfb8b5f1aefe5b6705cb33f4bd82e0525efcd6c26658f26a15397696983262e",
+     "hash_from": "published by the maker (LFS object id in the revision's file list)"
+    },
+    {
+     "name": "strata-tokenizer/tokenizer_config.json",
+     "urls": [
+      "https://huggingface.co/strata-engine/Qwen4-35B-A3B-Strata/resolve/7075570aadec5c33168c9295521d032bc2b83c48/tokenizer/tokenizer_config.json"
+     ],
+     "size": 8645,
+     "sha256": "316eca8075beddb07a7b31357de252d0a208b9e550d44ec723459e46c8dafda9",
+     "hash_from": "published by the maker (in the source of its release 0.2.38)"
+    },
+    {
+     "name": "strata-tokenizer/chat_template.jinja",
+     "urls": [
+      "https://huggingface.co/strata-engine/Qwen4-35B-A3B-Strata/resolve/7075570aadec5c33168c9295521d032bc2b83c48/tokenizer/chat_template.jinja"
+     ],
+     "size": 11897,
+     "sha256": "33d8fe1cbc49b3320af4afe54b00b9cb14dbf26745e2284fa601bbf46eb958e0",
+     "hash_from": "published by the maker (in the source of its release 0.2.38)"
+    },
+    {
+     "name": "strata-tokenizer/generation_config.json",
+     "urls": [
+      "https://huggingface.co/strata-engine/Qwen4-35B-A3B-Strata/resolve/7075570aadec5c33168c9295521d032bc2b83c48/tokenizer/generation_config.json"
+     ],
+     "size": 201,
+     "sha256": "fd7aeda4b1c5c23c80381ab32a06bde66a1da9a0266a3ae75eff7395c83a09fc",
+     "hash_from": "published by the maker (in the source of its release 0.2.38)"
+    }
+   ]
   }
  ]
 }

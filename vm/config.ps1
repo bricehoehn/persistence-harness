@@ -25,7 +25,8 @@ $Key           = "$VmRoot\keys\harness_ed25519"
 $AccountKey    = "$VmRoot\keys\harness-account_ed25519"   # the harness's own account's (supervise.py tunnel_key)
 $KnownHosts    = "$VmRoot\keys\known_hosts"
 $SshPort       = $Place['ssh port']        # on 127.0.0.1 only
-$Ssh           = 'C:\Windows\System32\OpenSSH\ssh.exe'
+# Windows' own, wherever Windows is (written as harness\config.py WINDOWS_SSH writes it).
+$Ssh           = "$([Environment]::SystemDirectory)\OpenSSH\ssh.exe" -ireplace '^C:\\Windows\\System32', 'C:\Windows\System32'
 # The only Python the VM scripts run: in the machine's folder, which other accounts cannot change.
 $VmPython      = "$VmRoot\egress-python\python.exe"
 $Scripts       = $PSScriptRoot
@@ -277,7 +278,8 @@ function Get-VmLeftovers($Machine = $VmMachine, [switch]$IncludeUnknown) {
         $unknown = @($found | Where-Object Role -eq 'unverified')
         if ($unknown) {
             throw ('Machine process identity could not be confirmed, also when looked at again (' +
-                   (($unknown | ForEach-Object { "$($_.Name), process $($_.ProcessId)" }) -join '; ') + ').')
+                   (($unknown | ForEach-Object { "$($_.Name), process $($_.ProcessId)" }) -join '; ') +
+                   '). A program that runs as administrator hides what it is. If it is yours, close it, then try again.')
         }
     }
     $found

@@ -10,6 +10,7 @@ from contextlib import closing, contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from .approval_session import NO_ASK
 from .fixture_targets import direct
 from .life_folder import LIFE_FILE
 from .model_choices import _MAX_PROFILES, ModelChoiceError, ModelChoices
@@ -32,7 +33,7 @@ _BAD_TEXT = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff]")
 _SELECT = """SELECT draft_id, draft_version, name, description, pause_seconds, communication,
                     opening_sha256 IS NOT NULL OR
                     EXISTS(SELECT 1 FROM draft_openings WHERE draft_id=drafts.draft_id),
-                    model_id, model_revision, model_options, tool_policy
+                    model_id, model_revision, model_options, tool_policy, machine
              FROM drafts"""
 
 
@@ -56,6 +57,7 @@ class DraftValues:
     description: str = ""
     max_sleep_seconds: int = MINUTE
     communication: str = "start"
+    machine: bool = False
 
     def __post_init__(self) -> None:
         if (
@@ -78,6 +80,8 @@ class DraftValues:
 
         if type(self.communication) is not str or self.communication not in PORTABLE_COMMUNICATION:
             raise DraftError("Portable runs support communication from the start or no delivery.")
+        if type(self.machine) is not bool:
+            raise DraftError("Invalid choice of a machine.")
 
     def settings_overrides(self) -> dict[str, int | bool | str]:
         """Only these typed choices go to the first-start settings loader."""
@@ -201,6 +205,8 @@ class RunDraft:
             raise DraftError("Invalid draft contents.")
         if dict(self.tool_policy.rules).keys() - _portable_tools(self.values.communication):
             raise DraftConflict("The saved tool restrictions conflict with the draft.")
+        if self.values.machine and any(mode == "ask" for _, mode in self.tool_policy.rules):
+            raise DraftConflict(NO_ASK)
 
 
 def _encode(options: RunOptions | ToolPolicy) -> str:
@@ -220,11 +226,17 @@ def _decode(raw: str, parse=RunOptions.from_dict):
     raise DraftUnavailable("Invalid saved draft settings.")
 
 
+def _flag(value) -> bool:
+    if value not in (0, 1):
+        raise DraftUnavailable("Invalid saved draft settings.")
+    return bool(value)
+
+
 def _read(row: tuple) -> RunDraft:
     return RunDraft(
         row[0],
         row[1],
-        DraftValues(*row[2:6]),
+        DraftValues(*row[2:6], _flag(row[11])),
         bool(row[6]),
         row[7],
         row[8],
@@ -275,8 +287,8 @@ def _insert(
     db.execute(
         """INSERT INTO drafts
            (draft_id, draft_version, name, description, pause_seconds, communication,
-            opening_sha256, model_id, model_revision, model_options, tool_policy)
-           VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            opening_sha256, model_id, model_revision, model_options, tool_policy, machine)
+           VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (
             draft.draft_id,
             values.name,
@@ -288,11 +300,19 @@ def _insert(
             draft.model_revision,
             _encode(options),
             _encode(tool_policy),
+            values.machine,
         ),
     )
     if opening is not None:
         _put_opening(db, draft.draft_id, opening)
     return draft
+
+
+def _add_machine(db) -> None:
+    """No new schema number: an older program reads and writes its own columns only, so its owner
+    can go back to it. There a draft has no machine."""
+    if "machine" not in {row[1] for row in db.execute("PRAGMA table_info(drafts)")}:
+        db.execute("ALTER TABLE drafts ADD COLUMN machine INTEGER NOT NULL DEFAULT 0")
 
 
 class DraftStore:
@@ -303,6 +323,7 @@ class DraftStore:
         with self._connect(create=True) as db:
             schema = db.execute("PRAGMA user_version").fetchone()[0]
             if schema == _SCHEMA:
+                _add_machine(db)
                 return
             if schema not in (0, 1, 2, 3, 4, 5):
                 raise DraftUnavailable("Unsupported draft storage version.")
@@ -345,6 +366,7 @@ class DraftStore:
                     model_id TEXT, model_revision TEXT, hidden TEXT NOT NULL)""")
                 db.execute("INSERT INTO preferences VALUES (1, 1, NULL, NULL, '[]')")
             db.execute("ALTER TABLE drafts ADD COLUMN tool_policy TEXT NOT NULL DEFAULT '{}'")
+            _add_machine(db)
             db.execute(_SELECT + " LIMIT 0")
             db.execute(f"PRAGMA user_version={_SCHEMA}")
 
@@ -509,13 +531,14 @@ class DraftStore:
                 values = replace(values, name=free_name(values.name, others))
             changed = db.execute(
                 """UPDATE drafts SET name=?, description=?, pause_seconds=?, communication=?,
-                          draft_version=draft_version+1
+                          machine=?, draft_version=draft_version+1
                    WHERE draft_id=? AND draft_version=?""",
                 (
                     values.name,
                     values.description,
                     values.max_sleep_seconds,
                     values.communication,
+                    values.machine,
                     draft_id,
                     version,
                 ),

@@ -54,9 +54,13 @@ _FOR_VIEW = (
     "/static/change.js",
     "/static/connection.js",
     "/static/view.js",
+    "/static/phone.js",
     "/static/view.webmanifest",
     "/static/icon-180.png",
+    "/static/icon-192.png",
     "/static/icon-512.png",
+    "/static/icon-maskable.png",
+    "/sw.js",
     VIEW_ROUTE,
 )
 _FOR_OWNER = (
@@ -67,6 +71,8 @@ _FOR_OWNER = (
     "/static/access.js",
     "/static/automation.js",
     "/static/machine.js",
+    "/static/qr.js",
+    "/static/remote.js",
     "/api/picture/",
     ROUTE,
     HISTORY_ROUTE,
@@ -75,6 +81,11 @@ _FOR_OWNER = (
     CLEAR_ROUTE,
     "/api/alarms",
     "/api/alerts",
+    "/api/app/backups",
+    "/api/app/backups/return",
+    "/api/app/backups/run",
+    "/api/app/machine-off",
+    "/api/app/machine-off-progress",
     "/api/approval",
     "/api/automation",
     "/api/automation/cancel",
@@ -127,6 +138,7 @@ _FOR_OWNER = (
     "/api/power/emergency",
     "/api/power/emergency-progress",
     "/api/power/start",
+    "/api/run/allow-start",
     "/api/power/start-progress",
     "/api/power/stop",
     "/api/power/stop-model",
@@ -155,6 +167,10 @@ ROUTES = {**dict.fromkeys(_FOR_VIEW, VIEW), **dict.fromkeys(_FOR_OWNER, OWNER)}
 
 
 ACTIONS = {
+    "/api/app/backups": "Choose folder for backups",
+    "/api/app/backups/return": "Bring back a run from a backup",
+    "/api/app/backups/run": "Change where a run is backed up",
+    "/api/app/machine-off": "Shut down another run's machine",
     "/api/approval": "Answer tool approval",
     "/api/automation/cancel": "Cancel planned message",
     "/api/automation/change": "Change planned message",
@@ -172,6 +188,7 @@ ACTIONS = {
     "/api/pc": "Load model or PC switch",
     "/api/power/emergency": "Emergency stop",
     "/api/power/start": "Start",
+    "/api/run/allow-start": "Allow a stopped run to start again",
     "/api/power/stop": "Stop",
     "/api/power/stop-model": "Stop model",
     "/api/private-export": "Download private export",
@@ -200,6 +217,7 @@ _NAME = re.compile(
     r"[^\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ud800-\udfff]{1,40}"
 )
 _SCHEMA = 1
+DEVICE = "device-"
 
 
 class AccessError(Exception):
@@ -483,7 +501,7 @@ class Access:
                     "until": v.until,
                 }
                 for v in self.views()
-                if v.state(now) == "open"
+                if v.state(now) == "open" and not v.id.startswith(DEVICE)
             ],
             "sessions": [
                 {
@@ -524,8 +542,9 @@ class Access:
             ).fetchone()
         return self._view(row) if row else None
 
-    def create(self, caller: Caller, body: dict) -> tuple[View, str]:
-        """The new access, and its key: given out this once, only its digest is kept."""
+    def create(self, caller: Caller, body: dict, device: bool = False) -> tuple[View, str]:
+        """The new access, and its key: given out this once, only its digest is kept. `device`: it
+        is one of the owner's devices (app/devices.py), and not shown among the links."""
         if body.keys() != {"name", "days", "activity"}:
             raise AccessError("Invalid access request.")
         name, days = body["name"], body["days"]
@@ -537,15 +556,22 @@ class Access:
             raise AccessError("Invalid access request.")
         now, key = time.time(), secrets.token_urlsafe(32)
         until = None if days is None else now + days * 86400
-        view = View(secrets.token_hex(8), name, body["activity"], now, until, None)
+        own = DEVICE * device + secrets.token_hex(8)
+        view = View(own, name, body["activity"], now, until, None)
         with self._open() as db:
             db.execute("BEGIN IMMEDIATE")
-            open_now = "ended IS NULL AND (until IS NULL OR until > ?)"
-            names = {n for (n,) in db.execute(f"SELECT name FROM views WHERE {open_now}", (now,))}
-            count = db.execute(f"SELECT COUNT(*) FROM views WHERE {open_now}", (now,)).fetchone()
+            names = [
+                n
+                for own_id, n in db.execute(
+                    "SELECT id, name FROM views WHERE ended IS NULL "
+                    "AND (until IS NULL OR until > ?)",
+                    (now,),
+                )
+                if own_id.startswith(DEVICE) == device
+            ]
             if name in names:
                 raise AccessError("There is a view-only access of this name already.")
-            if count[0] >= VIEWS:
+            if len(names) >= VIEWS and not device:
                 raise AccessError(f"There can be up to {VIEWS} at a time. End one first.")
             db.execute(
                 "INSERT INTO views VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -556,11 +582,13 @@ class Access:
                 "until <= ? ORDER BY COALESCE(ended, until) DESC LIMIT -1 OFFSET ?)",
                 (now, ENDED_VIEWS),
             )
-        self.note(caller, f"View-only access made for {name}")
+        if not device:
+            self.note(caller, f"View-only access made for {name}")
         return view, key
 
-    def end(self, caller: Caller, body: dict) -> None:
-        """A link ends at once and for good, on every device that has it."""
+    def end(self, caller: Caller, body: dict, device: bool = False) -> None:
+        """A link ends at once and for good, on every device that has it. A device is removed in
+        its own list (app/devices.py), never here."""
         if body.keys() != {"view"} or type(body["view"]) is not str:
             raise AccessError("Invalid access request.")
         now, key = time.time(), body["view"]
@@ -571,7 +599,7 @@ class Access:
                 "AND (until IS NULL OR until > ?)",
                 (key, now),
             ).fetchone()
-            if row is None:
+            if row is None or key.startswith(DEVICE) != device:
                 raise AccessError("This access had ended already.")
             db.execute("UPDATE views SET ended=? WHERE id=?", (now, key))
         with self._lock:

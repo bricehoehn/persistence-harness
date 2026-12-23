@@ -54,7 +54,7 @@ button:is(:disabled, [aria-disabled="true"]) { opacity: .5; cursor: not-allowed;
 .with-info, #mail-head, .drawer-head > div { display: flex; align-items: center; gap: 2px; }
 #tip { position: fixed; z-index: 60; left: 0; top: 0; width: max-content; max-width: min(300px, calc(100vw - 16px)); padding: 7px 10px;
        background: var(--text); color: var(--bg); border-radius: 8px; font-size: 13px; font-weight: normal; line-height: 1.4;
-       overflow-wrap: break-word; box-shadow: 0 2px 10px #0005; }
+       overflow-wrap: break-word; overflow-y: auto; overscroll-behavior: contain; box-shadow: 0 2px 10px #0005; }
 .primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
 .primary:disabled { background: var(--shown-bg); color: var(--muted); border-color: var(--line); opacity: 1; }
 .danger { background: var(--danger-bg); color: var(--danger); border-color: var(--danger); }
@@ -74,7 +74,8 @@ pre { margin: 0; white-space: pre-wrap; word-break: break-word; font: inherit; }
 #sidebar-toggle .icon { width: 21px; height: 21px; }
 #state, .line { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #state { line-height: 1.4; }
-#state.whole { white-space: normal; overflow-wrap: anywhere; }
+/* The title never reaches past the sidebar beside it, and never makes the header grow. */
+body:has(#sidebar:not([hidden], .peek)) .what { max-width: calc(var(--sidebar-column, 176px) - 16px); }
 .ctx { grid-column: 2; }
 .bar { position: relative; height: 9px; background: var(--shown-bg); box-shadow: inset 0 0 0 1px var(--line);
        border-radius: 6px; overflow: hidden; }
@@ -123,11 +124,10 @@ pre { margin: 0; white-space: pre-wrap; word-break: break-word; font: inherit; }
 #power-work { margin-top: 6px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 12vh; overflow: auto; }
 /* A delayed preview must never move a shutdown action under a pending click. */
 .confirm[data-kind="stop"] #power-work { height: 3.5rem; scrollbar-gutter: stable; }
-/* Fixed under the run controls, so it is in view wherever the owner is. What stays until dismissed
-   has its own room (position() in app.js): the workspace begins below it. A notice that goes by
-   itself floats over the page, after the others and below the row of tabs, so that nothing moves
-   for it and no tab lies under it. The area itself lets every press through to what is behind it. */
-#news { position: fixed; z-index: 12; top: var(--news-top, 116px); left: 50%; transform: translateX(-50%);
+/* Notices float under the row of tabs, centred over what is read (position() in app.js), and take no room:
+   nothing moves for them. They come down from under that row and go back up (settleNews). The area itself
+   lets every press through to what is behind it. */
+#news { position: fixed; z-index: 12; top: var(--news-top, 116px); left: var(--news-mid, 50%); transform: translateX(-50%);
         width: min(440px, calc(100vw - 24px)); display: flex; flex-direction: column; gap: 8px;
         max-height: min(50dvh, 350px); overflow: auto; overscroll-behavior: contain; pointer-events: none; }
 #news > * { pointer-events: auto; }
@@ -135,20 +135,15 @@ pre { margin: 0; white-space: pre-wrap; word-break: break-word; font: inherit; }
                                      border: 1px solid var(--edge); background: var(--panel); overflow-wrap: anywhere; }
 #news > .alert:not([hidden]), #news > .problem:not([hidden]):not(:empty) { border-color: var(--danger); background: var(--danger-bg); }
 #news .said { align-items: center; gap: 8px; font-size: calc(14px * var(--read, 1)); }
-#news > :is(#power-said.brief, #notice) { order: 1; margin-top: calc(var(--tabs-height, 56px) + 4px); }
-body.large #news > :is(#power-said.brief, #notice), #news > #power-said.brief:not([hidden]) ~ #notice { margin-top: 0; }
 #power-summary { flex: 1; }
+#news > [data-gone] { display: none !important; }
 @media (prefers-reduced-motion: no-preference) {
-  #news > :is(#power-said.brief, #notice) {
-    transition: transform 180ms ease-out, opacity 160ms, display 180ms allow-discrete;
-  }
-  #news > :is(#power-said.brief, #notice)[hidden] { transform: translateY(-8px); opacity: 0; pointer-events: none; }
-  @starting-style {
-    #news > :is(#power-said.brief, #notice):not([hidden]) { transform: translateY(-8px); opacity: 0; }
-  }
+  #news > * { transition: translate 220ms ease-out, display 220ms allow-discrete; }
+  #news > :is([hidden], [data-gone]) { translate: 0 calc(-100% - 8px); pointer-events: none; }
+  @starting-style { #news > * { translate: 0 calc(-100% - 8px); } }
 }
 body:has(#drawer:not([hidden])):not(.large) #news { z-index: 31; }
-body.large #news { z-index: 45; top: 6px; }
+body.large #news { z-index: 45; top: 6px; left: 50%; }
 .alert { display: flex; align-items: center; gap: 10px; color: var(--danger); }
 .alert > div, .notice > div { flex: 1; min-width: 0; }
 #news > .alert.urgent { border-width: 2px; }
@@ -471,7 +466,7 @@ input[type="search"] { height: var(--control); padding: 3px 8px; border: 1px sol
 #checkpoint-schedule { display: grid; gap: 10px; padding-top: 14px; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 #checkpoint-schedule > .row { margin: 0; }
 #checkpoint-schedule > div:empty { display: none; }
-#branch-id, #restore-id, #checkpoint-id { font-family: var(--mono); user-select: all; }
+#checkpoint-id { font-family: var(--mono); user-select: all; }
 #library-list .small { color: var(--accent); background: var(--selected); padding: 2px 8px; border-radius: 6px; }
 #draft-status:empty, #library-status:empty, #prompt-status:empty { display: none; }
 :is(#draft-list, #prompt-list) button { width: 100%; justify-content: space-between; border-color: transparent; }
@@ -670,6 +665,9 @@ a.button { color: inherit; text-decoration: none; }
   #main { overflow: auto; }
   #mail { overflow: auto; }
 }
+.device-code { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; }
+.device-code .qr { width: 200px; height: 200px; border-radius: 6px; }
+.device-code output { font-family: var(--mono); font-size: calc(24px * var(--read, 1)); letter-spacing: 1px; }
 /* A phone on its side: the bars give up their height to what is read. */
 @media (max-height: 450px) and (max-width: 1100px) and (orientation: landscape) {
   #strip { grid-template-columns: minmax(0, 1fr) minmax(90px, 160px) 24px auto; gap: 2px 8px; padding-block: 3px; }
@@ -679,6 +677,19 @@ a.button { color: inherit; text-decoration: none; }
   .figures { display: none; }
   .power { grid-area: 1 / 4; width: auto; --gap: 4px; --slots: 68px 60px 108px; }
   .power button { min-width: 0; min-height: 36px; height: 36px; padding: 2px; font-size: 12.5px; white-space: normal; }
+  /* one line each: what the model does beside the run's name, the context's bar with its count */
+  .what { display: flex; align-items: center; }
+  #sidebar-toggle { flex: none; }
+  .what .line { flex: 1 1 0; min-width: 0; }
+  #ctx-labels .mark-words { display: none; }          /* (the i beside the bar says where a context ends) */
+  .bar-words { margin-top: 1px; }
+  #large { --view-control: 32px; }
   #views-row { padding-block: 2px; }
+  #news > :not([hidden]):not(:empty) { padding: 3px 8px; }
+  #news .small-button { min-height: 30px; }
+  .drawer-head { padding-block: 2px; }
   #dock { padding-block: 2px; }
+  #composer-box { padding: 2px; }
+  #composer-box button { width: 32px; min-height: 32px; }
+  #message { margin-block: calc((32px - 1.5em) / 2); }
 }

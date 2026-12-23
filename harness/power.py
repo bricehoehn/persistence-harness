@@ -92,10 +92,12 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, fields, replace
 from functools import partial
+from ipaddress import ip_address
 from pathlib import Path, PureWindowsPath
+from types import SimpleNamespace
 from typing import NamedTuple, Optional
 
-from .config import EARLIER_SSH_PORT, VM_RUN, Settings, StopDefaults
+from .config import EARLIER_SSH_PORT, VM_RUN, WINDOWS_SSH, Settings, StopDefaults
 from .control import (
     EMERGENCY_FILE,
     GENERATION_FILE,
@@ -157,7 +159,6 @@ LIFE_MARK_GIVE_UP_SECONDS = 10.0
 PENDING_MARK = "life-mark-pending.json"
 MACHINE_STOP_SECONDS = 240
 PYTHON_PROGRAMS = ("python.exe", "pythonw.exe", "python", "python3")
-WINDOWS_SSH = Path(r"C:\Windows\System32\OpenSSH\ssh.exe")
 TUNNEL_MARK = "127.0.0.1:3128:127.0.0.1:"
 
 
@@ -1366,20 +1367,101 @@ def _stop_record(path: Path, role: str, said: list[str]) -> tuple[dict | None, b
     return record, False
 
 
-def server_programs(s: Settings) -> list[str]:
-    """The program names the recorded model server may have. While the place file cannot be read and
+def server_programs(s: Settings, record: dict | None = None) -> list[str]:
+    """The program names the recorded model server may have. The record of an engine of the owner's
+    own names its program itself (own_engine). While the place file cannot be read and
     the life names none, it may be either engine; the record's id and creation time still decide."""
+    own = record.get("program") if record else None
+    if isinstance(own, str) and own:
+        return [own]
     unknown = s.server_program.parent == place.NOWHERE
     return [s.server_program.name, *(["python.exe"] if unknown else [])]
+
+
+def end_job(name: str, wait: float = END_WAIT_SECONDS) -> str:
+    """End everything in the job of this name (own_engine: also what its program's programs
+    started). "gone": there is no such job any more, so nothing of it runs. Else what is wrong."""
+    if sys.platform != "win32" or not re.fullmatch(r"Local\\harness-engine-[0-9a-f]{32}", name):
+        return "NOT KNOWN: the engine's job has another name"
+    from .world.shell import _running_in
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.OpenJobObjectW.argtypes = [ctypes.c_ulong, ctypes.c_int, ctypes.c_wchar_p]
+    k32.OpenJobObjectW.restype = ctypes.c_void_p
+    k32.TerminateJobObject.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+    k32.CloseHandle.argtypes = [ctypes.c_void_p]
+    handle = k32.OpenJobObjectW(0x4 | 0x8, False, name)
+    if not handle:
+        error = ctypes.get_last_error()
+        absent = 2
+        return "gone" if error == absent else f"NOT KNOWN: its job was not opened (error {error})"
+    try:
+        if not k32.TerminateJobObject(handle, 1):
+            return f"its programs could not be ended (Windows error {ctypes.get_last_error()})"
+        job, end = SimpleNamespace(handle=handle), time.monotonic() + wait
+        while left := _running_in(job):
+            if time.monotonic() > end:
+                return f"{left} of its programs still run"
+            time.sleep(0.05)
+        return "ended"
+    finally:
+        k32.CloseHandle(handle)
+
+
+def _windows_started() -> float:
+    """When this Windows was started."""
+    tick = ctypes.WinDLL("kernel32").GetTickCount64
+    tick.restype = ctypes.c_ulonglong
+    return time.time() - tick() / 1000
+
+
+def _of_an_earlier_windows(server: dict) -> bool:
+    """An own engine's record from before the PC's last start: nothing it names can still run."""
+    created = server.get("created")
+    if type(server.get("port")) is not int or type(created) is not int or sys.platform != "win32":
+        return False
+    created = created / 1e7 - 11_644_473_600
+    return created < _windows_started() - 60
+
+
+def _still_answers(server: dict) -> str:
+    """An own engine's port after its end. A silent one shows that it handed its work to nobody."""
+    port = server.get("port")
+    if type(port) is not int or _of_an_earlier_windows(server):
+        return ""
+    try:
+        holders = tcp_listeners().get(port)
+    except OSError as error:
+        return f"NOT KNOWN: whether something still answers at port {port} ({error})"
+    if not holders:
+        return ""
+    named = (f"{Path(who[1]).name if who else 'a program'} (process {pid})"
+             for pid in sorted(holders) for who in [identity(pid)])
+    return (
+        f"at port {port} of the engine {', '.join(named)} still answers; the harness did not start"
+        " it or cannot end it: close it in its own window or in Task Manager"
+    )
 
 
 def _stop_recorded_server(s: Settings, said: list[str]) -> bool:
     path = s.data_dir / SERVER_RECORD
     server, unknown = _stop_record(path, "model server", said)
-    if server is None:
+    if server is None or _of_an_earlier_windows(server):
+        if server is not None:
+            _drop(path)
         return not unknown
     pid = server["pid"]
-    outcome = end_process(pid, server["created"], server_programs(s))
+    job = end_job(server["job"]) if isinstance(server.get("job"), str) else "gone"
+    if job not in ("ended", "gone"):
+        said.append(f"the engine program (process {pid}): {job}")
+        return False
+    outcome = end_process(pid, server["created"], server_programs(s, server))
+    if job == "ended" and outcome in ("gone", "not ours"):
+        outcome = "ended"
+    left = "" if outcome == "not ours" else _still_answers(server)
+    if left:
+        said.append(left)
+        return False
     if outcome == "not ours":
         return True
     if outcome not in ("ended", "gone"):
@@ -1779,6 +1861,14 @@ def _freeze_without_socket(observed: _MachineProcesses, where: str) -> tuple[boo
 def tcp_listeners() -> dict[int, set[int]]:
     """Every TCP port listened on on this PC (IPv4 and IPv6), with the processes that
     listen on it, from Windows' own table. OSError when it cannot be read."""
+    found: dict[int, set[int]] = {}
+    for _address, port, pid in tcp_sockets():
+        found.setdefault(port, set()).add(pid)
+    return found
+
+
+def tcp_sockets() -> list[tuple[str, int, int]]:
+    """The same with the address each listens at: (address, port, process)."""
     if sys.platform != "win32":
         raise OSError("the table of listening ports is read only on Windows")
     import struct
@@ -1788,9 +1878,13 @@ def tcp_listeners() -> dict[int, set[int]]:
     table.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.DWORD), wintypes.BOOL,
                       wintypes.ULONG, ctypes.c_int, wintypes.ULONG]
     table.restype = wintypes.DWORD
-    found: dict[int, set[int]] = {}
+    found: list[tuple[str, int, int]] = []
 
-    for family, row, port_at, pid_at in ((2, 24, 8, 20), (23, 56, 20, 52)):
+
+    for family, address_at, long, row, port_at, pid_at in (
+        (2, 4, 4, 24, 8, 20),
+        (23, 0, 16, 56, 20, 52),
+    ):
         size = wintypes.DWORD(0)
         for _ in range(5):
             buffer = ctypes.create_string_buffer(max(size.value, 4))
@@ -1803,7 +1897,8 @@ def tcp_listeners() -> dict[int, set[int]]:
         for n in range(struct.unpack_from("<I", raw, 0)[0]):
             at = 4 + n * row
             port = struct.unpack_from(">H", raw, at + port_at)[0]
-            found.setdefault(port, set()).add(struct.unpack_from("<I", raw, at + pid_at)[0])
+            address = str(ip_address(raw[at + address_at : at + address_at + long]))
+            found.append((address, port, struct.unpack_from("<I", raw, at + pid_at)[0]))
     return found
 
 
@@ -2492,14 +2587,16 @@ def check_him(s: Settings, before: Before,
     else:
         said.append("no harness process was recorded for this life and its lock is free")
     servers = _unique([before.server, read_record(s.data_dir / SERVER_RECORD)])
-    alive = [r for r in servers if is_ours(r["pid"], r.get("created"), server_programs(s))]
+    alive = [r for r in servers if is_ours(r["pid"], r.get("created"), server_programs(s, r))]
     unknown += [f"whether the model server it started (process {r['pid']}) still runs could not "
                 f"be looked at" for r in servers
                 if r not in alive and _unseen(r["pid"])]
     if alive:
         problems.append(f"the model server it started ({_processes(alive)}) still runs")
     elif servers:
-        said.append(f"the model server it started ({_processes(servers)}) is gone")
+        left = next(filter(None, map(_still_answers, servers)), "")
+        gone = f"the model server it started ({_processes(servers)}) is gone"
+        (problems if left else said).append(left or gone)
     else:
         said.append("no model server was recorded as started by it")
     unread: list[int] = []
@@ -2608,7 +2705,8 @@ def other_servers(s: Settings, before: Before,
     """Model servers running that this life did not start: said, never ended."""
     program = s.server_program.name
     ours = {r["pid"] for r in _unique([before.server, read_record(s.data_dir / SERVER_RECORD)])
-            if is_ours(r["pid"], r.get("created"), [program]) or identity(r["pid"]) is None}
+            if is_ours(r["pid"], r.get("created"), [program, *server_programs(s, r)])
+            or identity(r["pid"]) is None}
     try:
         return _server_report(program, s.strata_config is not None, ours, listed)
     except OSError as e:

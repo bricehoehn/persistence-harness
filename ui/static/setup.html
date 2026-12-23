@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="window-token" content="{{TOKEN}}">
+<meta name="color-scheme" content="light dark">
+<title>Setup</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1 1'%3E%3Crect width='1' height='1' rx='0.1875' fill='%231f5f99'/%3E%3Ccircle cx='.5' cy='.5' r='0.268' fill='none' stroke='%23fff' stroke-width='0.136' pathLength='360' stroke-dasharray='300 60' transform='rotate(310 .5 .5)'/%3E%3Ccircle cx='.5' cy='.5' r='0.1125' fill='%23fff'/%3E%3C/svg%3E">
+<script src="/static/theme.js"></script>
+<link rel="stylesheet" href="/static/style.css">
+<link rel="stylesheet" href="/static/setup.css">
+<link rel="stylesheet" href="/help/help.css">
+<script src="/help/help.js" defer></script>
+<script src="/static/setup.js" defer></script>
+</head>
+<body class="setup">
+<header id="head">
+  <div class="head-line"><strong id="product"></strong><span id="step-count" class="muted"></span><button type="button" id="help-open">Help</button></div>
+  <progress id="step-bar" max="1" value="0" aria-label="Steps done"></progress>
+</header>
+<div id="status" role="status" hidden><span id="status-text"></span><button type="button" id="status-show">Show</button></div>
+<main id="screen"><p class="muted">Loading...</p></main>
+<dialog id="reader" aria-labelledby="reader-title">
+  <h2 id="reader-title" tabindex="-1"></h2>
+  <div id="reader-text"></div>
+  <form method="dialog"><button class="primary">Close</button></form>
+</dialog>
+<dialog id="help-box" aria-label="Help">
+  <form method="dialog"><button class="primary">Close</button></form>
+  <div id="help-text"></div>
+</dialog>
+<div id="tip" role="tooltip" hidden></div>
+</body>
+</html>

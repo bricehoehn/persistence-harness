@@ -1,0 +1,8 @@
+{
+  "name": "Persistence Harness",
+  "short": "Harness",
+  "id": "PersistenceHarness",
+  "version": "1.0.0",
+  "publisher": "Brice Hoehn",
+  "address": "https://github.com/bricehoehn/persistence-harness"
+}

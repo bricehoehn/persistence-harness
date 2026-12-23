@@ -18,6 +18,7 @@ from pathlib import Path
 from harness import backup, growth
 from harness.life_folder import LifeBusy, LifeLock
 
+from . import application, copies
 from .life import Life
 
 ROUTE = "/api/storage"
@@ -146,6 +147,8 @@ def backups(life: Life, check: "BackupCheck", *, can_check: bool) -> dict:
     except (OSError, ValueError):
         found = {"kept": None, "partial": True, "newest": None}
     good = state.get("last_good") or {}
+    if application.of(life):
+        found["where"] = copies.where(s)
     return {
         **found,
         "made_ts": good.get("ts"),

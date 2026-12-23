@@ -4,7 +4,8 @@ nothing here is ever shown to the model or put in the model's archive.
 
 The model's whole existence is life.db plus the files on the model's machine. Every
 `backup_every_hours` (24 by default) a copy of life.db is made into
-`backups_path` (`<life>\\data\\backups` unless life.toml names another folder),
+`backups_path` (`<life>\\data\\backups` unless life.toml names another folder, or the
+application gave the run one, backup_places.py),
 with SQLite's own online backup, from a connection of its own that waits at most
 BUSY_SECONDS for a lock and otherwise gives up and tries again RETRY_SECONDS
 later. The copy is a single file (no write-ahead log) checked with
@@ -47,14 +48,22 @@ import time
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime
 from itertools import islice
 from pathlib import Path
 from typing import Any, Optional
 
+from . import backup_places
 from .config import Settings, _apart
 from .control import host_log, one_log_line, write_alert
-from .life_folder import ENDED_FILE, end_mark
+from .life_folder import (
+    ENDED_FILE,
+    LIFE_FILE,
+    NEUTRAL_ENDED_FILE,
+    OPENING_FILE,
+    end_file,
+    end_mark,
+)
 from .naming import OLD_FOLDER, SAVED
 from .owner_marks import FILE as MARKS_FILE
 from .owner_marks import MarksUnavailable, OwnerMarks
@@ -90,7 +99,12 @@ _NOT_IN_A_NAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
 _DEVICES = {"CON", "PRN", "AUX", "NUL", *(f"COM{n}" for n in range(1, 10)),
             *(f"LPT{n}" for n in range(1, 10))}
-LIFE_MARK = "LIFE.txt"
+LIFE_MARK = backup_places.MARK
+SETTINGS_FOLDER = "settings"
+ABOUT_FILE = "run.json"
+
+END_FILES = (ENDED_FILE, NEUTRAL_ENDED_FILE)
+STALE_SECONDS = 86400
 MAX_MEMORY_FILES = 2000
 CHECK_ROOM = 256 * 2**20
 SEEN_FILES = MAX_MEMORY_FILES + 50
@@ -199,13 +213,15 @@ def copy_memory(files: Files, dest: Path) -> dict:
         except (FilesError, OSError, ValueError) as e:
             skipped.append({"path": path, "why": f"{type(e).__name__}: {e}"})
             continue
+        digest = hashlib.sha256(data).hexdigest()
         copied.append(
             {
                 "path": path,
                 "saved_as": local.relative_to(dest).as_posix(),
-                "sha256": hashlib.sha256(data).hexdigest(),
+                "sha256": digest,
                 "bytes": head.size,
                 "cut": not head.whole or head.size > MAX_READ_BYTES,
+                "same": head.digest == digest,
             }
         )
     manifest = json.dumps(
@@ -437,9 +453,19 @@ def make_backup(s: Settings, now: float, files: Optional[Files]) -> dict:
     bookmarks that could not in `marks_failed`."""
     folder = s.backups_path
     try:
+        placed, why = given(s)
+        if why:
+            raise ValueError(why)
+        folder = placed.folder if placed else folder
         _apart(folder, s.world_dir)
-        folder.mkdir(parents=True, exist_ok=True)
+        if placed:
+            backup_places.ready(folder)
+        else:
+            folder.mkdir(parents=True, exist_ok=True)
         _own_folder(s, folder)
+        if placed:
+            _clear_stale(folder)
+            keep_settings(s, placed)
     except (OSError, ValueError) as e:
         raise BackupFailed(f"the backup folder {folder} cannot be used: {e}") from None
     if not s.db_path.is_file():
@@ -464,11 +490,58 @@ def make_backup(s: Settings, now: float, files: Optional[Files]) -> dict:
                 except (FilesUnavailable, OSError) as e:
                     made["memory_failed"] = str(e)
             made = _publish(s, folder, stage, made)
+            made["same_drive"] = bool(placed and backup_places.same_drive(folder, s.data_dir))
         if stage.exists():
             made["removed"].append(f"(not all of the working folder {stage.name}: it is in use)")
         return made
     except OSError as e:
         raise BackupFailed(f"the backup could not be published: {e}") from e
+
+
+def given(s: Settings) -> tuple[backup_places.Placed | None, str]:
+    """The folder the application gave this run (backup_places.py), where it gave one, and why no
+    copy can go into it now, or nothing. ValueError when that is not known."""
+    placed = backup_places.of(s.data_dir) if s.backup_dir is None else None
+    used = placed is not None and _went_to(read_state(s), placed)
+    return placed, backup_places.missing(placed, used) if placed else ""
+
+
+def _went_to(state: dict, placed: backup_places.Placed) -> bool:
+    """Whether the last good copy lies there."""
+    last = (state.get("last_good") or {}).get("file")
+    return bool(last) and Path(last).parent == placed.folder
+
+
+def keep_settings(s: Settings, placed: backup_places.Placed) -> None:
+    """What the run is started with, and the mark that the model itself ended it, beside its copies:
+    with these a copy can become a run again (backup_return.py) when the run's folder is lost."""
+    run, folder = s.data_dir.parent, placed.folder / SETTINGS_FOLDER
+    files = {LIFE_FILE: (run / LIFE_FILE).read_bytes()}
+    for path in (run / OPENING_FILE, *(s.data_dir / name for name in END_FILES)):
+        if path.is_file():
+            files[path.name] = path.read_bytes()
+    about = {
+        "name": placed.name,
+        "sha256": {name: hashlib.sha256(data).hexdigest() for name, data in files.items()},
+    }
+    files[ABOUT_FILE] = json.dumps(about, indent=1).encode()
+    folder.mkdir(exist_ok=True)
+    for name, data in files.items():
+        path = folder / name
+        if path.is_file() and path.read_bytes() == data:
+            continue
+        new = path.with_name(name + ".new")
+        new.write_bytes(data)
+        os.replace(new, path)
+
+
+def _clear_stale(folder: Path) -> None:
+    """Working folders of attempts cut off in the middle, by a drive taken away for instance."""
+    for left in folder.glob(".saving-*"):
+        with suppress(OSError):
+            old = time.time() - left.lstat().st_mtime > STALE_SECONDS
+            if old and not (left.is_symlink() or left.is_junction()):
+                shutil.rmtree(left, ignore_errors=True)
 
 
 def _own_folder(s: Settings, folder: Path, *, claim: bool = True) -> bool:
@@ -567,6 +640,16 @@ def kept_copies(folder: Path, most: int) -> tuple[list[tuple[str, Path]], bool]:
         if db in found[day, number] and record.with_suffix(".pending") not in found[day, number]:
             shown.append((key, db))
     return shown, next(islice(folder.iterdir(), most, None), None) is not None
+
+
+def copy_made(db: Path) -> float:
+    """When this copy was made: the time of its record, as long as that fits its name."""
+    day = db.stem.removeprefix("life-")[:10]
+    with suppress(OSError):
+        ts = _paths(db.parent, db.stem.removeprefix("life-"))[2].stat().st_mtime
+        if utc_day(ts) == day:
+            return ts
+    return datetime.fromisoformat(f"{day}T12:00:00+00:00").timestamp()
 
 
 def newest_copy(folder: Path) -> tuple[date, Path] | None:
@@ -1024,9 +1107,11 @@ def _check_records(s: Settings, db: sqlite3.Connection, have: dict[str, list[str
                      f"{fmt_ts(state['ended_by_him']['ts'], tz)}; a start from it is refused "
                      f"until `owner … start-again`.")
     elif end_mark(s) is not None:
-        notes.append("this copy was made before the model itself ended it (the model's end is recorded "
-                     f"beside life.db, in {ENDED_FILE}); a life.db put back from it is still "
-                     "refused until `owner … start-again`.")
+        notes.append(
+            "this copy was made before the model itself ended it (the model's end is recorded "
+            f"beside life.db, in {end_file(s).name}); a life.db put back from it is still "
+            "refused until `owner … start-again`."
+        )
     elif state.get("stopped"):
         notes.append(f"in this copy the life had been stopped by the harness "
                      f"({state['stopped']}); a start from it needs --clear-alert.")
@@ -1218,6 +1303,10 @@ class Backups:
         failed = (state.get("failing") or {}).get("ts")
         if failed is not None and 0 <= now - failed < RETRY_SECONDS:
             return False
+        with suppress(ValueError):
+            placed = backup_places.of(self.s.data_dir) if self.s.backup_dir is None else None
+            if placed and not _went_to(state, placed):
+                return True
         return good is None or not 0 <= now - good < self.s.backup_every_hours * 3600
 
     def check(self, force: bool = False) -> Optional[dict]:
@@ -1290,6 +1379,13 @@ class Backups:
         else:
             state.pop("memory_skipping", None)
         self._note_marks(state, made, now)
+        if made.get("same_drive") and state.get("same_drive_told") != self._folder_of(made):
+            write_alert(
+                self.s.data_dir,
+                "the backups of this run lie on the same drive as the run: if that drive fails, "
+                "both are gone",
+            )
+            state["same_drive_told"] = self._folder_of(made)
         kept = ("ts", "file", "bytes", "memory", "marks")
         state["last_good"] = {k: made[k] for k in kept if k in made}
         state.pop("failing", None)
@@ -1299,6 +1395,10 @@ class Backups:
                  + (f", /memory: {made['memory']['files']} files" if "memory" in made else "")
                  + (f"; deleted {', '.join(made['removed'])}" if made.get("removed") else ""))
         return made
+
+    @staticmethod
+    def _folder_of(made: dict) -> str:
+        return str(Path(made["file"]).parent)
 
     def _note_marks(self, state: dict, made: dict, now: float) -> None:
         if not made.get("marks_failed"):

@@ -85,7 +85,8 @@ def _readings(lines: list[dict], now: float, every: float) -> dict[str, dict[str
     return out
 
 
-def report(path: Path, *, now: float, every: float, points: int = 400, zone: str = "UTC") -> dict:
+def report(path: Path, *, now: float, every: float, points: int = 400, zone: str = "UTC",
+           own: bool = False) -> dict:
     """The whole recorded history once: `summary` covers every line, `series` at most `points`
     of each number. `every`: the run's sampling interval in seconds."""
     lines, faults = H.read_history(path, FIELDS)
@@ -99,7 +100,7 @@ def report(path: Path, *, now: float, every: float, points: int = 400, zone: str
         series[key] = [list(point) for point in thin(full, points)]
     longest = sorted(_long_intervals(lines, every), key=lambda g: g["from"] - g["to"])
     return {
-        "summary": H.summary(lines, zone),
+        "summary": H.summary(lines, zone, own),
         "series": series,
         "words": {k: H.WORDS[k] for k in SERIES},
         "readings": _readings(samples, now, every),

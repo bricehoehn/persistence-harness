@@ -515,8 +515,9 @@ class LocalModel:
             "model": self.s.model,
             "model_file": p.get("model_path"),
             "quant": p.get("model_ftype"),
-            "engine": (p.get("build_info") or "Strata") if self.s.strata_config else (
-                f"llama.cpp {p.get('build_info')}" if p.get("build_info") else None),
+            "engine": (p.get("build_info") or "Strata")
+            if self.s.strata_config
+            else (f"llama.cpp {p.get('build_info')}" if p.get("build_info") else None),
             "context_tokens": (p.get("default_generation_settings") or {}).get("n_ctx"),
             "chat_template_sha256": self._template_sha256,
 
@@ -585,18 +586,23 @@ class LocalModel:
             fields = self._chat_fields(system, messages, tools, keep=True)
             if self.s.strata_config:
                 fields = {**fields, "count_only": True}
-            r = self.http.post(f"{self.url}/apply-template", headers=self._headers(),
-                               json=fields, timeout=120.0)
+            r = self.http.post(
+                f"{self.url}/apply-template", headers=self._headers(), json=fields, timeout=120.0
+            )
             r.raise_for_status()
             if self.s.strata_config:
                 count = r.json()["count"]
                 if type(count) is not int or count < 0:
                     return None
                 return count + self.s.screenshot_tokens * sum(
-                    b["type"] == "image" for m in messages for b in m["content"])
-            r = self.http.post(f"{self.url}/tokenize", timeout=120.0, headers=self._headers(),
-                               json={"content": r.json()["prompt"], "add_special": False,
-                                     "parse_special": True})
+                    b["type"] == "image" for m in messages for b in m["content"]
+                )
+            r = self.http.post(
+                f"{self.url}/tokenize",
+                timeout=120.0,
+                headers=self._headers(),
+                json={"content": r.json()["prompt"], "add_special": False, "parse_special": True},
+            )
             r.raise_for_status()
             count = len(r.json()["tokens"])
         except (httpx.HTTPError, KeyError, ValueError):
@@ -784,14 +790,7 @@ class LocalModel:
         backstop = closed is None and stopped is None \
             and self._ended_at_budget(thinking_text, body.get("reasoning_budget_tokens"), usage)
         said = "".join(text)
-        if _unwritable(thinking_text) or _unwritable(said):
-
-
-
-            host_log(self.s.host_log_path, "a reply's text or thinking held a lone half of a "
-                                           "surrogate pair; it was stored as \"?\"",
-                     self.s.log_max_bytes)
-            thinking_text, said = _writable(thinking_text), _writable(said)
+        thinking_text, said = self._storable(thinking_text, said)
         content: list[dict] = []
         if thinking_text:
             content.append({"type": THINKING, "thinking": thinking_text})
@@ -827,12 +826,23 @@ class LocalModel:
             finished_at_hold=stopped is not None and finish is not None,
         )
 
+    def _storable(self, thinking: str, said: str) -> tuple[str, str]:
+        """Only a server that misbehaves sends a lone half of a surrogate pair in a reply's
+        text: it cannot be stored (the archive would refuse the reply), so it becomes "?"
+        as tools.safe_text makes it, and the host log says so."""
+        if not (_unwritable(thinking) or _unwritable(said)):
+            return thinking, said
+        words = "a reply's text or thinking held a lone half of a surrogate pair; "
+        words += 'it was stored as "?"'
+        host_log(self.s.host_log_path, words, self.s.log_max_bytes)
+        return _writable(thinking), _writable(said)
+
     def _ended_at_budget(self, thinking: str, budget: Optional[int], usage: dict) -> bool:
         """Whether the server ended this thinking because it had reached the size the request
         set (`budget`, reasoning_budget_tokens). Then it ends with the harness's line; but the
         model, with such lines in its context, also writes the line itself (8 of 28 replies),
-        so the line alone proves nothing: the thinking before it must have that size, as
-        the server counts it. Not known (no count to be had): False, and nothing is said."""
+        so the line alone proves nothing: the thinking before it must have that size, as the
+        server counts it. Not known (no count to be had): False, and nothing is said."""
         line = self.s.thinking_stop_line
         if budget is None or not thinking.rstrip().endswith(line):
             return False

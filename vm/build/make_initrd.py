@@ -36,10 +36,11 @@ def unix_text(path: Path) -> bytes:
     return path.read_bytes().replace(b"\r\n", b"\n")
 
 
-def write_initrd(original: Path, output: Path, keys: Path) -> str:
+def write_initrd(original: Path, output: Path, keys: Path, zone: str) -> str:
     """Write the new initrd. Returns the tag of this build's completion line."""
     stamp = secrets.token_hex(16)
     preseed = unix_text(HERE / "preseed.cfg").replace(b"@SETUP_STAMP@", stamp.encode())
+    preseed = preseed.replace(b"@TIME_ZONE@", zone.encode("ascii"))
     plain, folder, secret = 0o100644, 0o040755, 0o100600
     extra = newc(
         [

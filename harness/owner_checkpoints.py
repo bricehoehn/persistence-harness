@@ -26,12 +26,13 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
-from . import checkpoint_state, startguard
+from . import backup_return, checkpoint_state, returned_settings, startguard
 from .config import Settings
 from .control import owner_log
 from .life_folder import (
     ENDED_FILE,
     LIFE_FILE,
+    NEUTRAL_ENDED_FILE,
     OPENING_FILE,
     SETTINGS_LOCK,
     LifeBusy,
@@ -40,6 +41,7 @@ from .life_folder import (
     life_settings,
     lock_held,
 )
+from .run_draft import DraftError
 from .run_library import _identity, _route
 from .run_prepare import _publish
 
@@ -64,6 +66,7 @@ _CARRIED = {
     "data/web-in-notes.db",
     "data/ALERT.txt",
     f"data/{ENDED_FILE}",
+    f"data/{NEUTRAL_ENDED_FILE}",
     f"data/{startguard.START_MARK}",
 }
 _LOGS = (
@@ -130,6 +133,10 @@ class CheckpointUnavailable(CheckpointError):
 
 class CheckpointIncompatible(CheckpointUnavailable):
     """The checkpoint needs its original environment or cannot safely move."""
+
+
+class CheckpointNotHere(CheckpointIncompatible):
+    """What the run works with is not set up on this PC. The words are the owner's."""
 
 
 class CheckpointNeeded(CheckpointUnavailable):
@@ -377,8 +384,30 @@ def _branch_files(profile: dict, made: dict, source: Path) -> dict:
     return {**made, "files": files, "bytes": sum(f["bytes"] for f in files)}
 
 
+def _without_start(profile: dict, made: dict) -> tuple[dict, dict]:
+    """The same without what the run is started with: that is taken from this PC, and its files are
+    none of the checkpoint's."""
+    rest = {k: v for k, v in profile.items() if k not in returned_settings.STARTED_WITH}
+    began = {**(made["begun_with"] or {}), "strata_config": None}
+    return rest, {**made, "begun_with": began}
+
+
+@contextmanager
+def _said_here():
+    try:
+        yield
+    except (returned_settings.NotUsed, backup_return.ReturnRefused) as error:
+        raise CheckpointNotHere(str(error)) from None
+    except DraftError:
+        raise CheckpointNotHere(
+            "The list of models on this PC could not be read. Nothing was made."
+        ) from None
+
+
 class OwnerCheckpoints:
     """An existing dedicated local directory and a run chosen by the host, never the client."""
+
+    _profiles: Callable[[], list[dict]] | None = None
 
     def __init__(
         self,
@@ -841,6 +870,12 @@ class OwnerCheckpoints:
         if self._backend.life_changed(self._life, settings, seen):
             raise CheckpointConflict("The run changed during checkpoint verification.")
 
+    def of_application(self, profiles: Callable[[], list[dict]]) -> None:
+        """A run of the installed application names a model of this PC's list, with its files. From
+        a saved point it goes on with that model as it is set up now. `profiles`: the settings of
+        each model in the list."""
+        self._profiles = profiles
+
     def enable_siblings(self, directory: Path) -> None:
         """Only after host registry verification, before serving any requests."""
         if (
@@ -918,24 +953,41 @@ class OwnerCheckpoints:
         ):
             raise CheckpointUnavailable("Checkpoint identity mismatch.")
         profile = _settings_file(source / LIFE_FILE, direct=True)
-        portable = _branch_files(profile, made, source)
+        text, here = None, ()
+        if self._profiles is None:
+            portable = _branch_files(profile, made, source)
+        else:
+            text, *here = self._as_set_up_here(source)
+            portable = _branch_files(*_without_start(profile, made), source)
         stage.mkdir()
         if cp.check(source, scratch=stage.parent)[0] is not True or cp.put_back(
             source, stage, portable
         ):
             raise CheckpointUnavailable("Checkpoint verification failed.")
+        if here:
+            (stage / LIFE_FILE).write_bytes(text.encode())
+            with _said_here():
+                backup_return.start_as_here(stage, *here)
         settings = life_settings(stage, for_start=True)
         defaults = Settings(data_dir=settings.data_dir, world_dir=settings.world_dir)
         if (
             not settings.lock_settings
             or settings.world != "none"
-            or settings.server_args != defaults.server_args
-            or ("lora_file" not in profile and settings.lora_file != defaults.lora_file)
-            or getattr(settings, "strata_config", None) is not None
+            or not (
+                here
+                or settings.server_args == defaults.server_args
+                and ("lora_file" in profile or settings.lora_file == defaults.lora_file)
+                and getattr(settings, "strata_config", None) is None
+            )
             or startguard.build_refusal(stage)
         ):
             raise CheckpointIncompatible("The locked run cannot continue on this build.")
         settings.make_dirs()
+
+    def _as_set_up_here(self, source: Path) -> tuple[str, dict, set[str]]:
+        with _said_here():
+            text = (source / LIFE_FILE).read_bytes().decode()
+            return returned_settings.taken(text, self._profiles())
 
     def _capture(self, stage: Path, name: str, proof: VerifiedSnapshot | None) -> SavedCheckpoint:
         cp = self._backend

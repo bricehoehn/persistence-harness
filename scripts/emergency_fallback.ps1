@@ -77,7 +77,7 @@ param(
     [string]$VmPython = '',                 # default: $VmRoot\egress-python\python.exe
     [Parameter(ParameterSetName='Direct')]
     [Parameter(ParameterSetName='Preview')]
-    [string]$Ssh = 'C:\Windows\System32\OpenSSH\ssh.exe',
+    [string]$Ssh = ("$([Environment]::SystemDirectory)\OpenSSH\ssh.exe" -ireplace '^C:\\Windows\\System32', 'C:\Windows\System32'),
     [Parameter(ParameterSetName='Direct')]
     [Parameter(ParameterSetName='Preview')]
     [string]$ServerName = '',               # default: the place file's engine, else llama-server.exe
@@ -104,8 +104,12 @@ try {
     . (Join-Path (Split-Path $PSScriptRoot -Parent) 'vm\place.ps1')
     $Place = Read-Place (Split-Path $PSScriptRoot -Parent)
 } catch { $PlaceProblem = "NOT KNOWN: $($_.Exception.Message)" }
-# (While it is unread, a recorded model server may be python.exe as well.)
+# (While it is unread, a recorded model server may be python.exe as well. So it may on a PC where setup put
+# Strata beside llama.cpp: the place file names the one of them that was set up last.)
 if (-not $ServerName) { $ServerName = if ($Place['engine']) { ($Place['engine'] -split '\\')[-1] } else { 'llama-server.exe' } }
+$EitherEngine = $PlaceProblem -or ($Place['engine'] -and (Test-Path -LiteralPath (Join-Path (Split-Path $PSScriptRoot -Parent) 'Host.exe')))
+# The full paths of the owner's own engine programs, as the records of the lives name them.
+$script:OwnEngines = @()
 function Get-Created([int]$Id) {
     # A running process's creation time as a FILETIME number, or $null.
     $p = $null
@@ -140,7 +144,8 @@ function Test-FoundImage([string]$Role, [string]$Image, [string]$Expected) {
     if (-not $Image -or ($Expected -and $Image -ine $Expected)) { return $false }
     $name = ($Image -split '[\\/]')[-1]
     if ($Role -eq 'proxy') { return $Image -ieq $VmPython }
-    if ($Role -eq 'model server') { return $name -ieq $ServerName -or ($PlaceProblem -and $name -ieq 'python.exe') }
+    if ($Role -eq 'model server' -and $script:OwnEngines -contains $Image) { return $true }
+    if ($Role -eq 'model server') { return $name -ieq $ServerName -or ($EitherEngine -and $name -in 'python.exe', 'llama-server.exe') }
     if ($Role -in 'harness', 'other harness', 'supervisor', 'other supervisor') {
         return $name -match '^pythonw?\.exe$'
     }
@@ -546,7 +551,7 @@ function Read-Record([string]$Path) {
     Assert-PrivateFile $Path
     try {
         $r = Get-Content $Path -Raw -ErrorAction Stop | ConvertFrom-Json
-        if ($null -ne $r.pid -and $null -ne $r.created) { return @{ Pid = [int]$r.pid; Created = [int64]$r.created } }
+        if ($null -ne $r.pid -and $null -ne $r.created) { return @{ Pid = [int]$r.pid; Created = [int64]$r.created; Program = [string]$r.program } }
     } catch { }
     return $null
 }
@@ -718,8 +723,9 @@ function Find-Processes {
     }
     foreach ($pair in $pairs) {
         $r = Read-Record $pair[1]
-        if ($r) { $records[$r.Pid] = @{ Role = $pair[0]; Created = $r.Created } }
+        if ($r) { $records[$r.Pid] = @{ Role = $pair[0]; Created = $r.Created; Program = $r.Program } }
     }
+    $script:OwnEngines = @($records.Values | Where-Object { $_.Role -eq 'server' -and $_.Program } | ForEach-Object { $_.Program })
     $logDir = if ($VmRoot) { Join-Path $VmRoot 'logs\egress' }
     $proxyScript = Join-Path (Split-Path $PSScriptRoot -Parent) 'vm\egress_proxy.py'
     $keys = if ($VmRoot) { $VmRoot.TrimEnd('\') + '\keys\' }        # (the tunnel's key: user's or the harness's own account's)
@@ -727,7 +733,7 @@ function Find-Processes {
     if ($RecordsOnly) { $script:ListingFailed = $true }
     else {
         try {
-            $births = Get-Births @('python.exe', 'pythonw.exe', 'qemu-system-x86_64.exe', $ServerName, $VmPython, $Ssh)
+            $births = Get-Births (@('python.exe', 'pythonw.exe', 'qemu-system-x86_64.exe', $ServerName, $VmPython, $Ssh) + @($script:OwnEngines | ForEach-Object { ($_ -split '[\\/]')[-1] }))
             $rows = @(Get-CimInstance Win32_Process -OperationTimeoutSec 20 -ErrorAction Stop)
         }
         catch { $script:ListingFailed = $true }
@@ -762,7 +768,8 @@ function Find-Processes {
             # (A start time not readable: the role is kept with $null, said as not known.)
             if ($rec.Role -eq 'proxy' -and (Test-SamePath $exe $VmPython)) { $role = 'proxy' }
             elseif (-not $TestFolder -and $rec.Role -eq 'harness' -and ([string]$p.Name -match '^pythonw?\.exe$')) { $role = 'harness' }
-            elseif ($rec.Role -eq 'server' -and ([string]$p.Name -ieq $ServerName -or ($PlaceProblem -and [string]$p.Name -ieq 'python.exe')) -and
+            elseif (-not $TestFolder -and $rec.Role -eq 'server' -and (Test-SamePath $exe $rec.Program)) { $role = 'model server' }
+            elseif ($rec.Role -eq 'server' -and ([string]$p.Name -ieq $ServerName -or ($EitherEngine -and [string]$p.Name -in 'python.exe', 'llama-server.exe')) -and
                     (-not $TestFolder -or ((Test-PrivatePath $exe) -and [string]$p.Name -notmatch '^pythonw?\.exe$'))) {
                 $role = 'model server'
             }

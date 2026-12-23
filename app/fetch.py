@@ -25,8 +25,11 @@ import os
 import re
 import shutil
 import stat
+import tarfile
+import threading
 import time
 import zipfile
+import zlib
 from collections.abc import Callable
 from ctypes import wintypes
 from dataclasses import dataclass
@@ -39,11 +42,13 @@ from urllib.parse import urljoin, urlsplit
 import httpx
 
 from app import system
+from harness.control import held_retry
 
 PARTS = Path(__file__).with_name("parts.json")
 IN_PLACE = "in-place.json"
 
-USER_AGENT = "PersistenceHarness/0.1 (application setup)"
+_VERSION = json.loads(PARTS.with_name("product.json").read_text("utf-8"))["version"]
+USER_AGENT = f"PersistenceHarness/{_VERSION} (application setup)"
 CHUNK = 1 << 20
 MARGIN = 512 * CHUNK
 UNPINNED_LIMIT = 100 * CHUNK
@@ -162,6 +167,13 @@ def _held(path: Path):
         yield f
 
 
+def _check_size(size: int, spec: dict) -> None:
+    if size != spec["size"]:
+        raise FetchError(
+            "size", f"{spec['name']} has {size} bytes, not the expected {spec['size']}."
+        )
+
+
 def _check_open(f, path: Path, spec: dict, tick: Callable[[int], None] = _unwatched) -> None:
     """Raise unless the open file `f` (at `path`) is the file `spec` names."""
     if spec.get("signer"):
@@ -188,11 +200,7 @@ def _check_open(f, path: Path, spec: dict, tick: Callable[[int], None] = _unwatc
             f"{spec['name']} has no confirmed hash and size in the list of parts, "
             f"so it is not used.",
         )
-    size = os.fstat(f.fileno()).st_size
-    if size != spec["size"]:
-        raise FetchError(
-            "size", f"{spec['name']} has {size} bytes, not the expected {spec['size']}."
-        )
+    _check_size(os.fstat(f.fileno()).st_size, spec)
     f.seek(0)
     if _digest(f, kind, tick) != want:
         raise FetchError(
@@ -215,9 +223,15 @@ def _private(folder: Path) -> Path:
 
 
 
+
+_RECORD = threading.Lock()
+
+
 def _record(folder: Path) -> dict:
     try:
-        return json.loads((Path(folder) / IN_PLACE).read_text(encoding="utf-8"))
+        with _RECORD:
+            text = held_retry(lambda: (Path(folder) / IN_PLACE).read_text(encoding="utf-8"))
+        return json.loads(text)
     except FileNotFoundError:
         return {}
     except ValueError:
@@ -231,7 +245,8 @@ def _remember(folder: Path, changes: dict) -> None:
         entries = {k: v for k, v in {**_record(folder), **changes}.items() if v is not None}
         half = path.with_name(IN_PLACE + ".part")
         half.write_text(json.dumps(entries, indent=1), encoding="utf-8")
-        os.replace(half, path)
+        with _RECORD:
+            held_retry(lambda: os.replace(half, path))
 
 
 def _entry(f, path: Path, spec: dict) -> dict:
@@ -298,12 +313,11 @@ def check_space(folder: Path, need: int, usage=shutil.disk_usage) -> None:
 
 def _missing(spec: dict, folder: Path) -> int:
     final = Path(folder).joinpath(*safe_name(spec["name"]))
+
+    have = _size(final.with_name(final.name + ".part"))
     if final.is_file() or spec["name"] in _record(folder):
         return 0
-    size = spec.get("size") or UNPINNED_LIMIT
-    part = final.with_name(final.name + ".part")
-    have = part.stat().st_size if spec.get("size") and part.is_file() else 0
-    return max(size - have, 0)
+    return max(spec["size"] - have, 0) if spec.get("size") else UNPINNED_LIMIT
 
 
 def needed_bytes(part_ids, folder: Path, parts: dict | None = None) -> int:
@@ -472,7 +486,10 @@ def _stream(ask, part: Path, size: int | None, tick) -> None:
 
 
 def _size(path: Path) -> int:
-    return path.stat().st_size if path.is_file() else 0
+    try:
+        return path.stat().st_size if path.is_file() else 0
+    except FileNotFoundError:
+        return 0
 
 
 def _download(client, spec: dict, part: Path, tick, hooks: Hooks) -> None:
@@ -550,7 +567,7 @@ def _fetch_file(client, part_id: str, spec: dict, folder: Path, hooks: Hooks) ->
         else:
             part = final.with_name(final.name + ".part")
             _download(client, spec, part, tick, hooks)
-            os.replace(part, final)
+            held_retry(lambda: os.replace(part, final))
     hooks.progress(Progress(part_id, spec["name"], final.stat().st_size, size, "done"))
     return final
 
@@ -641,6 +658,37 @@ def adopt(
     return paths
 
 
+def copy_in(
+    part_id: str,
+    source: Path,
+    folder: Path,
+    parts: dict | None = None,
+    hooks: Hooks | None = None,
+) -> None:
+    """Copy files the user already has into `folder`. Each lies there under a side name until it is
+    checked, so what bears a name of the list is whole and right. The user's own are only read."""
+    specs, hooks = _part(part_id, parts)["files"], hooks or Hooks()
+    folder = _private(Path(folder))
+    theirs = _sources(specs, Path(source).absolute())
+    for spec in specs:
+        final, own = _inside(folder, spec["name"]), theirs[spec["name"]]
+        if final.is_file():
+            continue
+        side = final.with_name(final.name + ".own")
+        with _locked(final.with_name(final.name + ".lock")):
+            side.unlink(missing_ok=True)
+            if spec.get("size"):
+                _check_size(own.stat().st_size, spec)
+            check_space(folder, spec.get("size") or 0, hooks.usage)
+            try:
+                shutil.copyfile(own, side)
+                _check(side, spec, _ticker(part_id, spec, hooks, "check"))
+                held_retry(partial(os.replace, side, final))
+            finally:
+                with contextlib.suppress(OSError):
+                    side.unlink(missing_ok=True)
+
+
 def forget(part_id: str, folder: Path, parts: dict | None = None) -> None:
     """No longer use the user's own files of this part. They are not touched."""
     _remember(_private(folder), {s["name"]: None for s in _part(part_id, parts)["files"]})
@@ -691,12 +739,59 @@ def unpack_zip(
             with _held(source) as f:
                 _check_open(f, source, spec)
                 f.seek(0)
+                if spec["name"].endswith(".tar.gz"):
+                    written += _extract_tar(f, part_id, Path(dest), hooks)
+                    continue
                 with zipfile.ZipFile(f) as archive:
                     written += _extract(archive, part_id, Path(dest), hooks)
-        except zipfile.BadZipFile as e:
+        except (zipfile.BadZipFile, tarfile.TarError, EOFError, zlib.error) as e:
             raise FetchError("hash", f"{spec['name']} is damaged: {e}.") from None
         except OSError as e:
             raise FetchError("disk", f"Unpacking failed: {e.strerror or e}.") from None
+    return written
+
+
+def _extract_tar(f, part_id: str, dest: Path, hooks: Hooks) -> list[Path]:
+    """The same for an archive that only tells what it holds as it is read: once to look at every
+    entry, and once to write."""
+    files, seen, folders = {}, set(), set()
+    with tarfile.open(fileobj=f, mode="r:gz") as archive:
+        for info in archive:
+            if "\\" in info.name or not (info.isreg() or info.isdir()):
+                raise FetchError(
+                    "path", f"The archive holds {info.name!r}, no plain file; refused."
+                )
+            pieces = safe_name(info.name)
+            key = "/".join(pieces).casefold()
+            folders.update("/".join(pieces[:n]).casefold() for n in range(1, len(pieces)))
+            if info.isdir():
+                folders.add(key)
+            elif key in seen:
+                raise FetchError("path", f"The archive holds {info.name!r} twice; refused.")
+            else:
+                seen.add(key)
+                files[info.name] = info.size
+    if seen & folders:
+        raise FetchError("path", "The archive holds a name as file and as folder; refused.")
+    total, done, written = sum(files.values()), 0, []
+    check_space(dest, total, hooks.usage)
+    _private(dest)
+    f.seek(0)
+    with tarfile.open(fileobj=f, mode="r:gz") as archive:
+        for info in archive:
+            if info.isdir():
+                continue
+            target = _inside(dest, info.name)
+            half = target.with_name(target.name + ".unpacking")
+            half.unlink(missing_ok=True)
+            with archive.extractfile(info) as src, open(half, "xb") as out:
+                shutil.copyfileobj(src, out, CHUNK)
+            os.replace(half, target)
+            written.append(target)
+            done += info.size
+            hooks.progress(Progress(part_id, info.name, done, total, "unpack"))
+            if hooks.cancel():
+                raise FetchError("cancelled", "Stopped.")
     return written
 
 

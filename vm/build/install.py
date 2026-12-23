@@ -71,6 +71,7 @@ class Build:
     dvd: Path
     sha512: str
     port: int
+    zone: str = "Etc/UTC"
 
     @property
     def work(self) -> Path:
@@ -116,6 +117,8 @@ def _check(build: Build) -> None:
         raise BuildError(f"The machine folder's path is longer than {MAX_PATH} characters.")
     if not 0 < build.port <= LAST_PORT:
         raise BuildError(f"Not a port: {build.port}")
+    if not re.fullmatch(r"[A-Za-z0-9_+/-]+", build.zone):
+        raise BuildError(f"Not the name of a time zone: {build.zone}")
     disks = [d for name in ("disk", "disks") for d in (build.machine / name).glob("*.qcow2")]
     if disks:
         raise BuildError(f"A disk is already there and stays as it is: {disks[0]}")
@@ -276,7 +279,7 @@ def _build(build: Build, step: Callable[[str], None], cancelled: Callable[[], bo
     make_keys(work / "keys", build.port)
     for name in ("vmlinuz", "initrd.gz"):
         _tool(SYSTEM32 / "tar.exe", "-xOf", build.dvd, f"install.amd/{name}", output=work / name)
-    stamp = write_initrd(work / "initrd.gz", work / "initrd-preseed.gz", work / "keys")
+    stamp = write_initrd(work / "initrd.gz", work / "initrd-preseed.gz", work / "keys", build.zone)
     _tool(build.qemu / "qemu-img.exe", "create", "-q", "-f", "qcow2", work / "clean.qcow2", "64G")
     step("installing")
     _run_installer(build, cancelled)

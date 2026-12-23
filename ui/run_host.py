@@ -1,4 +1,4 @@
-"""Trusted host handover of stopped portable runs. No HTTP routing or automatic start.
+"""Trusted host handover of stopped managed runs. No HTTP routing or automatic start.
 
 The host owns the listeners. stage(folder) returns a serving, freshly bound staged
 WindowServer or cleans up before raising. close_stage(server) closes a failed stage,
@@ -16,8 +16,9 @@ from pathlib import Path
 
 from harness import startguard
 from harness.owner_checkpoints import OwnerCheckpoints, SavedCheckpoint
-from harness.run_selection import DiscardTo, RunSelection, Selection
+from harness.run_selection import OWN_DISK, DiscardTo, RunSelection, Selection
 
+from . import application
 from .run_drafts import eligible
 from .server import HOST, LOOK_HEADER, WindowServer
 
@@ -50,6 +51,10 @@ class ActivationUncertain(ActivationError):
 
 def _destination(target: str | DiscardTo) -> str:
     return target.target_id if isinstance(target, DiscardTo) else target
+
+
+def _start_refused(folder: Path) -> str:
+    return startguard.start_refused(folder, rights=False)
 
 
 def _causes(error: BaseException) -> str:
@@ -90,9 +95,11 @@ def _look(server: WindowServer) -> bool:
             return response.status == HTTPStatus.FORBIDDEN
 
 
-def _recovery(life, service: OwnerCheckpoints) -> str | None:
+def _recovery(life, service: OwnerCheckpoints) -> str | object | None:
     if life.db.waiting:
         return None
+    if life.s.world == "vm":
+        return OWN_DISK
     saved = service.save("Before switching runs")
     if type(saved) is not SavedCheckpoint or saved.world != "none":
         raise ActivationError
@@ -154,7 +161,6 @@ class RunHost:
         if (
             server.closing
             or not eligible(life)
-            or life.s.world != "none"
             or life.folder != folder
             or life.s.data_dir != folder / "data"
             or life.db.path != life.s.db_path
@@ -169,7 +175,8 @@ class RunHost:
         if (
             server._checkpoints is not binding
             or type(service) is not OwnerCheckpoints
-            or service.world != "none"
+            or service.world != life.s.world
+            or (life.s.world != "none" and application.of(life) is None)
             or not service.is_bound_to(folder)
         ):
             raise ActivationError
@@ -186,6 +193,14 @@ class RunHost:
             return self._registry
         except Exception:
             return None
+
+    @property
+    def active(self) -> WindowServer:
+        """The viewer that is shown now. Read without waiting."""
+        return self._server
+
+    def folders(self) -> dict:
+        return self._registry.folders()
 
     def activate(self, source, current_id, version, target_id, *, owner=None) -> WindowServer:
         """Only an admitted authenticated switch POST may pass its own handler as owner."""
@@ -216,7 +231,11 @@ class RunHost:
                 if replacement.transition.state != "staged" or not self._answers(replacement):
                     raise ActivationError
                 self._at("build")
-                if startguard.start_refused(target, rights=False):
+
+
+                shown = application.of(replacement.life) is not None
+                refused = startguard.build_refusal if shown else _start_refused
+                if refused(target):
                     raise ActivationError
                 self._at("binding")
                 self._binding(replacement, target)
@@ -258,7 +277,10 @@ class RunHost:
             key = _recovery(old, outgoing[0]._service)
             self._at("record")
             proposed = Selection(
-                _destination(target_id), previous.version + 1, previous.run_id, key
+                _destination(target_id),
+                previous.version + 1,
+                previous.run_id,
+                None if key is OWN_DISK else key,
             )
             return key if key is not None else True
 

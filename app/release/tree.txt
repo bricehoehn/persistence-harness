@@ -1,0 +1,52 @@
+# What goes into a release, and nothing else. Read by build.py from the files of the commit.
+# One pattern a line (* also goes into folders). "-" takes away again what a line above took,
+# "?" may match nothing. Any other line without a match stops the build.
+harness/*.py
+harness/browser_structures.json
+harness/templates/*.jinja
+-harness/trials/*
+-harness/lives.py
+# Nothing in the application calls these.
+-harness/guest_transfer.py
+-harness/machine_operations.py
+-harness/network_settings.py
+-harness/silent_report.py
+ui/*.py
+# The page started by hand. The application has app/host.py and ui/managed.py.
+-ui/__main__.py
+ui/static/*
+descriptions/draft_v0.md
+descriptions/description_2.md
+vm/config.ps1
+vm/place.ps1
+vm/start.ps1
+vm/stop.ps1
+vm/disks.ps1
+vm/snapshot.ps1
+vm/restore.ps1
+vm/walls.ps1
+vm/*.py
+-vm/tests/*
+vm/build/preseed.cfg
+vm/build/setup.sh
+vm/build/add_harness_account.sh
+scripts/checkpoint.py
+scripts/emergency_runner.py
+scripts/emergency_fallback.ps1
+Start the model.cmd
+Stop the model.cmd
+Emergency stop.cmd
+app/*.py
+app/engines.json
+app/parts.json
+app/product.json
+app/new_run.toml
+app/admin_step.ps1
+app/static/*
+-app/release/*
+-app/windows/*
+-app/docs/*
+# The how-to beside the program; build.py makes HOW-TO.html of it. The other texts: notices.py.
+app/docs/HOW-TO.md
+app/docs/FOR-AN-AI-HELPER.md
+app/docs/how-to/pictures/*.png

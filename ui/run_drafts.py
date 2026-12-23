@@ -20,11 +20,17 @@ from harness.run_draft import (
     _check_model,
 )
 from harness.run_library import _identity
+from harness.run_machine import RunMachine
 from harness.run_options import OptionError, RunOptions
-from harness.run_prepare import PreparationError, PublishedRunError, RunPreparer
+from harness.run_prepare import (
+    ModelNeeded,
+    PreparationError,
+    PublishedRunError,
+    RunPreparer,
+)
 from harness.tool_policy import ToolPolicy
 
-from . import prompts
+from . import application, prompts
 from .life import Life
 
 ROUTE = "/api/run-drafts"
@@ -46,10 +52,13 @@ _MODEL = {"model_id", "model_revision"}
 
 
 class ModelCatalog:
-    """One host session. Unreadable or changed choices never become defaults."""
+    """One host session. Unreadable or changed choices never become defaults. `named`: in the
+    installed application no run is made without a model of this list, because the harness's own
+    values fit one PC only."""
 
-    def __init__(self, storage: Path):
+    def __init__(self, storage: Path, *, named: bool = False):
         self._path = storage / CATALOG_FILE
+        self.named = named
         self.snapshot = None
         try:
             self._source = self._read()
@@ -72,6 +81,18 @@ class ModelCatalog:
         except (OSError, RuntimeError, ValueError):
             pass
         raise DraftUnavailable("Model choices are unavailable.")
+
+    def for_new(self, store: DraftStore, shown: str | None) -> dict:
+        """The model of a new draft for which nobody chose one: the owner's default, else the one
+        of the run that is `shown`, else the first of the list."""
+        rows = {row["id"]: row for row in self.current().choices()}
+        wanted = store.preferences().model_id
+        if wanted is not None and wanted not in rows:
+            raise DraftConflict("The default model for new drafts is not in the list any more.")
+        row = rows.get(wanted or shown) or next(iter(rows.values()), None)
+        if row is None:
+            raise ModelNeeded
+        return {"model_id": row["id"], "model_revision": row["revision"]}
 
     def page(self, store: DraftStore, query: dict) -> dict:
         if query:
@@ -97,6 +118,8 @@ class ModelCatalog:
 
     def select(self, store: DraftStore, body: dict) -> dict:
         if body.keys() == _SELECTION | {"restore_default"} and body["restore_default"] is True:
+            if self.named:
+                raise ModelNeeded
             key = revision = None
         elif body.keys() == _SELECTION | _MODEL:
             key, revision = _model_pair(body)
@@ -178,14 +201,20 @@ def open_preparer(
 ) -> RunPreparer | None:
     if not _separate(life, directory):
         return None
-    return preparer(directory, store, catalog)
+    return preparer(directory, store, catalog, application.machine_of(life))
 
 
-def preparer(directory: Path, store: DraftStore, catalog=None) -> RunPreparer:
+def preparer(directory: Path, store: DraftStore, catalog=None, machine=None) -> RunPreparer:
     """Host-approved output parent. Only the trusted template enters the new profile."""
-    return RunPreparer(
-        directory, store, 'world = "none"\n', models=catalog.snapshot if catalog else None
+    made = RunPreparer(
+        directory,
+        store,
+        'world = "none"\n',
+        models=catalog.snapshot if catalog else None,
+        machine=machine,
     )
+    made.named = bool(catalog and catalog.named)
+    return made
 
 
 def _digest(value: str) -> str:
@@ -250,6 +279,8 @@ def _public(draft: RunDraft) -> dict:
         "communication": draft.values.communication,
         "has_opening": draft.has_opening,
     }
+    if draft.values.machine:
+        result["machine"] = True
     if draft.model_id is not None:
         result.update(model_id=draft.model_id, model_revision=draft.model_revision)
     if options := draft.options.as_dict():
@@ -354,21 +385,43 @@ def page(store: DraftStore, query: dict[str, list[str]]) -> dict:
     }
 
 
-def save(store: DraftStore, body: dict, *, catalog: ModelCatalog | None = None) -> dict:
-    fields = body.keys() - {"communication"}
+def _with_machine(body: dict, current: RunDraft | None, machine: RunMachine | None) -> bool:
+    """An editor that says nothing of it keeps the choice. Only the application offers one."""
+    kept = current is not None and current.values.machine
+    wanted = body.get("machine", kept)
+    if wanted is True and not kept and (problem := machine.problem()):
+        raise DraftError(problem)
+    return wanted
+
+
+def save(
+    store: DraftStore,
+    body: dict,
+    *,
+    catalog: ModelCatalog | None = None,
+    machine=None,
+    shown: str | None = None,
+) -> dict:
+    fields = body.keys() - {"communication"} - ({"machine"} if machine else set())
     if fields not in (_FIELDS, _FIELDS | _SELECTION):
         raise DraftError("Invalid draft fields.")
     communication = body.get("communication", DraftValues.communication)
-    if "draft_id" in body and "communication" not in body:
+    current = None
+    if "draft_id" in body:
 
         version = _version(body["version"])
         current = store.get(body["draft_id"])
         if current is None or current.version != version:
             raise DraftConflict("The draft has changed or is missing.")
-        communication = current.values.communication
+        communication = body.get("communication", current.values.communication)
     values = DraftValues(
-        body["name"], body["description"], body["max_sleep_seconds"], communication
+        body["name"],
+        body["description"],
+        body["max_sleep_seconds"],
+        communication,
+        _with_machine(body, current, machine),
     )
     if "draft_id" in body:
         return _public(store.update(body["draft_id"], body["version"], values))
-    return _public(store.create(values, models=catalog.current if catalog else None))
+    model = catalog.for_new(store, shown) if catalog and catalog.named else {}
+    return _public(store.create(values, **model, models=catalog.current if catalog else None))

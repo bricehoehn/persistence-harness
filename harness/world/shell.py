@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional, Protocol
 
+from ..config import WINDOWS_SSH
 from ..text import one_line
 from .runs import MARK, Ledger, end_script, read_ended
 
@@ -32,7 +33,7 @@ TIMEOUT_UNKNOWN = "whether the time limit stopped the command is unknown"
 WAIT_SLICE = 0.1
 
 
-SSH_PROGRAM = (r"C:\Windows\System32\OpenSSH\ssh.exe" if sys.platform == "win32" else "ssh")
+SSH_PROGRAM = str(WINDOWS_SSH) if sys.platform == "win32" else "ssh"
 
 
 
@@ -521,7 +522,11 @@ _JOBS_LOCK = threading.Lock()
 
 
 def start_tied(
-    argv: list[str], *, cancel: threading.Event | _CleanupCancel | None = None, **popen
+    argv: list[str],
+    *,
+    cancel: threading.Event | _CleanupCancel | None = None,
+    job_name: str | None = None,
+    **popen,
 ) -> subprocess.Popen:
     """Start a program tied to the harness: on Windows, the program, and everything it
     starts, is ended with the harness, whichever way the harness ends (ended by force too,
@@ -548,7 +553,7 @@ def start_tied(
             _JOBS.remove(done)
             _close_job(done)
         try:
-            job = _KillOnClose()
+            job = _KillOnClose(job_name) if job_name else _KillOnClose()
         except Exception as e:
             raise OSError(f"the program could not be tied to the harness ({e})") from None
     proc = None
@@ -774,6 +779,34 @@ def _running_in(job) -> int:
                                               ctypes.sizeof(info), None):
         return 1
     return info.ActiveProcesses
+
+
+def job_processes(proc: subprocess.Popen | None) -> list[int] | None:
+    """The processes that still run in a tied program's job; None when that cannot be told. A job
+    is let go of only once it is empty, so one let go of holds none."""
+    import ctypes
+    from ctypes import wintypes
+
+    most = 1024
+
+    class Listed(ctypes.Structure):
+        _fields_ = [
+            ("Assigned", wintypes.DWORD),
+            ("InList", wintypes.DWORD),
+            ("Ids", ctypes.c_size_t * most),
+        ]
+
+    found = Listed()
+    with _JOBS_LOCK:
+        job = getattr(proc, "_harness_job", None)
+        if job is None or not job.handle:
+            return []
+        good = _job_api()[1].QueryInformationJobObject(
+            job.handle, 3, ctypes.byref(found), ctypes.sizeof(found), None
+        )
+    if not good or found.Assigned > found.InList:
+        return None
+    return list(found.Ids[: found.InList])
 
 
 def _close_job(job) -> None:

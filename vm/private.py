@@ -219,6 +219,13 @@ def private_folder(path: Path | str) -> Path:
         if empty and owner in trusted:
             _close_empty(path, user)
             owner, writers = rights(path)
+
+            with os.scandir(path) as inside:
+                if next(inside, None) is not None:
+                    raise PrivateError(
+                        f"Something was put into {path} just now, so it is not used. "
+                        f"Choose a new or empty folder."
+                    )
     except OSError as error:
         raise PrivateError(f"{path} cannot be used: {error.strerror or error}.") from None
     if owner not in trusted:

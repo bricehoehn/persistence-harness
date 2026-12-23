@@ -25,7 +25,7 @@ from dataclasses import fields
 from pathlib import Path
 from typing import IO, Any, Optional
 
-from . import context_limits, fixture_targets
+from . import context_limits, fixture_targets, place
 from .config import (
     CONTEXT_BOUND,
     CONTEXT_SETTINGS,
@@ -70,12 +70,12 @@ def target_path(path: Path, *, data: bool = False, publication_only: bool = Fals
         raise LifeError(f"Unverified life storage ({error})") from None
 
 
-def target_settings(folder: Path, *, for_start: bool = False) -> Settings:
+def target_settings(folder: Path, *, for_start: bool = False, reach: bool = True) -> Settings:
     """Check reserved test targets before probing machine paths. Emergency
     reads and creation of an empty settings template still use life_settings."""
     resolved = target_path(folder)
     check = fixture_targets.verify_machine if fixture_targets.disposable_life(resolved) else None
-    return life_settings(resolved, check_target=check, for_start=for_start)
+    return life_settings(resolved, check_target=check, for_start=for_start, reach=reach)
 
 
 def _settings_file(path: Path, *, direct: bool, for_start: bool = False) -> dict:
@@ -143,10 +143,13 @@ def _profile_overrides(values: dict, for_start: bool) -> dict:
     return overrides
 
 
-def life_settings(folder: Path, *, check_target=None, for_start: bool = False) -> Settings:
+def life_settings(
+    folder: Path, *, check_target=None, for_start: bool = False, reach: bool = True
+) -> Settings:
     """The settings of the life in `folder`: the defaults, with life.toml over them. A
     setting whose default has changed (EARLIER_DEFAULTS) and that life.toml does not name
-    keeps the value the life began with (`begun_with`)."""
+    keeps the value the life began with (`begun_with`). `reach` False: only to show the run, also
+    when its machine's keys or folder are gone."""
     folder = Path(folder).resolve()
     path = folder / LIFE_FILE
     values = _settings_file(path, direct=check_target is not None, for_start=for_start)
@@ -186,12 +189,39 @@ def life_settings(folder: Path, *, check_target=None, for_start: bool = False) -
     except ValueError as e:
         raise LifeError(f"{path}: {e}") from None
     if for_start:
+        _names_its_own(values, s)
         _load_opening(s)
         _settings_lock(s, began or None)
-    problem = s.vm_problem() if s.world == "vm" else ""
+    problem = s.vm_problem() if s.world == "vm" and (reach or for_start) else ""
     if problem:
         raise LifeError(f"{path}: the model's machine cannot be reached as set out: {problem}")
     return s
+
+
+
+
+_MODEL_KEYS = ("inference", "server_url", "model", "context_tokens")
+_ENGINE_KEYS = ("server_program", "model_file", "vision_file", "lora_file")
+_LLAMA_KEYS = ("server_args", "cpu_moe_layers")
+_MACHINE_KEYS = (
+    *("vm_port", "vm_key_file", "vm_harness_key_file", "vm_known_hosts", "vm_qmp_address"),
+)
+
+
+def _names_its_own(values: dict, s: Settings) -> None:
+    if not place.INSTALLED:
+        return
+    needed = [*_MODEL_KEYS]
+    if s.inference == "managed":
+        needed += [*_ENGINE_KEYS, *(_LLAMA_KEYS if s.strata_config is None else ())]
+    if s.world == "vm":
+        needed += _MACHINE_KEYS
+    if missing := [key for key in needed if key not in values]:
+        raise LifeError(
+            "This run does not say which model it uses and how, so it is not started. Make a "
+            "new run in Settings, Run Management, and choose the model there. (Missing in "
+            f"{LIFE_FILE}: {', '.join(missing)}.)"
+        )
 
 
 def _resolved_settings(overrides: dict, began: dict, *, for_start: bool) -> dict:
@@ -423,6 +453,8 @@ def _locked_values(s: Settings) -> dict:
     values["strata_config"] = _strata_digest(s.strata_config, s.strata_sha256)
     if s.opening_sha256:
         values["opening_sha256"] = s.opening_sha256
+    if s.engine_sha256:
+        values["engine_sha256"] = s.engine_sha256
     for key in _EXPERIMENT:
         value = getattr(s, key)
         if isinstance(value, float) and not math.isfinite(value):
@@ -668,25 +700,40 @@ _SHOWN = [
             ("compact_repeats", "group equivalent consecutive waits in rollover history"),
         ],
     ),
-    ("the model's world", [
-        ("world", '"none": only the memory, pause, alarm and mail tools; "vm": the model\'s own '
-                  'virtual machine too, with shell, web_search, read_page and desktop'),
-        ("vm_host", "for world \"vm\": where the harness reaches the model's machine with ssh"),
-        ("vm_port", "the ssh port"),
-        ("vm_user", "the user the harness logs in as"),
-        ("vm_key_file", "the private key it logs in with"),
-        ("vm_known_hosts", "a known_hosts file holding the model's machine's key"),
-        ("vm_harness_user", "the harness's own account there, for its own commands (\"\": none, "
-                            "all as vm_user, after its ~/.bashrc)"),
-        ("vm_harness_key_file", "the private key of that account (not vm_key_file)"),
-        ("vm_qmp_address", "QEMU's control socket for the screen, pointer and keyboard: the "
-                           "path of a Unix socket file, never a network address"),
-        ("vm_proxy", "the proxy inside the model's machine that all web fetches go through"),
-        ("ssh_program", "the ssh used to reach it (Windows' own)"),
-        ("door", '"" (the default): "app" with the model\'s machine, "mailbox" without; "app": the '
-                 'program post and ~/Post on the model\'s machine; "mailbox": the send_mail and read_mail '
-                 'tools; "none": no way for messages at all'),
-    ]),
+    (
+        "the model's world",
+        [
+            (
+                "world",
+                '"none": only the memory, pause, alarm and mail tools; "vm": the model\'s own '
+                "virtual machine too, with shell, web_search, read_page and desktop",
+            ),
+            ("vm_host", 'for world "vm": where the harness reaches the model\'s machine with ssh'),
+            ("vm_port", "the ssh port"),
+            ("vm_user", "the user the harness logs in as"),
+            ("vm_key_file", "the private key it logs in with"),
+            ("vm_known_hosts", "a known_hosts file holding the model's machine's key"),
+            (
+                "vm_harness_user",
+                'the harness\'s own account there, for its own commands ("": none, '
+                "all as vm_user, after its ~/.bashrc)",
+            ),
+            ("vm_harness_key_file", "the private key of that account (not vm_key_file)"),
+            (
+                "vm_qmp_address",
+                "QEMU's control socket for the screen, pointer and keyboard: the "
+                "path of a Unix socket file, never a network address",
+            ),
+            ("vm_proxy", "the proxy inside the model's machine that all web fetches go through"),
+            ("ssh_program", "the ssh used to reach it (Windows' own)"),
+            (
+                "door",
+                '"" (the default): "app" with the model\'s machine, "mailbox" without; "app": the '
+                'program post and ~/Post on the model\'s machine; "mailbox": the send_mail and '
+                'read_mail tools; "none": no way for messages at all',
+            ),
+        ],
+    ),
     (
         "local model server",
         [
@@ -711,29 +758,56 @@ _SHOWN = [
             ("server_args", "extra llama-server flags, passed as written"),
         ],
     ),
-    ("how the model's replies are drawn", [
-        ("presence_penalty", "0 is the maker's value and the default (your decision after the "
-                             "paired lives); the loop guard holds down circling"),
-    ]),
-    ("what the model is told", [
-        ("shown_timezone", '"local": the times the model is shown are in this PC\'s own zone, with '
-                           'the offset marked ("2030-01-31 14:40 UTC+1"); a zone name such as '
-                           '"Europe/Berlin", or "UTC"'),
-        ("line_role", '"system": the harness\'s own lines arrive in the system role (a '
-                      'pause\'s time line is the pause\'s result); "user", "program" and '
-                      '"tool" are kept for comparisons'),
-        ("mail_delivery", '"notice": the time line says how many messages are unread and '
-                          'the model\'s read_mail tool shows one; "shown": each message is shown in '
-                          'full as it arrives'),
-    ]),
-    ("the window", [
-        ("owner_label", "your name in the window's labels; never shown to the model"),
-    ]),
-    ("backups (made by harness.supervise; never shown to the model)", [
-        ("backup_every_hours", "a copy of life.db, and of /memory, this often"),
-        ("backup_dir", '"" for data\\backups in this folder; a folder on another drive is '
-                       'safer, for example \'D:\\his-backups\''),
-    ]),
+    (
+        "how the model's replies are drawn",
+        [
+            (
+                "presence_penalty",
+                "0 is the maker's value and the default (your decision after the "
+                "paired lives); the loop guard holds down circling",
+            ),
+        ],
+    ),
+    (
+        "what the model is told",
+        [
+            (
+                "shown_timezone",
+                '"local": the times the model is shown are in this PC\'s own zone, with '
+                'the offset marked ("2030-01-31 14:40 UTC+1"); a zone name such as '
+                '"Europe/Berlin", or "UTC"',
+            ),
+            (
+                "line_role",
+                '"system": the harness\'s own lines arrive in the system role (a '
+                'pause\'s time line is the pause\'s result); "user", "program" and '
+                '"tool" are kept for comparisons',
+            ),
+            (
+                "mail_delivery",
+                '"notice": the time line says how many messages are unread and '
+                'the model\'s read_mail tool shows one; "shown": each message is shown in '
+                "full as it arrives",
+            ),
+        ],
+    ),
+    (
+        "the window",
+        [
+            ("owner_label", "your name in the window's labels; never shown to the model"),
+        ],
+    ),
+    (
+        "backups (made by harness.supervise; never shown to the model)",
+        [
+            ("backup_every_hours", "a copy of life.db, and of /memory, this often"),
+            (
+                "backup_dir",
+                '"" for data\\backups in this folder; a folder on another drive is '
+                "safer, for example 'D:\\backups'",
+            ),
+        ],
+    ),
 ]
 
 
@@ -824,10 +898,21 @@ START_AGAIN = "python -m harness.owner --life <life folder> start-again"
 
 ENDED_FILE = "ended-by-him.json"
 
+NEUTRAL_ENDED_FILE = "ended-by-model.json"
+
+
+def end_file(s: Settings) -> Path:
+    """The mark that is there, under either name. None is there: where this copy writes one."""
+    names = [ENDED_FILE, NEUTRAL_ENDED_FILE]
+    if place.HERE.machine_name == place.NEUTRAL_NAME:
+        names.reverse()
+    paths = [s.data_dir / name for name in names]
+    return next((path for path in paths if os.path.lexists(path)), paths[0])
+
 
 def write_end_mark(s: Settings, ended: dict) -> None:
     """Record the model's end beside life.db (written whole; once is enough)."""
-    path = s.data_dir / ENDED_FILE
+    path = end_file(s)
     if path.exists():
         return
     tmp = path.with_name(path.name + ".tmp")
@@ -838,7 +923,7 @@ def write_end_mark(s: Settings, ended: dict) -> None:
 def end_mark(s: Settings) -> dict | None:
     """The end beside life.db, with unknown time if damaged. Only a missing mark gives None."""
     try:
-        contents = (s.data_dir / ENDED_FILE).read_bytes()
+        contents = end_file(s).read_bytes()
     except FileNotFoundError:
         return None
     except OSError:
@@ -915,11 +1000,14 @@ def refused_because_ended(s: Settings, folder: Path) -> Optional[str]:
         if mark is None:
             return None
         from .wake import fmt_ts
+
         when = fmt_ts(mark["ts"], s.shown_timezone) if mark.get("ts") else "a time not readable"
-        return (f"the model itself ended this at {when} (recorded in {s.data_dir / ENDED_FILE}; "
-                f"life.db no longer says so, as when it was put back from a backup made "
-                f"before); to start the model again: python -m harness.owner --life {folder} "
-                f"start-again")
+        return (
+            f"the model itself ended this at {when} (recorded in {end_file(s)}; "
+            f"life.db no longer says so, as when it was put back from a backup made "
+            f"before); to start the model again: python -m harness.owner --life {folder} "
+            f"start-again"
+        )
     return (f"the model itself ended this at {when}; to start the model again: "
             f"python -m harness.owner --life {folder} start-again")
 

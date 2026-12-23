@@ -85,6 +85,13 @@ class ServerBusy(ServerFailed):
 
 
 class LlamaServer:
+    label = "llama-server"
+
+    @property
+    def whole_job(self) -> bool:
+        """Whether everything the program started is ended with it, through its job."""
+        return bool(self.s.strata_config)
+
     def __init__(self, settings: Settings):
         self.s = settings
         url = urlsplit(settings.server_url)
@@ -368,6 +375,19 @@ class LlamaServer:
             raise ServerFailed("The Strata profile differs from the locked settings.")
         return digest
 
+    def new_key(self) -> str:
+        return secrets.token_hex(32)
+
+    def start_seconds(self) -> float:
+        return self.s.server_start_timeout_seconds
+
+    def _tied(self) -> dict:
+        """What else start_tied is told."""
+        return {}
+
+    def _programs(self) -> list:
+        return [self.s.server_program.absolute()]
+
     def _launch_environment(self, key: str) -> dict[str, str]:
         if self.s.strata_config is None:
             return dict(os.environ, **{API_KEY_VARIABLE: key})
@@ -390,7 +410,7 @@ class LlamaServer:
         if self.running():
             return
         cmd = self.command()
-        label = "Strata" if self.s.strata_config else "llama-server"
+        label = "Strata" if self.s.strata_config else self.label
         cwd = self.lora()[1]
         self.check_port()
         log_path = self.s.server_log_path
@@ -402,7 +422,7 @@ class LlamaServer:
         rotate(log_path, self.s.log_max_bytes)
         self.take_lora_facts()
         self.take_template_facts()
-        key = secrets.token_hex(32)
+        key = self.new_key()
         env = self._launch_environment(key)
         with open(log_path, "ab") as log:
             log.write(f"\n=== started {log_time()}: "
@@ -429,6 +449,7 @@ class LlamaServer:
                     | (getattr(subprocess, "CREATE_NO_WINDOW", 0) if self.s.strata_config else 0),
                     env=env,
                     **({"cwd": cwd} if cwd else {}),
+                    **self._tied(),
                 )
             except OSError as e:
                 raise ServerFailed(f"{label} could not be started: {e}") from e
@@ -440,7 +461,7 @@ class LlamaServer:
             if self._proc is not proc:
                 raise ServerFailed(f"{label} was stopped while it was starting")
             self._write_record(proc.pid)
-        deadline = time.monotonic() + self.s.server_start_timeout_seconds
+        deadline = time.monotonic() + self.start_seconds()
         while self._health() != 200:
             if self._proc is not proc:
 
@@ -455,7 +476,7 @@ class LlamaServer:
                 self.stop()
                 raise ServerFailed(
                     f"{label} was not ready after "
-                    f"{self.s.server_start_timeout_seconds:g} seconds."
+                    f"{self.start_seconds():g} seconds."
                     f"{self._tail()}"
                 )
             time.sleep(POLL_SECONDS)
@@ -482,7 +503,7 @@ class LlamaServer:
             return
 
         def force_exit():
-            if self.s.strata_config and sys.platform == "win32":
+            if self.whole_job and sys.platform == "win32":
                 from .world.shell import _kill
 
                 _kill(proc)
@@ -521,7 +542,7 @@ class LlamaServer:
 
     def _retire(self, proc: subprocess.Popen) -> None:
         """Forget an exited process without deleting its successor's record."""
-        if self.s.strata_config and sys.platform == "win32":
+        if self.whole_job and sys.platform == "win32":
             from .world.shell import _kill
 
             _kill(proc)
@@ -575,7 +596,7 @@ class LlamaServer:
 
     def _end_own_leftover(self, pid: int, created: int) -> None:
         """End only the recorded process, still running our program and listening."""
-        programs = [self.s.server_program.absolute()]
+        programs = self._programs()
         if not power.is_ours(pid, created, programs) or _listening_pid(self.port) != pid:
             raise ServerBusy(
                 f"The server on port {self.port} could not be verified. Nothing was ended."
@@ -642,9 +663,10 @@ def _listening_pid(port: int) -> Optional[int]:
 
 class _KillOnClose:
     """A Windows job object that ends every process in it when its last handle
-    closes, which happens when the harness process ends in any way."""
+    closes, which happens when the harness process ends in any way. With a name another
+    program of this user can end it too (power.end_job)."""
 
-    def __init__(self) -> None:
+    def __init__(self, name: str | None = None) -> None:
         import ctypes
         from ctypes import wintypes
 
@@ -674,7 +696,7 @@ class _KillOnClose:
                                                      ctypes.c_void_p, wintypes.DWORD]
         kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
         self._kernel32 = kernel32
-        self.handle = kernel32.CreateJobObjectW(None, None)
+        self.handle = kernel32.CreateJobObjectW(None, name)
         if not self.handle:
             raise OSError(ctypes.get_last_error(), "CreateJobObject failed")
         info = Extended()

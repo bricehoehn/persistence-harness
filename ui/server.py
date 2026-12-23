@@ -36,14 +36,17 @@ from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Optional
-from urllib.parse import parse_qs, quote, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from harness.approval_session import ApprovalSession
+from harness.backup_places import PlaceUnknown
+from harness.backup_return import ReturnRefused
 from harness.control import host_log
 from harness.owner_checkpoints import (
     CheckpointConflict,
     CheckpointError,
     CheckpointIncompatible,
+    CheckpointNotHere,
     CheckpointNeeded,
     CheckpointUnavailable,
 )
@@ -57,19 +60,28 @@ from harness.run_draft import (
     DraftUnavailable,
 )
 from harness.run_library import RunLibrary, RunSource
-from harness.run_prepare import LimitsRefused, PreparationError, RunPreparer
+from harness.run_prepare import (
+    LimitsRefused,
+    MachineRefused,
+    ModelNeeded,
+    PreparationError,
+    RunPreparer,
+)
 from harness.run_selection import (
     SelectionConflict,
     SelectionError,
     SelectionIncompatible,
     SelectionUnavailable,
+    model_of,
 )
 
 from . import (
     access,
+    application,
     automation,
     bookmarks,
     checkpoints,
+    copies,
     identity,
     machine,
     prompts,
@@ -95,13 +107,18 @@ STATIC_FILES = {
     "access.js": "text/javascript; charset=utf-8",
     "automation.js": "text/javascript; charset=utf-8",
     "machine.js": "text/javascript; charset=utf-8",
+    "qr.js": "text/javascript; charset=utf-8",
+    "phone.js": "text/javascript; charset=utf-8",
+    "remote.js": "text/javascript; charset=utf-8",
     "view.js": "text/javascript; charset=utf-8",
     "style.css": "text/css; charset=utf-8",
 
     "app.webmanifest": "application/manifest+json; charset=utf-8",
     "view.webmanifest": "application/manifest+json; charset=utf-8",
     "icon-180.png": "image/png",
+    "icon-192.png": "image/png",
     "icon-512.png": "image/png",
+    "icon-maskable.png": "image/png",
 }
 LIVE_HOLD_MAX = 60
 LIVE_LOOK = 0.03
@@ -115,6 +132,7 @@ REASON_HEADER = "X-Window-Reason"
 LOOK_HEADER = "X-Window-Look"
 LIBRARY_ROUTE = "/api/run-library"
 OBSERVATION_ROUTE = "/api/observation"
+ALLOW_ROUTE = "/api/run/allow-start"
 EXPORT_ROUTE = "/api/private-export"
 EXPORT_PIECE = 64 * 1024
 FAULT_AGAIN = 3600.0
@@ -123,10 +141,12 @@ _INTERVENTIONS = {
     "/api/send",
     "/api/pc",
     "/api/power/start",
+    ALLOW_ROUTE,
     run_choices.ROUTE,
     checkpoints.RESTORE_ROUTE,
     checkpoints.DELETE_ROUTE,
     APPROVAL_ROUTE,
+    application.OFF,
     *automation.SENDS,
 }
 _CHECKPOINT_STATUS = (
@@ -163,6 +183,10 @@ OWNER_POST_LIMITS = {
     **dict.fromkeys(access.WRITES, access.BODY_LIMIT),
     **dict.fromkeys(automation.WRITES, automation.BODY_LIMIT),
     machine.ROUTE: machine.BODY_LIMIT,
+    application.OFF: 256,
+    application.OFF_PROGRESS: 256,
+    ALLOW_ROUTE: 256,
+    **dict.fromkeys(copies.WRITES, copies.BODY_LIMIT),
 }
 def _product() -> tuple[str, str]:
     """The name the page is added under, and its short form: the application's product name where there
@@ -183,7 +207,7 @@ def _named(text: str, quoted) -> str:
 
 
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; "
-       "connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+       "connect-src 'self'; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 SAFETY_HEADERS = {
     "Content-Security-Policy": CSP,
     "X-Content-Type-Options": "nosniff",
@@ -207,6 +231,20 @@ CLOSED_PAGE = (
 CLOSED_PAGE = _named(CLOSED_PAGE, markup.escape)
 _STYLE_DIGEST = base64.b64encode(hashlib.sha256(CLOSED_STYLE.encode()).digest()).decode()
 CLOSED_CSP = CSP.replace("style-src 'self'", f"style-src 'sha256-{_STYLE_DIGEST}'")
+
+
+WORKER_ROUTE = "/sw.js"
+OFFLINE_STYLE = CLOSED_STYLE + "a{display:inline-block;padding:10px 18px;border:1px solid;border-radius:8px}"
+OFFLINE_PAGE = (CLOSED_PAGE % (
+    "The PC cannot be reached",
+    "It may be off or asleep, the program on it may be closed, or this device may not be connected. "
+    "A run that is working there goes on. To stop it now, use the PC itself.</p>"
+    "<p>Check that the PC is on and that Tailscale is on, here and there.</p>"
+    '<p><a href="/">Try again</a>',
+)).replace(CLOSED_STYLE, OFFLINE_STYLE).replace("<title>", '<meta http-equiv="refresh" content="15"><title>')
+OFFLINE_CSP = CSP.replace("style-src 'self'", "style-src 'sha256-"
+                          + base64.b64encode(hashlib.sha256(OFFLINE_STYLE.encode()).digest()).decode() + "'")
+
 
 FOREIGN_PAGE = CLOSED_PAGE % ("This page was not opened",
                               "Open this page by typing its address or from a bookmark.")
@@ -378,10 +416,13 @@ class WindowServer(ThreadingHTTPServer):
         if registry.resolve(key) != self.life.folder:
             return False
         if kind == "branch":
-            self._checkpoints[0].enable_siblings(parent)
+            if self.life.s.world == "none":
+                self._checkpoints[0].enable_siblings(parent)
         elif kind == "run":
             store = self._drafts[0]
-            self._preparer = store, run_drafts.preparer(parent, store, self._catalog), parent
+            machine_ = application.machine_of(self.life)
+            preparer = run_drafts.preparer(parent, store, self._catalog, machine_)
+            self._preparer = store, preparer, parent
         else:
             return False
         return True
@@ -389,7 +430,10 @@ class WindowServer(ThreadingHTTPServer):
     def enable_run_choices(self, host, *, direct_owner: Callable[[Handler], bool]) -> bool:
         """For local-only listeners. The host must attest a direct owner, never a bridge."""
         self._choices = None
-        if not self.transition or not self._checkpoints or self.life.s.world != "none":
+        self.copies = None
+        if not self.transition or not self._checkpoints:
+            return False
+        if self.life.s.world != "none" and application.of(self.life) is None:
             return False
         try:
             self._choices = run_choices.RunChoices(host, direct_owner)
@@ -413,8 +457,10 @@ class WindowServer(ThreadingHTTPServer):
         backend,
         branch_directory: Path | None = None,
         snapshot=None,
+        profiles=None,
     ) -> bool:
-        """Only a trusted host supplies the backend, private storage and VM registration."""
+        """Only a trusted host supplies the backend, private storage and VM registration.
+        `profiles`: only for the installed application (OwnerCheckpoints.of_application)."""
         self._close_checkpoints()
         if backend is None or not callable(authorized) or not self._separate_storage(directory):
             return False
@@ -430,6 +476,8 @@ class WindowServer(ThreadingHTTPServer):
                 branch_directory,
                 snapshot=snapshot,
             )
+            if profiles:
+                view.of_application(profiles)
         except (CheckpointError, OSError, RuntimeError, ValueError):
             return False
         self._checkpoints = view, authorized, directory
@@ -783,8 +831,17 @@ class Handler(BaseHTTPRequestHandler):
         if self._view:
             return access.Caller(access.VIEW, self._view.name, entry, device, view=self._view.id)
         if self._known:
+            if name := self._from_afar():
+                device = f"{name}: {device}"
             return access.Caller(access.OWNER, "Owner", entry, device, page=self._page_id)
         return access.Caller("none", "Unknown", entry, device)
+
+    def _from_afar(self) -> str:
+        """The name of the added device that asks, if one does. The application's entry says so,
+        and only with the owner's key (app/entry.py)."""
+        if not self._known or self._view or application.of(self.server.life) is None:
+            return ""
+        return unquote(self.headers.get(application.DEVICE_HEADER, ""))[:40]
 
     def _run_name(self) -> str:
         return str(getattr(self.server.life, "name", ""))
@@ -926,6 +983,7 @@ class Handler(BaseHTTPRequestHandler):
             prompts.ROUTE,
             *bookmarks.READS,
             *storage.READS,
+            *copies.READS,
             *access.READS,
             *automation.READS,
             machine.ROUTE,
@@ -967,6 +1025,8 @@ class Handler(BaseHTTPRequestHandler):
     def _get_page(self, path: str, query: dict[str, list[str]]) -> None:
         if path == "/":
             return self._page()
+        if path == WORKER_ROUTE:
+            return self._worker()
         if path.startswith("/static/"):
             return self._static(path[len("/static/") :])
         if path == "/api/screen":
@@ -979,6 +1039,7 @@ class Handler(BaseHTTPRequestHandler):
             access.VIEW_ROUTE: self._view_status,
             **dict.fromkeys(access.READS, self._access_read),
             **dict.fromkeys(storage.READS, self._storage_request),
+            **dict.fromkeys(copies.READS, self._copies_request),
             **dict.fromkeys(automation.READS, self._automation_request),
             machine.ROUTE: self._machine_request,
         }
@@ -1000,7 +1061,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == access.ROUTE:
                 self._page_id = access.page_number(given[0])
                 found = store.overview(self._caller())
-                if self.server.moves:
+                if self.server.moves and self._home() == self.server.origin:
                     found["address"] = f"{self.server.origin}/?v="
                     found["address_since"] = self.server.opened_ts
                 return self._json(found)
@@ -1010,13 +1071,18 @@ class Handler(BaseHTTPRequestHandler):
         except access.AccessError:
             return self._refuse(503, access.HELP)
 
+    def _home(self) -> str:
+        """Where this page is opened. In the application that is one address for all its runs."""
+        app = application.of(self.server.life)
+        return (app and app.address) or self.server.origin
+
     def _access_change(self, path: str, body: dict) -> None:
         store, caller = self.server.access, self._caller()
         link = None
         try:
             if path == access.CREATE_ROUTE:
                 _, key = store.create(caller, body)
-                link = f"{self.server.origin}/?v={key}"
+                link = f"{self._home()}/?v={key}"
             elif path == access.END_ROUTE:
                 store.end(caller, body)
             elif body == {"confirm": True}:
@@ -1067,6 +1133,7 @@ class Handler(BaseHTTPRequestHandler):
             choices = self.server.run_choices(self)
             if choices is not None:
                 result = {**result, "observation": self.server._observation.state}
+                self._other_machine(result, choices)
                 session = self._approval_session()
                 if session and (pending := self._pending_approval(session, choices)):
                     result["approval_pending"] = pending.request_id
@@ -1086,7 +1153,7 @@ class Handler(BaseHTTPRequestHandler):
                 "draft_options_preview": options,
                 "draft_policy": options and self._policy_selection(choices) is not None,
                 "draft_communication": PORTABLE_COMMUNICATION if drafts is not None else (),
-                "run_prepare": preparer is not None,
+                "run_prepare": preparer is not None and not self._from_afar(),
                 "run_library": self.server.run_library(self) is not None,
                 "prompt_library": library is not None,
                 "draft_openings": drafts is not None and library is not None,
@@ -1095,7 +1162,59 @@ class Handler(BaseHTTPRequestHandler):
                 "run_choices": choices is not None,
                 "run_copy": choices is not None and drafts is not None and library is not None,
             }
+            if choices is not None and (app := application.of(self.server.life)):
+                result["app"] = app.info(self.server.life)
+            if application.of(self.server.life):
+                result["help"] = True
+            if self._from_afar():
+                result["afar"] = True
+                if app := application.of(self.server.life):
+                    result["app_version"] = app.version
         return self._json(result)
+
+    def _other_machine(self, result: dict, choices) -> None:
+        app = application.of(self.server.life)
+        if app and "status" in result:
+            other = app.other_machine(self.server.life, choices.host.folders)
+            result["status"] = {**result["status"], "other_machine": other}
+
+    def _allow_start(self) -> None:
+        try:
+            return self._json(self.server.life.allow_start())
+        except WindowError as error:
+            return self._refuse(409, str(error))
+
+    def _application_request(self, path: str, body: dict) -> None:
+        """Another run's machine keeps this one from starting: shut it down."""
+        life = self.server.life
+        app, choices = application.of(life), self.server.run_choices(self)
+        if app is None or choices is None:
+            return self._refuse(404, "there is nothing here")
+        try:
+            if path == application.OFF:
+                return self._json(app.machine_off(life, body, choices.host.folders()))
+            return self._json(application.machine_off_progress(life, body))
+        except WindowError as error:
+            return self._refuse(409, str(error))
+
+    def _copies_request(self, path: str, body: dict) -> None:
+        """Where the copies of the runs go. With paths, so only for the owner at this PC."""
+        server, posted = self.server, self.command == "POST"
+        found, choices = server.copies, server.run_choices(self)
+        if found is None or choices is None:
+            return self._refuse(404, "there is nothing here")
+        try:
+            if not posted:
+                return self._refuse(400, "Unexpected fields.") if body else self._json(found.look())
+            if path == copies.RETURN_ROUTE:
+                return self._json(
+                    found.bring_back(body, lambda: server.run_choices(self) is choices)
+                )
+            return self._json((found.move if path == copies.RUN_ROUTE else found.choose)(body))
+        except (copies.CopiesRefused, PlaceUnknown, ReturnRefused) as error:
+            return self._refuse(409, str(error))
+        except Exception:
+            return self._refuse(503, "Not confirmed. Load the page again to see how it stands.")
 
     def _approval_session(self) -> ApprovalSession | None:
         server = self.server
@@ -1230,6 +1349,8 @@ class Handler(BaseHTTPRequestHandler):
             result = view.submit(payload, branch=branch) if write else view.page(payload)
         except CheckpointConflict:
             self._refuse(409, "The selected run or checkpoint changed or is busy.")
+        except CheckpointNotHere as error:
+            self._refuse(422, str(error))
         except CheckpointIncompatible:
             self._refuse(422, "This checkpoint cannot be used for a separate branch.")
         except CheckpointUnavailable:
@@ -1244,7 +1365,7 @@ class Handler(BaseHTTPRequestHandler):
             if not write and view.branch_directory and (choices := self.server.run_choices(self)):
                 choices.offer_restore(self.server, view, result)
             if not write:
-                result["delete_available"] = bool(
+                result["delete_available"] = not self._from_afar() and bool(
                     self.server._needed or self.server.run_choices(self)
                 )
             self._json(result, 201 if write else 200)
@@ -1486,14 +1607,13 @@ class Handler(BaseHTTPRequestHandler):
             return self._refuse(403, "Run drafts are disabled for this window.")
         try:
             result = action(store, payload)
-        except DraftConflict as error:
+        except (DraftConflict, MachineRefused) as error:
             return self._refuse(409, str(error))
         except (DraftUnavailable, PreparationError):
             return self._refuse(503, "Draft storage is unavailable.")
-        except LimitsRefused as error:
-            return self._json({"error": str(error), "fits": error.fits}, 400)
         except DraftError as error:
-            return self._refuse(400, str(error))
+            fits = {"fits": error.fits} if isinstance(error, LimitsRefused) else {}
+            return self._json({"error": str(error), **fits}, 400)
         except Exception:
             return self._refuse(503, "Draft storage is unavailable.")
         return self._json(result)
@@ -1538,8 +1658,10 @@ class Handler(BaseHTTPRequestHandler):
                     and (current is None or self._policy_selection(choices) == current)
                 ),
             )
-        except DraftConflict:
-            return self._refuse(409, "The draft changed, is missing or was already prepared.")
+        except (DraftConflict, MachineRefused) as error:
+            changed = "The draft changed, is missing or was already prepared."
+            words = str(error) if type(error) in (MachineRefused, ModelNeeded) else changed
+            return self._refuse(409, words)
         except (DraftUnavailable, PreparationError):
             return self._refuse(503, "Run preparation could not be confirmed.")
         except DraftError:
@@ -1573,10 +1695,16 @@ class Handler(BaseHTTPRequestHandler):
             ("TOKEN", "" if self._view else server.token),
             ("RUN", self._marks().get(identity.RUN_HEADER, "")),
             ("START", server.started),
+            ("APP", "yes" if application.of(server.life) else ""),
         ):
             html = html.replace("{{" + mark + "}}", value)
         html = _named(html, markup.escape)
         self._send(200, html.encode("utf-8"), "text/html; charset=utf-8")
+
+    def _worker(self) -> None:
+        body = (STATIC / "sw.js").read_text(encoding="utf-8")
+        body = body.replace('"{{PAGE}}"', json.dumps(OFFLINE_PAGE)).replace('"{{CSP}}"', json.dumps(OFFLINE_CSP))
+        self._send(200, body.encode("utf-8"), "text/javascript; charset=utf-8")
 
     def _static(self, name: str) -> None:
         if name not in STATIC_FILES:
@@ -1648,6 +1776,8 @@ class Handler(BaseHTTPRequestHandler):
         life = self.server.life
         if life.screen is None:
             return self._json({"screen": "none", "words": "this life has no machine"}, 200)
+        if words := application.another_runs(life):
+            return self._json({"screen": "off", "words": words}, 503)
         try:
             pic = life.screen.picture()
         except ScreenUnavailable as e:
@@ -1765,11 +1895,15 @@ class Handler(BaseHTTPRequestHandler):
                 (access.WRITES, self._access_change),
                 (automation.WRITES, self._automation_request),
                 ((machine.ROUTE,), self._machine_request),
+                ((application.OFF, application.OFF_PROGRESS), self._application_request),
+                (copies.WRITES, self._copies_request),
             ):
                 if url.path in writes:
                     return change(url.path, body)
             if url.path == storage.VERIFY_ROUTE:
                 return self._storage_request(url.path, body)
+            if url.path == ALLOW_ROUTE:
+                return self._allow_start()
             return self._owner_post(url, body)
         return self._post_api(url.path, body)
 
@@ -1812,7 +1946,14 @@ class Handler(BaseHTTPRequestHandler):
             catalog = self.server._catalog
             if catalog and "draft_id" not in body and self.server.run_choices(self) is None:
                 catalog = None
-            self._draft_request(partial(run_drafts.save, catalog=catalog), body)
+            life = self.server.life
+            save = partial(
+                run_drafts.save,
+                catalog=catalog,
+                machine=application.machine_of(life),
+                shown=model_of(life.folder) if catalog and catalog.named else None,
+            )
+            self._draft_request(save, body)
 
     def _set_observation(self, body: dict) -> None:
         if self.server.run_choices(self) is None:

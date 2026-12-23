@@ -174,7 +174,10 @@ def main():
     if any(cfg.get(k) for k in ("reasoning_loop_recovery", "reasoning_close_retry",
                                 "tool_call_recovery", "tool_markup_retry", "repeat_stop_tokens")):
         raise ValueError("Automatic response rewrites must be disabled for this profile")
-    sys.path[:0] = [str(runtime / "terminal"), str(runtime / "venv/Lib/site-packages")]
+    packages = runtime / "venv/Lib/site-packages"
+    if not packages.is_dir():
+        packages = Path(sys.executable).parent / "Lib/site-packages"
+    sys.path[:0] = [str(runtime / "terminal"), str(packages)]
     from serve import frontend, server
     if sys.platform == "win32" and cfg.get("arch") == "qwen4exp" and name == "qwen4-unbound-strata":
         server.StrataEngine = _release_after_load(server.StrataEngine)

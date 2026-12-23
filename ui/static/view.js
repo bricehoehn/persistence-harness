@@ -56,6 +56,7 @@ async function look() {
     showView(body);
   } catch (error) {
     View.failures += 1;
+    if (error.access === "device") window.Phone?.ended();
     shut = keyEnded(error);
     showTrouble(troubleToShow(error, View.failures));
   } finally {

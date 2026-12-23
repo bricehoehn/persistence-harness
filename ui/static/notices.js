@@ -70,6 +70,13 @@ function unseenLines(head, seen) {
   return head.lines > before ? head.lines - before : head.lines;
 }
 
+// Whether every unseen line is an emergency stop that its own check found complete, made before the run that
+// has since come up: then nothing of it is still true. Lines that are not at hand count as true.
+function stopsArePast(alert, seen, since) {
+  const unseen = unseenLines(alert, seen), rows = [alert, ...(alert.earlier || []).slice(0, unseen - 1)];
+  return rows.length === unseen && rows.every((r) => r.ts < since && /^(\([^)]*\) )?emergency stop at /.test(r.text) && !plainAlert(r.text).urgent);
+}
+
 // The alert the card shows: the newest, unless a more urgent one not seen yet lies under it.
 function cardAlert(alert, seen) {
   const unseen = unseenLines(alert, seen), rows = [alert, ...(alert.earlier || []).slice(0, unseen - 1)];

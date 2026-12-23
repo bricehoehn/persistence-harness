@@ -11,9 +11,10 @@ import json
 import math
 import threading
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import asdict
 
-from harness import power, startwindow
+from harness import power, run_disks, startwindow
 from harness.health import PcSampler
 from harness.life_folder import BEGUN_WITH, LIFE_FILE, SETTINGS_LOCK, _settings_file
 from harness.machine_profile import (
@@ -94,13 +95,13 @@ def of(server, request) -> Machine | None:
     return None
 
 
-def _host() -> dict:
+def _host(s) -> dict:
     """What this PC can give a machine that is not running yet. None: it could not be read."""
     cpus, free = startwindow._available_cpus(), PcSampler().available_ram_mib()
     return {
         "cpus": cpus if type(cpus) is int and cpus > 0 else None,
         "free_mb": int(free) if type(free) in (int, float) and math.isfinite(free) else None,
-        "kept_mb": startwindow.SYSTEM_RESERVE_MIB,
+        "kept_mb": startwindow.kept_free(s),
         "least": {"cpus": MIN_CPUS, "memory_mb": MIN_MEMORY_MB},
         "most": {
             "cpus": min(MAX_CPUS, cpus - 1) if type(cpus) is int else None,
@@ -149,6 +150,8 @@ def _saved(life) -> tuple[bool, MachineProfile | None, list[str]]:
 def _disk(life) -> dict:
     """From the records only. No image is opened and no process looked at."""
     vm = power.VmPaths.for_life(life.s)
+    if run_disks.separate(vm.root):
+        return _own_disk(vm, life)
     path = vm.root / DISK
     try:
         size = path.stat().st_size
@@ -162,6 +165,15 @@ def _disk(life) -> dict:
     elif not (vm.run / power.AUTH_FILE).exists():
         used = "none"
     return {"name": path.name, "bytes": size, "last_used_by": used, "assigned": None}
+
+
+def _own_disk(vm, life) -> dict:
+    """Each run of this machine has a disk of its own, wherever that lies now."""
+    size = None
+    with suppress(OSError, run_disks.DiskError):
+        size = run_disks.disk_of(vm.root, life.folder).stat().st_size
+    used = "none" if life.db.waiting else "this"
+    return {"name": "a disk of its own", "bytes": size, "last_used_by": used, "assigned": None}
 
 
 def _choice(here: Machine, server, request, out: dict) -> None:
@@ -201,7 +213,7 @@ def look(server, request) -> dict:
         out["revision"] = None
         out["problems"].append(BEGINNING)
     elif not out["fixed"]:
-        out["host"] = _host()
+        out["host"] = _host(life.s)
         if out["resources"]:
             out["problems"] += _room(profile, out["host"])
     return {"machine": out}
@@ -221,9 +233,9 @@ def _wanted(body: dict) -> MachineProfile | None:
     except ValueError:
         raise _Refused(400, OUT_OF_RANGE) from None
 
-    cpus = _host()["cpus"]
-    if cpus is None or cpus <= profile.cpus:
-        raise _Refused(422, f"Nothing was saved. {UNKNOWN_CPUS if cpus is None else NO_CPUS}")
+    cpus = startwindow._available_cpus()
+    if type(cpus) is not int or cpus <= profile.cpus:
+        raise _Refused(422, f"Nothing was saved. {NO_CPUS if type(cpus) is int else UNKNOWN_CPUS}")
     return profile
 
 
@@ -231,7 +243,8 @@ def _save(server, request, body: dict) -> dict:
     here = of(server, request)
     if here is None:
         raise _Refused(403, NOT_HERE)
-    profile = _wanted(body)
+
+    profile = _wanted(body) or here.service.defaults
     try:
         with here.turn:
             here.service.apply(

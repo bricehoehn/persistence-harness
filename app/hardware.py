@@ -21,7 +21,10 @@ from app import system
 GB = 2**30
 VENDORS = {0x10DE: "NVIDIA", 0x1002: "AMD", 0x1022: "AMD", 0x8086: "Intel"}
 RECOMMENDED_MEMORY_GB, RECOMMENDED_CARD_GB = 48, 12
-MACHINE_GB, WINDOWS_GB = 4, 6
+WINDOWS_GB = 6
+MACHINE_GB = (2, 6)
+MACHINE_CPUS = (2, 6)
+COMMON_GB = 32
 MICROSOFT = 0x1414
 SMI_FIELDS = 5
 CUDA13_COMPUTE = 7.5
@@ -338,6 +341,21 @@ def folder_problems(
 
 
 
+def machine_size(threads: int | None, memory_gb: float | None) -> dict:
+    """What is proposed for the model's machine on this PC (harness/machine_profile.py): a quarter
+    of the processors and an eighth of the memory, within limits. One processor is always left."""
+    least, most = MACHINE_CPUS
+    cpus = min(max(least, min(most, (threads or 0) // 4)), max(1, (threads or least + 1) - 1))
+    least, most = MACHINE_GB
+    size = max(least, min(most, round((memory_gb or COMMON_GB) / 8)))
+    return {"cpus": cpus, "memory_mb": size * 1024}
+
+
+def new_machine() -> dict:
+    """The setting of a new run with a machine, for this PC as it is now."""
+    return {"machine_profile": machine_size(os.cpu_count(), memory()["usable_gb"])}
+
+
 def memory_sum(
     memory_gb: float | None,
     cards: list | None,
@@ -355,7 +373,7 @@ def memory_sum(
         ("model", round(model_gb, 1)),
         ("vision file", round(vision_gb, 1)),
         ("context", None if context_gb is None else round(context_gb, 1)),
-        ("the model's machine", MACHINE_GB),
+        ("the model's machine", machine_size(None, memory_gb)["memory_mb"] // 1024),
         ("Windows", WINDOWS_GB),
     ]
     need = round(sum(v or 0 for _, v in items), 1)

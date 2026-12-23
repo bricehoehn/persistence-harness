@@ -51,7 +51,8 @@ function machineNodes(m, save) {
     ["Disk belongs to", m.disk.assigned ? "This run only" : "Not confirmed"],
     ["Disk last used by", DISK_USED[m.disk.last_used_by] || "Not available"]]),
   ...m.problems.map((text) => el("p", { class: "problem", text })),
-  ...(m.revision ? [machineForm(m, save)] : m.fixed || m.problems.length ? []
+  ...(S.info.afar && !m.fixed ? [el("p", { class: "muted", text: "Processors and memory can only be chosen at the PC." })]
+    : m.revision ? [machineForm(m, save)] : m.fixed || m.problems.length ? []
     : [el("p", { class: "muted", text: "Processors and memory cannot be chosen in this window." })])];
 }
 

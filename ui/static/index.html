@@ -6,13 +6,14 @@
 <meta name="window-token" content="{{TOKEN}}">
 <meta name="window-run" content="{{RUN}}">
 <meta name="window-start" content="{{START}}">
+<meta name="window-app" content="{{APP}}">
 <meta name="color-scheme" content="light dark">
 <title>{{NAME}}</title>
 <meta name="application-name" content="{{NAME}}">
 <meta name="apple-mobile-web-app-title" content="{{SHORT}}">
 <link rel="manifest" href="/static/app.webmanifest" crossorigin="use-credentials">
 <link rel="apple-touch-icon" href="/static/icon-180.png">
-<link rel="icon" href="data:,">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1 1'%3E%3Crect width='1' height='1' rx='0.1875' fill='%231f5f99'/%3E%3Ccircle cx='.5' cy='.5' r='0.268' fill='none' stroke='%23fff' stroke-width='0.136' pathLength='360' stroke-dasharray='300 60' transform='rotate(310 .5 .5)'/%3E%3Ccircle cx='.5' cy='.5' r='0.1125' fill='%23fff'/%3E%3C/svg%3E">
 <script src="/static/theme.js"></script>
 <link rel="stylesheet" href="/static/style.css">
 <script src="/static/flow.js" defer></script>
@@ -22,6 +23,9 @@
 <script src="/static/access.js" defer></script>
 <script src="/static/automation.js" defer></script>
 <script src="/static/machine.js" defer></script>
+<script src="/static/qr.js" defer></script>
+<script src="/static/remote.js" defer></script>
+<script src="/static/phone.js" defer></script>
 <script src="/static/app.js" defer></script>
 </head>
 <body>
@@ -98,10 +102,12 @@
     <span id="connection-info"></span>
     <button type="button" id="connection-open" class="small-button" hidden>Open it</button>
     <button type="button" id="connection-try" class="small-button">Try now</button>
+    <button type="button" id="connection-hide" class="icon-button small-button" title="Dismiss" aria-label="Dismiss"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
   </div>
   <div id="changed" class="facts" role="status" hidden>
     <span id="changed-words"></span>
     <button type="button" id="changed-load" class="small-button">Load now</button>
+    <button type="button" id="changed-hide" class="icon-button small-button" title="Dismiss" aria-label="Dismiss"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
   </div>
   <div id="approval-alert" class="facts" role="status" hidden>
     <span>Tool approval pending</span>

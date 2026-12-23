@@ -14,7 +14,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import KW_ONLY, dataclass
 from pathlib import Path
 
-from . import place, power, startwindow
+from . import place, power, run_disks, startwindow
 from .config import Settings
 from .control import EMERGENCY_FILE, GENERATION_FILE
 from .fixture_targets import direct
@@ -109,6 +109,25 @@ def _no_processes(s, vm):
     _require(power._vm_processes(vm) == [])
 
 
+def _settings_of(life, machine):
+    return Settings(
+        data_dir=life / "data",
+        world_dir=life / "world",
+        world="vm",
+        vm_qmp_address=str(machine / "run" / "qmp.sock"),
+    )
+
+
+def stopped_count(life, vm):
+    """The run's stop count when it is confirmed that it, as the last to start the machine, was
+    stopped since. None otherwise. Asked before its disk is put away (run_disks)."""
+    try:
+        with _private():
+            return _stopped_stamp(life, _settings_of(life, vm.root), vm)[0].partition("+")[0]
+    except (CheckpointUnavailable, CheckpointConflict):
+        return None
+
+
 @dataclass(eq=False, repr=False)
 class MachineCheckpoint:
     """Trusted callbacks, never browser inputs. Each must return literal True.
@@ -116,6 +135,9 @@ class MachineCheckpoint:
     stopped(life, machine, scripts, disk) confirms the original assignment, shutdown
     and absence of unrecorded workers. capture(disk, name) creates a new snapshot.
     verify(disk, name) proves that exact snapshot belongs to this stopped cut.
+
+    Where each run has a disk of its own (run_disks), the disk is known only once it is reserved:
+    this run's is brought into the slot first, and no snapshot is ever taken of another run's.
     """
 
     life: Path
@@ -136,12 +158,8 @@ class MachineCheckpoint:
                 _require(not life.is_relative_to(path) and not path.is_relative_to(life))
             _require(disk == machine / "disk" / "machine.qcow2")
             _require(all(callable(fn) for fn in (self.stopped, self.capture, self.verify)))
-            self._settings = Settings(
-                data_dir=life / "data",
-                world_dir=life / "world",
-                world="vm",
-                vm_qmp_address=str(machine / "run" / "qmp.sock"),
-            )
+            self._settings = _settings_of(life, machine)
+            self._separate = run_disks.separate(machine)
             self._binding = self._registration()
             self._vm = power.VmPaths.at(machine)
             _route_settings(life, machine, scripts)
@@ -152,7 +170,7 @@ class MachineCheckpoint:
         return (
             tuple(_identity(path, directory=True) for path in roots),
             tuple(_file(path) for path in files),
-            _identity(self.disk),
+            None if self._separate else _identity(self.disk),
         )
 
     def is_bound_to(self, life: Path) -> bool:
@@ -167,22 +185,48 @@ class MachineCheckpoint:
             return False
 
     def _stamp(self, life):
-        _require(life == self.life)
+        _require(life == self.life and run_disks.separate(self.machine) == self._separate)
         vm, s = self._vm, self._settings
-        return _stopped_stamp(life, s, vm)
+        record = startwindow.last_start(vm) if self._separate else None
+        if record is None or startwindow._same_folder(record["life_folder"], life):
+            return _stopped_stamp(life, s, vm)
+
+
+        _stopped_files(life, s, vm)
+        _require(power.stop_marks(s, vm) == (None, None))
+        counts = power.generation_token(s, vm)
+        _require(counts is not None)
+        _require(run_disks.was_stopped(self.machine, life) == counts.partition("+")[0])
+        return counts, None, None
 
     def ready(self, life: Path) -> bool:
         """Advisory only. No locks, process scans, disk image reads or host calls."""
         try:
             _require(self.is_bound_to(life))
             self._stamp(life)
+            if self._separate:
+                return run_disks.disk_of(self.machine, life).is_file()
             return _identity(self.disk) == self._binding[2]
         except Exception:
             return False
 
-    def _confirm(self, stamp):
+    def _reserve(self):
+        """This run's disk in the slot, by its identity. The start locks are held."""
+        if self._separate:
+            try:
+                run_disks.bring_in(self._vm, self.life)
+            except run_disks.DiskError as error:
+                raise CheckpointUnavailable(str(error)) from None
+        return _identity(self.disk)
+
+    def _mine(self, disk):
+        _require(_identity(self.disk) == disk)
+        _require(run_disks.not_mine(self.machine, self.life) == "")
+
+    def _confirm(self, stamp, disk):
         vm = self._vm
         _require(self._registration() == self._binding)
+        self._mine(disk)
         _no_processes(self._settings, vm)
         _require(self.stopped(self.life, self.machine, self.scripts, self.disk))
         _require(self._stamp(self.life) == stamp and self._registration() == self._binding)
@@ -196,16 +240,18 @@ class MachineCheckpoint:
 
                 if not reservation.enter_context(power.start_transition(self._vm, None)):
                     raise CheckpointConflict("The machine is busy.")
-                self._confirm(stamp)
+                disk = self._reserve()
+                self._confirm(stamp, disk)
                 name = "checkpoint-" + secrets.token_hex(16)
                 _require(self.capture(self.disk, name))
                 _require(self._stamp(life) == stamp and self._registration() == self._binding)
+                self._mine(disk)
             active = True
 
             def verified(folder, snapshot):
                 with _private():
                     _require(active and folder == life and snapshot == name)
-                    self._confirm(stamp)
+                    self._confirm(stamp, disk)
                     _require(self.verify(self.disk, name))
                     return self._stamp(life) == stamp and self._registration() == self._binding
 

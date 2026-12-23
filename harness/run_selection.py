@@ -10,10 +10,11 @@ import re
 import secrets
 import sqlite3
 import tomllib
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import backup_places
 from .config import OLD_DOOR_KEYS, Settings, door_of_old
 from .fixture_targets import direct
 from .life_folder import LIFE_FILE, OPENING_FILE, _strata_digest
@@ -22,6 +23,7 @@ from .owner_checkpoints import _held, _storage
 from .prompt_library import TEXT_BYTES, PromptLibrary
 from .run_draft import PAGE_LIMIT, DraftError, DraftStore, DraftValues, RunDraft, _insert
 from .run_library import _identity, _route
+from .run_machine import RunMachine
 from .run_options import RunOptions
 from .run_prepare import (
     _MODEL_MARK,
@@ -40,6 +42,7 @@ _KEY = re.compile("[0-9a-f]{32}")
 _OPTION_LINE = re.compile(b"^" + re.escape(_OPTIONS_MARK.encode()) + b"(.*)$", re.MULTILINE)
 _PREFIX = {"prepared": "run-", "branch": "branch-"}
 _SCHEMA = 2
+OWN_DISK = object()
 _RUN = """SELECT r.run_key, r.name, r.kind, c.version, c.checkpoint_id, r.description,
                  r.revision, r.trashed
           FROM runs r LEFT JOIN choices c ON c.version=(
@@ -144,28 +147,39 @@ def _opening(folder, profile):
 
 @dataclass(frozen=True)
 class _Registration:
-    """Only registration can admit a new profile. Its signature then covers all raw bytes."""
+    """Only registration can admit a new profile. Its signature then covers all raw bytes.
+    `approved_first`: the sha256 of the settings that the application's setup prepares for the
+    first run. Where setup says it, no other settings can become the initial run; and without it,
+    none that name a model of the list."""
 
     models: ModelChoices | None = None
     approved_draft: RunDraft | None = None
     approved_opening_sha256: str | None = None
     approved_preparer: RunPreparer | None = None
+    approved_first: str | None = None
 
     def verify(self, raw, opening, binding):
         draft = self.approved_draft
         if draft is None:
-            if binding[0] is not None:
+            vouched = binding[0] is not None or self.approved_first is not None
+            if vouched and hashlib.sha256(raw).hexdigest() != self.approved_first:
                 raise SelectionConflict("The model selection was not approved.")
             return
         digest = hashlib.sha256(opening).hexdigest() if opening is not None else None
         if draft.has_opening != (opening is not None) or digest != self.approved_opening_sha256:
             raise SelectionConflict("The prepared opening has changed.")
-        if draft.model_id is not None:
+        if draft.model_id is not None and not draft.values.machine:
             expected = _settings_text(
                 _model_template(self.models, draft), draft, opening, template_door=False
             )
         elif self.approved_preparer is not None:
-            expected = self.approved_preparer._approved_text(draft, opening, options=draft.options)
+            expected = self.approved_preparer._approved_text(
+                draft,
+                opening,
+                model_id=draft.model_id,
+                model_revision=draft.model_revision,
+                options=draft.options,
+            )
         else:
             raise SelectionConflict("The approved default template is unavailable.")
         if raw != expected:
@@ -181,6 +195,14 @@ def _binding(raw: bytes):
     if marker in raw:
         raise SelectionIncompatible("The model selection is invalid.")
     return None, None
+
+
+def model_of(folder: Path) -> str | None:
+    """The model of the list that this run was made with, if it was."""
+    try:
+        return _binding((folder / LIFE_FILE).read_bytes())[0]
+    except (OSError, SelectionIncompatible):
+        return None
 
 
 def _options(raw: bytes, profile: dict) -> RunOptions:
@@ -210,7 +232,20 @@ def _policy(raw, profile):
     return policy
 
 
-def _inspect(folder: Path, *, stopped: bool, registration=None):
+def _world_allowed(profile, machine, registration) -> bool:
+    """A run with a machine belongs only to the application, which gives its `machine`. Which
+    machine it names is compared when it is registered. From then on its signature covers it."""
+    named = any(key.startswith("vm_") for key in profile)
+    if profile.get("world", "none") == "none":
+        return not named
+    return (
+        profile["world"] == "vm"
+        and machine is not None
+        and (registration is None or machine.named_by(profile))
+    )
+
+
+def _inspect(folder: Path, *, stopped: bool, registration=None, machine=None):
     """Use file identity only. Confirm a clean layout before allowing no backup."""
     *route, archive = _route(folder)
     world = _identity(folder / "world", directory=True)
@@ -218,12 +253,11 @@ def _inspect(folder: Path, *, stopped: bool, registration=None):
     profile = tomllib.loads(raw.decode("utf-8"))
     binding = _binding(raw)
     if (
-        profile.get("world", "none") != "none"
+        not _world_allowed(profile, machine, registration)
         or profile.get("lock_settings") is not True
         or (binding[0] is None and profile.get("inference", "managed") != "managed")
         or (binding[0] is None and {"strata_config", "strata_sha256"} & profile.keys())
         or any(arg.split("=", 1)[0] == "--queue" for arg in profile.get("server_args", ()))
-        or any(key.startswith("vm_") for key in profile)
         or direct(folder / "standin", optional=True)
     ):
         raise SelectionUnavailable("This run does not have a portable locked profile.")
@@ -234,7 +268,9 @@ def _inspect(folder: Path, *, stopped: bool, registration=None):
         locks = ("harness.lock", "control/supervising.lock", "control/window.lock")
         if any(_held(folder / "data" / lock) for lock in locks):
             raise SelectionConflict("A selected run is active.")
-        if archive is None:
+
+
+        if archive is None and (registration is not None or profile.get("world") != "vm"):
             _layout(folder, opening)
     signature = _digest((folder, route, world, raw))
     if binding[0] is not None:
@@ -361,8 +397,29 @@ def _discard_source(db, current_id, discard):
     return source
 
 
+def _place_for_copies(folder: Path, name: str) -> None:
+    """Every new run keeps its copies where the owner chose. Where that cannot be written down it
+    keeps them in its own folder, and the page says so: a run is never refused for it."""
+    with suppress(OSError, ValueError):
+        backup_places.give(folder, name)
+
+
 class RunSelection:
     """Supply initialize_as only when naming the initial run at first provisioning."""
+
+    _machine: RunMachine | None = None
+    _approved_first: str | None = None
+
+    @classmethod
+    def of_application(
+        cls, machine: RunMachine | None, directory: Path, *, approved_first=None, **runs
+    ):
+        """For the installed application, whose runs may have its machine. `approved_first`: as in
+        _Registration."""
+        service = cls.__new__(cls)
+        service._machine, service._approved_first = machine, approved_first
+        service.__init__(directory, **runs)
+        return service
 
     def __init__(
         self,
@@ -385,7 +442,10 @@ class RunSelection:
                 if db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone():
                     raise SelectionConflict("Run selection was already initialized.")
                 signature, archive, *_ = _inspect(
-                    initial, stopped=False, registration=_Registration()
+                    initial,
+                    stopped=False,
+                    registration=_Registration(approved_first=self._approved_first),
+                    machine=self._machine,
                 )
                 db.execute("""CREATE TABLE runs (
                     run_id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL,
@@ -410,6 +470,8 @@ class RunSelection:
             self._resolve(db, initial_id, selected, stopped=False)
             if selected != initial_id:
                 self._resolve(db, selected, selected, stopped=False)
+        if initialize_as is not None:
+            _place_for_copies(initial, initialize_as)
 
     def _root_signature(self):
         paths = (*self._roots, self._initial)
@@ -474,7 +536,9 @@ class RunSelection:
             draft = registration.approved_draft
             if draft is not None and (kind != "prepared" or run_id != _prepared_id(draft)):
                 raise SelectionConflict("The prepared draft has changed.")
-            signature, archive, *_, raw = _inspect(folder, stopped=True, registration=registration)
+            signature, archive, *_, raw = _inspect(
+                folder, stopped=True, registration=registration, machine=self._machine
+            )
             if draft is None and kind == "prepared" and _POLICY_MARK.encode() in raw:
                 raise SelectionConflict("The tool restrictions were not approved.")
             if (archive is not None) != (kind == "branch"):
@@ -485,7 +549,8 @@ class RunSelection:
                 (run_id, name, kind, signature, archive, description),
             ).rowcount:
                 raise SelectionConflict("This run is already registered.")
-            return RegisteredRun(run_id, name, kind, description=description)
+        _place_for_copies(folder, name)
+        return RegisteredRun(run_id, name, kind, description=description)
 
     def current(self) -> Selection:
         with self._connect(read=True) as db:
@@ -570,7 +635,9 @@ class RunSelection:
             raise SelectionConflict("Unknown registered run.")
         kind, expected, pinned = row
         folder = self._initial if kind == "initial" else self._folder(key, kind)
-        signature, archive, profile, *details = _inspect(folder, stopped=stopped)
+        signature, archive, profile, *details = _inspect(
+            folder, stopped=stopped, machine=self._machine
+        )
         if signature != expected:
             raise SelectionConflict("A registered run has changed.")
         if "strata_config" in profile:
@@ -581,6 +648,16 @@ class RunSelection:
         elif archive != pinned:
             raise SelectionConflict("A registered archive has changed.")
         return folder, archive, profile, *details
+
+    def folders(self) -> dict[str, tuple[str, Path]]:
+        """Every registered run by its ID, also one in Trash: its name, and where it lies. Host
+        only, and only for looking what is at work: no folder is checked here."""
+        with self._connect(read=True) as db:
+            rows = db.execute("SELECT run_key, name, kind FROM runs").fetchall()
+        return {
+            key: (name, self._initial if kind == "initial" else self._folder(key, kind))
+            for key, name, kind in rows
+        }
 
     def resolve(self, run_id: str) -> Path:
         """Return a verified folder to the host. Never expose this path to the client."""
@@ -622,7 +699,13 @@ class RunSelection:
                 approval.verify(original, raw, binding)
             try:
                 return (
-                    DraftValues(row.name, row.description, pause, _communication(profile)),
+                    DraftValues(
+                        row.name,
+                        row.description,
+                        pause,
+                        _communication(profile),
+                        machine=profile.get("world") == "vm",
+                    ),
                     raw,
                     binding,
                     options,
@@ -716,7 +799,8 @@ class RunSelection:
     ) -> Selection:
         """Host authorization attests both stops and the exact source recovery checkpoint.
 
-        Return the verified checkpoint ID, or True only for a clean unstarted source.
+        Return the verified checkpoint ID, or True only for a clean unstarted source. A run with a
+        machine keeps its own disk (run_disks): the stopped run is its own saved state, OWN_DISK.
         The host retains its operation guard until the new viewer is bound.
         Only an explicit DiscardTo moves the old run to Trash in this transaction.
         """
@@ -730,7 +814,9 @@ class RunSelection:
             target = self._resolve(db, target_id, current_id, stopped=True)
             marks = _marks(source[0]), _marks(target[0])
             proof = authorize(source[0], target[0])
-            if source[1] is None and proof is True:
+            if (source[1] is None and proof is True) or (
+                source[2].get("world") == "vm" and proof is OWN_DISK
+            ):
                 proof = None
             elif source[1] is None or type(proof) is not str or not _KEY.fullmatch(proof):
                 raise SelectionUnavailable("Stopped runs and a verified recovery are required.")

@@ -17,7 +17,7 @@ from . import archive as A
 from .config import Settings, has_messages
 from .control import host_log, write_alert
 from .naming import canonical, second, shorter, tool
-from .text import held, in_words, one_line, utc_stamp
+from .text import in_words, one_line, utc_stamp
 from .toolcheck import echo
 from .tools import (MAX_ITEM_NUMBER, ToolBox, ToolResult, own_texts, search_description,
                     with_texts)
@@ -476,7 +476,6 @@ class _WorldTools:
 
     def add_to(self, toolbox: ToolBox) -> None:
         self.toolbox = toolbox
-        kept = f"{self.s.result_cap_chars:,}"
         search = self.world.search
         short = shorter(self.s)
         d2 = second(self.s)

@@ -28,7 +28,15 @@ from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any, Optional
 
-from harness import approval_session, mailbox, owner, startwindow, stopfacts
+from harness import (
+    approval_session,
+    clear_stop,
+    mailbox,
+    owner,
+    start_watch,
+    startwindow,
+    stopfacts,
+)
 from harness import archive as A
 from harness import stats as harness_stats
 from harness import stop_records as SR
@@ -83,6 +91,8 @@ NEW_ITEMS = 200
 LOCK_LOOK_SECONDS = 5.0
 FACTS_SECONDS = 2.0
 
+
+NEVER_STARTING = ("finished", "ended_by_him", "emergency_stopped", "stopped_by_harness")
 ACTIVE_STATES = ("thinking", "writing", "tool", "processing", "waiting", "paused")
 WAITING_STATES = {"model_down": "waiting for the model", "machine_down": "the model's machine not reachable",
                   "pc_in_use": "PC in use: the model is stopped"}
@@ -469,11 +479,15 @@ class Life:
         life_folder: Path | None = None,
         data_dir: Path | None = None,
         allow_first_start: bool = False,
+        application=None,
     ):
+        self.application = application
         if (life_folder is None) == (data_dir is None):
             raise ValueError("give a life folder or a data folder")
         if life_folder is not None:
-            self.s = life_settings(Path(life_folder))
+
+            shown = {"reach": False} if application else {}
+            self.s = life_settings(Path(life_folder), **shown)
             self.folder = Path(life_folder).resolve()
             self.mode = Mode(True, "life")
         else:
@@ -516,6 +530,7 @@ class Life:
         self._guard = threading.Lock()
         self._power_lock = threading.Lock()
         self._awaiting_start = None
+        self._start_counts = None
         self._emergencies = {}
         self._marking = threading.Lock()
 
@@ -897,6 +912,12 @@ class Life:
         if first_step is not None and requested is not None and first_step < requested:
             first_step = None
         state, words = self._overall(running, pc_on, held, first_step)
+        waits_for = None
+
+
+        if (not running or state == "ending") and state not in NEVER_STARTING and self._start_under_way():
+            state, words = "starting", "starting"
+            waits_for = self._waits_for() if s.world == "vm" else None
         power = self._power()
         facts = self.facts(running, held) if self.mode.live else None
 
@@ -931,6 +952,10 @@ class Life:
 
             "starting_since": (live.get("since") if live and live.get("state") == "starting" else requested)
             if state == "starting" else None,
+            "waits_for": waits_for,
+            "self_stop": {"reason": harmless(str(st.get("stopped"))),
+                          "since": (st.get("self_stop") or {}).get("ts")}
+            if state == "stopped_by_harness" else None,
             "awaiting_archive": self.db.waiting,
             "doing": doing,
             "context": {
@@ -1643,12 +1668,69 @@ class Life:
         if self._track_command:
             self._track_command(proc)
         self._awaiting_start = requested
+        self._start_counts = began
         self._start = (proc, time.monotonic(), output, requested)
         end = time.monotonic() + wait
         while proc is not None and proc.poll() is None and time.monotonic() < end \
                 and not self.harness_alive():
             time.sleep(0.2)
         return {"started": True, **self.power_start_progress()}
+
+    def _start_under_way(self) -> bool:
+        """Whether a start that this window made is still on its way to the life's lock: its launch
+        runs, and no stop of any kind was made since."""
+        started = getattr(self, "_start", None)
+        if started is None or self._awaiting_start != started[3]:
+            return False
+        proc = started[0]
+        return (proc is not None and proc.poll() is None
+                and generation_token(self.s, VmPaths.for_life(self.s)) == self._start_counts)
+
+    def _waits_for(self) -> str:
+        """What a start under way waits for: how far its launch says the model's machine is."""
+        said = start_output(self._start[2])
+        if any(line.startswith(start_watch.FAILED) for line in said):
+            return "the model's machine to be shut down, because the start failed"
+        on = ", which is on and still starting up" if start_watch.ON in said else ""
+        return "the model's machine" + on
+
+    def allow_start(self) -> dict:
+        """"Allow this run to start again", after the harness stopped it: the owner's
+        `--clear-alert` without running anything."""
+        self._require_live()
+        with self._power_lock:
+            self._check_start()
+        if self._start_under_way():
+            raise WindowError("A start is still under way. Try again once it has ended.")
+        try:
+            clear_stop.clear(self.folder)
+        except clear_stop.Refused as refused:
+            raise WindowError(str(refused)) from None
+        return {"allowed": True}
+
+    def _start_failed(self, lines: list[str], hangs: int = 0) -> dict:
+        """A start that is over and did not work, or hangs (`hangs`: for so many minutes): in plain
+        words what happened and what to press. The emergency stop ends every run on the PC, so it
+        is named only where this run's own machine came up and was left on, or its launch hangs.
+        What the launch said stays in `lines`, which the page shows under Details."""
+        said = "\n".join(lines)
+        clear = "Press Emergency stop (it ends all runs on this PC) to clear what is left, then Start. "
+        vm = self.s.world == "vm"
+        seen = [line for line in lines if line.startswith(start_watch.FAILED)]
+        if seen:
+            words = seen[-1].removeprefix(start_watch.FAILED)
+            words = words[0].upper() + words[1:].rstrip() + " "
+            if start_watch.SLOW not in seen[-1] + " ":
+                words += "Press Start to try again. " if start_watch.OFF_AGAIN in lines else clear
+        elif re.search(r"The machine of [^\n]+ is still ", said):
+            words = "The model did not start: another run's machine is still on. Shut down that machine, then Start. "
+        elif re.search(r"ssh did not answer|the machine stopped:", said) and vm:
+            words = "The model's machine did not come up. " + clear
+        elif hangs:
+            words = f"The model has not started after {hangs} minutes. " + (clear if vm else "")
+        else:
+            words = "The model did not start. "
+        return {"done": True, "ok": False, "lines": lines, "plain": words + "Details say why."}
 
     def power_start_progress(self) -> dict:
         """Report the launch separately from confirmed model activity."""
@@ -1675,32 +1757,28 @@ class Life:
                 if code is not None
                 else ("The start check timed out. " if done else "")
             )
-            return {
+            answer = {
                 "done": done,
                 "ok": False,
                 "lines": lines
                 + [reason + "The life lock is unavailable. Model activity is not confirmed."],
             }
+            if done:
+                answer["plain"] = "It is not confirmed that the model started. Stop ends it; Details say more."
+            return answer
+        if code is not None and self.state.get("stopped"):
+            return {"done": True, "ok": False, "see": "alerts",
+                    "lines": lines + [f"The launch command ended (exit code {code}). Model activity was not confirmed."],
+                    "plain": "The harness stopped this run itself, and it stays stopped until you allow "
+                             "it. Open Alerts: it says why and what to do."}
         if code is not None:
-            return {
-                "done": True,
-                "ok": False,
-                "lines": lines
-                + [
-                    f"The launch command ended (exit code {code}). "
-                    "Model activity was not confirmed."
-                ],
-            }
+            return self._start_failed(
+                lines + [f"The launch command ended (exit code {code}). Model activity was not confirmed."])
         if time.monotonic() - began > START_WATCH_SECONDS:
-            return {
-                "done": True,
-                "ok": False,
-                "lines": lines
-                + [
-                    f"The model is still not running {START_WATCH_SECONDS // 60} minutes "
-                    "after Start. The launch command is still running."
-                ],
-            }
+            minutes = START_WATCH_SECONDS // 60
+            return self._start_failed(
+                lines + [f"The model is still not running {minutes} minutes after Start. The launch command is still running."],
+                minutes)
         return {
             "done": False,
             "ok": False,
@@ -1894,6 +1972,8 @@ class Life:
             every=self.s.health_every_seconds,
             points=points,
             zone=self.s.shown_timezone,
+
+            own=getattr(self, "application", None) is not None,
         )
 
 
@@ -1989,8 +2069,15 @@ class Life:
             return page
         folder = self.egress_dir()
         page["folder"] = str(folder)
+        never = self.db.waiting or self.state.get("heartbeat") is None
         try:
             days = _connection_days(folder, before)
+        except FileNotFoundError:
+            if never:
+                page["nothing_yet"] = True
+                return page
+            page["note"] = "The connection folder could not be read."
+            return page
         except OSError:
             page["note"] = "The connection folder could not be read."
             return page
@@ -2017,6 +2104,8 @@ class Life:
             )
         page["records"] = records[:limit]
         page["note"] = " ".join(sorted(notes))
+        if never and not records and not notes and not host:
+            page["nothing_yet"] = True
         return page
 
     def away(self, since_item: int, before: int | None = None) -> dict:

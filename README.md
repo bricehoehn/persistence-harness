@@ -1,62 +1,67 @@
-# Persistence Harness
+# Persistence Harness for Windows
 
-A program for Windows that gives a local AI model a continuing existence: memory across contexts, notes, a searchable archive of everything it wrote and did, pauses and alarms, mail, and, if you wish, a separate virtual machine of its own with internet access. You watch it, write with it, and stop it from a page in your browser.
+A program that runs an AI model on your own PC. The model keeps a memory of what
+it does. You can write to it, watch it and stop it. If you wish, it gets a virtual
+computer of its own inside your PC, with internet access.
 
-**This is an early version, for people who are comfortable with Python and a command line.** There is no installer yet; one is being built.
+**Download:** the installer is on the
+[releases page](https://github.com/bricehoehn/persistence-harness/releases).
 
-## What is in here
+## What the PC needs
 
-| Folder | What it does |
-|---|---|
-| `harness` | The run itself: contexts, memory, tools, archive, model server, stops |
-| `ui` | The page you watch and control it from (this PC only by default) |
-| `vm` | The model's separate machine: building it, starting it, its network limits |
-| `descriptions` | The text the model reads at the start of each context |
-| `scripts` | The independent emergency stop |
-| `app` | First parts of the coming Windows application |
+- Windows 11.
+- 80 GB of free disk space.
+- Recommended: 48 GB of memory and an NVIDIA graphics card with 12 GB. With less
+  it may be slow or not fit.
+- About 30 to 40 GB of downloads during setup. The model is the largest part. It
+  is not included in the program.
 
-## What you need
+It was measured on one PC only.
 
-- Windows 11 and Python 3.12 or 3.14
-- A model: either llama.cpp's `llama-server` with a model file, or any local server with an OpenAI-style interface ([ENGINE-SETUP.md](ENGINE-SETUP.md))
-- For the memory search, an embedding model on disk. The harness never downloads it by itself.
-- For the separate machine, QEMU and a machine image built with the files in `vm/build`
+## Installing
 
-It was developed on a PC with 64 GB of memory and a 12 GB graphics card. Other hardware is untested.
+You run the
+installer (no administrator rights needed), and a guided setup of eleven steps
+does the rest. It lists every download with its size, maker and licence and
+starts only when you agree. The full steps are in [the how-to](app/docs/HOW-TO.md).
 
-## Set up
+Windows may warn that the publisher is unknown, because the installer is not
+signed. PCs with Smart App Control switched on block parts of it. Do not switch
+that protection off for this.
 
-```powershell
-python -m venv .venv
-.venv\Scripts\python -m pip install -r requirements.txt
-Copy-Item place.example.txt place.txt
-```
+## Safety, in plain words
 
-Fill in `place.txt`, then make a run and open its page:
-
-```powershell
-.venv\Scripts\python -m harness.run --life "C:\Runs\first" --new
-.venv\Scripts\python -m ui --life "C:\Runs\first" --open
-```
-
-The run's settings are in `life.toml` in its folder. Without `world = "vm"` the model has no machine and no internet access. To use the `.cmd` files, put the full path of the run's folder in a file named `LIFE.txt` beside them.
-
-## Before you start one
-
-- The model can be wrong. With a machine and internet access it can act on its own, including writing to people and websites. You are responsible for what it does.
-- Start it with your normal Windows rights, never as administrator.
-- `Emergency stop.cmd` stops **every** run it finds on the PC, not only one.
-- Everything the model writes and does is kept in the run's folder, unencrypted. Do not share that folder without looking through it.
-- The page's address holds its key. Do not put the page on the open internet.
-
-## State of this version
-
-The automated tests are not part of this repository. This copy was made from a development version. The parts under `app` are unfinished, and setup on a clean PC has not been tested yet.
+- The model is an AI. It can be wrong.
+- With its own computer it acts on its own: it can open websites and send
+  messages. That goes out through your internet connection, and you are
+  responsible for it.
+- Its computer is separated from your files and cannot reach your home network.
+  That lowers the risk. It does not remove it.
+- There is a Stop button and an emergency stop. The emergency stop ends all runs
+  that are working on the PC. Stopping cannot undo what was already done.
+- Your data stays on your PC, unencrypted. The program sends no usage statistics
+  to its author. See [privacy](app/docs/PRIVACY.md).
 
 ## Licence
 
-Copyright 2026 the Persistence Harness authors. Licensed under the [Apache License 2.0](LICENSE): you may use, change and share it, also commercially, as long as you keep the notices. It comes without any warranty.
+Apache License 2.0, free of charge. Copyright 2026 Brice Hoehn. Parts made by others keep their own licences:
+[third-party notices](app/docs/THIRD-PARTY.md).
 
-## Parts made by others
+## Not tried yet
 
-The two chat templates in `harness/templates` are derived from Qwen's and changed. See [THIRD-PARTY.md](THIRD-PARTY.md).
+It was tried on one PC with Windows 11 and a 12 GB NVIDIA card. Among what nobody
+has tried: other graphics cards and smaller PCs, access from a phone, the big
+model download, going back to a saved point, and runs over many hours. The full
+list is in the how-to, part
+[Not tried yet](app/docs/HOW-TO.md#10-not-tried-yet).
+
+## Help
+
+Questions and faults: https://github.com/bricehoehn/persistence-harness/issues
+(public).
+
+**A security fault:** report it privately. Open
+https://github.com/bricehoehn/persistence-harness, click "Security", then "Report
+a vulnerability". If that button is not there, open an issue that says only that
+you found a security fault, and ask for a private way to send the details. Never
+put details of a security hole, or private data, into a public issue.

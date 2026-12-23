@@ -120,11 +120,60 @@ def _check_calls(delta, ids):
             raise ModelUnavailable("Conflicting tool call IDs")
 
 
-class EndpointModel(LocalModel):
-    """Reuse the guarded streaming client. Nothing here starts or stops an engine."""
+class _Tags:
+    """Takes the thinking out of a reply's text, for an engine that leaves it there between
+    <think> and </think>. Marks may be cut anywhere between two pieces."""
 
-    def __init__(self, settings, *, held=lambda: False, transport=None):
+    OPEN, CLOSE = "<think>", "</think>"
+
+    def __init__(self, opened: bool = False):
+        """opened: the engine's template wrote the opening mark, only the closing one comes."""
+        self._kept, self._mark = "", self.CLOSE if opened else self.OPEN
+
+    def split(self, piece: str, *, last: bool = False) -> tuple[str, str]:
+        """(thinking, text) of what is certain now."""
+        thinking, said, self._kept = "", "", self._kept + piece
+        if self._mark == self.OPEN:
+            start = self._kept.lstrip()
+            if len(start) < len(self.OPEN) and self.OPEN.startswith(start):
+                return ("", self._take()) if last else ("", "")
+            opened = start.startswith(self.OPEN)
+            self._mark = self.CLOSE if opened else None
+            self._kept = start[len(self.OPEN) :] if opened else self._kept
+        if self._mark == self.CLOSE:
+            thinking, closed, after = self._kept.partition(self.CLOSE)
+            if closed:
+                self._mark, self._kept = None, after.lstrip("\n")
+            else:
+                sure = len(self._kept) if last else self._sure()
+                thinking, self._kept = self._kept[:sure], self._kept[sure:]
+        if self._mark is None:
+            said = self._take()
+        return thinking, said
+
+    def _take(self) -> str:
+        text, self._kept = self._kept, ""
+        return text
+
+    def _sure(self) -> int:
+        """Up to where no closing mark can have begun."""
+        for size in range(min(len(self.CLOSE) - 1, len(self._kept)), 0, -1):
+            if self._kept.endswith(self.CLOSE[:size]):
+                return len(self._kept) - size
+        return len(self._kept)
+
+
+class EndpointModel(LocalModel):
+    """Reuse the guarded streaming client. Nothing here starts or stops an engine. `found`: what the
+    test of this engine found (own_engine.FOUND). Without it nothing but plain Chat Completions is
+    used."""
+
+    def __init__(self, settings, *, held=lambda: False, transport=None, found=None, api_key=None):
         validate(settings)
+        self.found = found or {}
+        self._answers = self.found.get("answers", False)
+        self.keeps_thinking = self._answers and settings.keep_thinking
+        self.reports_size = self.found.get("usage", False)
         self._held = held
         self._socket = None
         self._cancel_reason = None
@@ -136,7 +185,8 @@ class EndpointModel(LocalModel):
             limits=httpx.Limits(max_keepalive_connections=0),
             event_hooks={"request": [self._track_request]},
         )
-        super().__init__(settings, http=client, api_key=lambda: os.getenv("HARNESS_MODEL_API_KEY"))
+        key = api_key or (lambda: os.getenv("HARNESS_MODEL_API_KEY"))
+        super().__init__(settings, http=client, api_key=key)
         self.url = origin(settings.server_url)
 
     def _track_request(self, request):
@@ -194,7 +244,39 @@ class EndpointModel(LocalModel):
         capabilities = self._discover()
         capabilities.validate(self.s)
         self._capabilities = capabilities
+        if self._answers:
+            self._check_window()
         return self.stamp()
+
+    def props(self) -> dict:
+        """What llama-server's /props tells of itself; nothing from another engine."""
+        try:
+            answer = self.http.get(self.url + "/props", headers=self._headers(), timeout=10)
+            told = answer.json() if answer.status_code == httpx.codes.OK else None
+            return told if isinstance(told, dict) else {}
+        except (httpx.HTTPError, ValueError):
+            return {}
+        finally:
+            self._socket = None
+
+    def window(self) -> int | None:
+        """The loaded window as /props tells it, or None."""
+        settings = self.props().get("default_generation_settings")
+        return _positive_int(settings.get("n_ctx")) if isinstance(settings, dict) else None
+
+    def _build_chat_fields(self, *given):
+        body = super()._build_chat_fields(*given)
+        if self.found.get("effort") is False:
+            body.pop("reasoning_effort", None)
+        return body
+
+    def _check_window(self) -> None:
+        loaded = self.window()
+        if loaded is not None and loaded < self.s.context_tokens:
+            raise ModelFatal(
+                f"The engine was started with a window of {loaded} tokens. This run needs"
+                f" {self.s.context_tokens}."
+            )
 
     @property
     def max_output_tokens(self) -> int | None:
@@ -211,12 +293,15 @@ class EndpointModel(LocalModel):
                 "max_output_tokens": self.max_output_tokens,
                 "images": self.s.supports_images,
                 "line_role": self.s.line_role,
-                "keep_thinking": False,
+                "keep_thinking": self.keeps_thinking,
                 **self._sampler(),
+                **({"found": self.found} if self.found else {}),
             },
         }
 
     def _sampler(self):
+        if self._answers:
+            return super()._sampler()
         return {
             "temperature": self.s.temperature,
             "top_p": self.s.top_p,
@@ -229,6 +314,18 @@ class EndpointModel(LocalModel):
         ):
             raise ModelFatal("This endpoint profile is text-only")
         output_limit = self.max_output_tokens
+        if self._answers:
+            body = super().request_body(
+                model=model,
+                system=system,
+                messages=messages,
+                tools=tools,
+                max_tokens=max_tokens,
+                **options,
+            )
+            if output_limit is not None:
+                body["max_tokens"] = min(max_tokens, output_limit)
+            return body
         body = {
             "model": model,
             "max_tokens": min(max_tokens, output_limit) if output_limit is not None else max_tokens,
@@ -254,11 +351,28 @@ class EndpointModel(LocalModel):
             self._socket = None
             self._cancel_reason = None
 
+    def _own_fields(self, events):
+        """The thinking put where the client reads it, wherever this engine writes it."""
+        where = self.found.get("thinking")
+        tags = _Tags(opened=where == "closing")
+        for event in events:
+            for choice in event.get("choices") or []:
+                delta = choice.get("delta") or {}
+                if where == "reasoning" and isinstance(delta.get("reasoning"), str):
+                    delta.setdefault("reasoning_content", delta["reasoning"])
+                elif where in ("tags", "closing") and (
+                    delta.get("content") or choice.get("finish_reason")
+                ):
+                    last = bool(choice.get("finish_reason"))
+                    thinking, said = tags.split(delta.get("content") or "", last=last)
+                    choice["delta"] = delta | {"reasoning_content": thinking, "content": said}
+            yield event
+
     def _reply_events(self, response, heard):
         finish = None
         ids = {}
         try:
-            for event in super()._reply_events(response, heard):
+            for event in self._own_fields(super()._reply_events(response, heard)):
                 if self._cancel_reason:
                     break
                 choices = event.get("choices") or []
@@ -284,20 +398,31 @@ class EndpointModel(LocalModel):
 
 
 
-    def count_tokens(self, **_):
-        return None
+    def _asked(self, ask, *given, **named):
+        if not self._answers:
+            return None
+        replying = self._socket
+        try:
+            return ask(*given, **named)
+        except ModelUnavailable:
+            return None
+        finally:
+            self._socket = replying
 
-    def count_text(self, _text):
-        return None
+    def count_tokens(self, **given):
+        return self._asked(super().count_tokens, **given)
 
-    def text_pieces(self, _text):
-        return None
+    def count_text(self, text):
+        return self._asked(super().count_text, text)
 
-    def rendered_prompt(self, **_):
-        return None
+    def text_pieces(self, text):
+        return self._asked(super().text_pieces, text)
 
-    def _end_thinking(self, _completion_id):
-        return False
+    def rendered_prompt(self, **given):
+        return self._asked(super().rendered_prompt, **given)
+
+    def _end_thinking(self, completion_id):
+        return bool(self._asked(super()._end_thinking, completion_id))
 
     @staticmethod
     def _raise_for(status, _body):

@@ -6,7 +6,7 @@ a run the owner or an emergency stop ended is started again only by the owner's 
 
 from pathlib import Path
 
-from . import outages, supervise
+from . import outages, own_engine, supervise
 from .config import Settings
 from .control import Control
 from .life_folder import end_mark, refused_because_ended
@@ -34,7 +34,7 @@ def automatic(s: Settings) -> list[dict]:
         "alert_after_failures": s.model_alert_after_failures,
         "then": "It keeps trying. The endpoint is not the harness's own and is never restarted.",
     }
-    if not s.external_inference:
+    if not s.external_inference or own_engine.starts(s):
         model["restarted_after_failures"] = outages.HUNG_AFTER_FAILURES
         model["then"] = (
             "It keeps trying. A server that runs but fails this often in a row is restarted at "
