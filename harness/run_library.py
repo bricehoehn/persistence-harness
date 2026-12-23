@@ -200,6 +200,17 @@ class RunLibrary:
             run_id, source.name, source.kind, evidence, source.model, source.context_tokens
         )
 
+    def settings_saved(self, folder: Path, raw: bytes) -> None:
+        """The host itself has just written these settings into this run."""
+        for key, (source, known) in self._entries.items():
+            if source.folder == folder and known is not None:
+                now = _known(folder)
+                if (
+                    _same(source, (known[0], now[1]), now)
+                    and now[1] == hashlib.sha256(raw).digest()
+                ):
+                    self._entries[key] = source, now
+
     def page(self, *, offset: int = 0, limit: int = PAGE_LIMIT) -> list[RunSummary]:
         if (
             type(offset) is not int

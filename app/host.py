@@ -48,7 +48,7 @@ from ui.life import Life, WindowError
 from ui.server import LOOK_HEADER
 from vm.private import PrivateError, _close_empty, current_user, private_folder
 
-from . import hardware, own, remote
+from . import first_run, hardware, own, remote
 from .away import STOP, Away
 from .devices import ROUTES as DEVICE_ROUTES
 from .devices import Devices
@@ -129,6 +129,9 @@ class Host:
         pause = new_run["draft"]["max_sleep_seconds"] // 60
         settings = new_run["settings"] | hardware.new_machine()
         self.application = Application(self.version, settings, pause_minutes=pause)
+        self.application.first_text = partial(
+            first_run.registered_text, data, self.application.machine
+        )
         self.front: Front | None = None
         self.remote: remote.Remote | None = None
         self._shown: Path | None = None

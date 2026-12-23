@@ -10,14 +10,16 @@ import re
 import secrets
 import sqlite3
 import tomllib
+from collections.abc import Callable
 from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import backup_places
+from . import backup_places, run_disks
 from .config import OLD_DOOR_KEYS, Settings, door_of_old
 from .fixture_targets import direct
 from .life_folder import LIFE_FILE, OPENING_FILE, _strata_digest
+from .machine_profile import MachineProfile
 from .model_choices import ModelChoiceError, ModelChoices
 from .owner_checkpoints import _held, _storage
 from .prompt_library import TEXT_BYTES, PromptLibrary
@@ -64,6 +66,10 @@ class SelectionError(Exception):
 
 class SelectionConflict(SelectionError):
     """The approved choice no longer matches the registered runs."""
+
+
+class RunChanged(SelectionConflict):
+    """A registered run is not the one that was registered any more."""
 
 
 class SelectionUnavailable(SelectionError):
@@ -140,6 +146,21 @@ def _upgrade(db):
 
 def _digest(value) -> str:
     return hashlib.sha256(repr(value).encode()).hexdigest()
+
+
+def _with_settings(folder: Path, raw: bytes) -> str:
+    """This run with these settings, whatever file holds them."""
+    run, _settings, data, _archive = _route(folder)
+    return _digest((folder, run, data, _identity(folder / "world", directory=True), raw))
+
+
+def _only_resized(text: bytes | None, raw: bytes, profile: dict) -> bool:
+    """Whether these are the settings `text`, or what the program writes of them when only the
+    machine's processors and memory are chosen anew (machine_settings)."""
+    from .machine_settings import _rewrite
+
+    size = MachineProfile.from_table(profile["machine_profile"])
+    return text is not None and raw == _rewrite(text, size)
 
 
 def _opening(folder, profile):
@@ -420,15 +441,24 @@ class RunSelection:
 
     _machine: RunMachine | None = None
     _approved_first: str | None = None
+    _registered_text: Callable | None = None
 
     @classmethod
     def of_application(
-        cls, machine: RunMachine | None, directory: Path, *, approved_first=None, **runs
+        cls,
+        machine: RunMachine | None,
+        directory: Path,
+        *,
+        approved_first=None,
+        registered_text=None,
+        **runs,
     ):
         """For the installed application, whose runs may have its machine. `approved_first`: as in
-        _Registration."""
+        _Registration. `registered_text`(kind, run_id, raw): the settings that this run was
+        registered with, made again from the choices kept for it, or None (_mend)."""
         service = cls.__new__(cls)
         service._machine, service._approved_first = machine, approved_first
+        service._registered_text = registered_text
         service.__init__(directory, **runs)
         return service
 
@@ -476,6 +506,13 @@ class RunSelection:
             if db.execute("SELECT roots FROM binding").fetchone() != (self._binding,):
                 raise SelectionConflict("The registered storage roots have changed.")
             _upgrade(db)
+
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS settings_saves "
+                "(run_key TEXT PRIMARY KEY, contents TEXT NOT NULL)"
+            )
+            if initialize_as is None and self._registered_text is not None:
+                self._mend(db)
             (initial_id,) = db.execute("SELECT run_id FROM choices WHERE version=1").fetchone()
             selected = _current(db).run_id
             self._resolve(db, initial_id, selected, stopped=False)
@@ -483,6 +520,41 @@ class RunSelection:
                 self._resolve(db, selected, selected, stopped=False)
         if initialize_as is not None:
             _place_for_copies(initial, initialize_as)
+
+    def _place_of(self, key: str, kind: str) -> Path:
+        return self._initial if kind == "initial" else self._folder(key, kind)
+
+    def _mend(self, db) -> None:
+        """Version 1.0.0 as first published wrote a machine's size without renewing the signature
+        of the run. Renewed here only if the run has its disk and nothing but that size differs
+        from what was registered. Every other changed run is refused as ever (_resolve)."""
+        rows = db.execute("SELECT run_key, kind, signature FROM runs WHERE kind!='branch'")
+        for key, kind, registered in rows.fetchall():
+            with suppress(Exception):
+                folder = self._place_of(key, kind)
+                now, _, profile, *_, raw = _inspect(folder, stopped=False, machine=self._machine)
+                if now == registered or now.rpartition(":")[0] != registered.rpartition(":")[0]:
+                    continue
+                run_disks.disk_of(self._machine.root, folder)
+                if _only_resized(self._registered_text(kind, key, raw), raw, profile):
+                    db.execute("UPDATE runs SET signature=? WHERE run_key=?", (now, key))
+
+    @contextmanager
+    def saving_settings(self, folder: Path, raw: bytes):
+        """Host only, around the replacement of a run's settings file by `raw`. First it is written
+        down that these very settings may follow for this run. Broken off anywhere after that, the
+        run is known by the settings it had, or by these."""
+        with self._connect() as db:
+            rows = db.execute("SELECT run_key, kind FROM runs").fetchall()
+            (key,) = (k for k, kind in rows if self._place_of(k, kind) == folder)
+            current = _current(db).run_id
+            self._resolve(db, key, current, stopped=False)
+            db.execute(
+                "INSERT INTO settings_saves VALUES (?,?)", (key, _with_settings(folder, raw))
+            )
+        with self._connect() as db:
+            yield
+            self._resolve(db, key, current, stopped=False)
 
     def _root_signature(self):
         paths = (*self._roots, self._initial)
@@ -645,12 +717,17 @@ class RunSelection:
         if row is None:
             raise SelectionConflict("Unknown registered run.")
         kind, expected, pinned = row
-        folder = self._initial if kind == "initial" else self._folder(key, kind)
+        folder = self._place_of(key, kind)
         signature, archive, profile, *details = _inspect(
             folder, stopped=stopped, machine=self._machine
         )
         if signature != expected:
-            raise SelectionConflict("A registered run has changed.")
+            saved = db.execute("SELECT contents FROM settings_saves WHERE run_key=?", (key,))
+            if saved.fetchone() != (_with_settings(folder, details[-1]),):
+                raise RunChanged("A registered run has changed.")
+        if pin:
+            db.execute("UPDATE runs SET signature=? WHERE run_key=?", (signature, key))
+            db.execute("DELETE FROM settings_saves WHERE run_key=?", (key,))
         if "strata_config" in profile:
             _strata_digest(Path(profile["strata_config"]), profile["strata_sha256"])
         if key == current and pinned is None and archive is not None:
@@ -665,10 +742,7 @@ class RunSelection:
         only, and only for looking what is at work: no folder is checked here."""
         with self._connect(read=True) as db:
             rows = db.execute("SELECT run_key, name, kind FROM runs").fetchall()
-        return {
-            key: (name, self._initial if kind == "initial" else self._folder(key, kind))
-            for key, name, kind in rows
-        }
+        return {key: (name, self._place_of(key, kind)) for key, name, kind in rows}
 
     def resolve(self, run_id: str) -> Path:
         """Return a verified folder to the host. Never expose this path to the client."""

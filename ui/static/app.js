@@ -67,7 +67,10 @@ const NO_ANSWER = "no answer from the PC";
 async function answerOf(path, signal) {
   const strict = path === "/api/approval" || path.startsWith("/api/draft-policy?");
   const r = await ask(path, { signal, redirect: strict ? "error" : "follow" });
-  if (strict && r.status !== 200) throw Object.assign(new Error(), { status: r.status });
+  if (strict && r.status !== 200) {              // (words only where they are marked as the program's own)
+    const said = r.headers?.get("X-Window-Reason") ? await r.json().catch(() => ({})) : {};
+    throw Object.assign(new Error(), { status: r.status, why: typeof said.error === "string" ? said.error : "" });
+  }
   const body = await r.json().catch((e) => { if (r.ok) throw e; return {}; });        // (a refusal on the way has no words)
   if (!r.ok) throw Object.assign(new Error(body.error || `the window answered ${r.status}`), { status: r.status, access: r.headers?.get("X-Window-Access") });
   return body;
@@ -5798,7 +5801,7 @@ function editDraft(draft) {
       syncPreparation?.();
       if (!tools.length) return;
     } catch (error) {
-      summary.textContent = "Could not verify tool permissions. Reopen the draft to check.";
+      summary.textContent = error.why || "Could not verify tool permissions. Reopen the draft to check.";
       if (!restricted || error.status !== 409) return;
     }
     policy.prepend(el("button", { id: "draft-policy", type: "button", text: "Tool permissions", onclick: () => {

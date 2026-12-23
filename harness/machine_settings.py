@@ -12,7 +12,7 @@ import re
 import secrets
 import tomllib
 from collections.abc import Callable
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import KW_ONLY, asdict, dataclass, field, replace
 
 from . import startguard
@@ -167,6 +167,9 @@ class MachineSettings:
 
     publication() must hold the same guard used to revoke this owner's access
     until the replacement finishes. Keep this separate from emergency stops.
+    record(raw) is entered inside that guard, around the replacement by exactly these bytes:
+    whoever registered the run by its settings renews that there, or refuses before anything
+    is written.
     """
 
     registry: MachineRegistry
@@ -176,6 +179,7 @@ class MachineSettings:
     stopped: Callable
     publication: Callable
     defaults: MachineProfile | None = None
+    record: Callable = lambda _raw: nullcontext()
     _nonce: bytes = field(init=False, default_factory=lambda: secrets.token_bytes(32))
 
     def __post_init__(self):
@@ -243,7 +247,7 @@ class MachineSettings:
                 _check_locked_settings(replace(settings, machine_profile=profile))
                 candidate = _rewrite(raw, profile)
                 with _stage(self._path, candidate) as (temp, identity):
-                    with self.publication():
+                    with self.publication(), self.record(candidate):
                         _check(authorize())
                         _check(_fresh(self.target.life) == settings)
                         _check(_read(temp) == (identity, candidate))

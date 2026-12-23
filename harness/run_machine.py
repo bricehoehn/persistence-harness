@@ -87,8 +87,9 @@ class RunMachine:
         named = _named(self._place)
         return {k: v for k, v in profile.items() if k in named or k.startswith("vm_")} == named
 
-    def size_of(self, life: Path, publication: Callable):
+    def size_of(self, life: Path, publication: Callable, record: Callable):
         """Where the owner changes the processors and memory of this run until its first start.
+        `record`: as in MachineSettings, the registry of the runs.
         MachineSettingsError when the run or its disk is not this machine's."""
         from .machine_settings import MachineSettings
 
@@ -99,6 +100,7 @@ class RunMachine:
             SimpleNamespace(life=life, machine=self.root),
             stopped=None,
             publication=publication,
+            record=record,
             defaults=MachineProfile.from_table(given) if given else None,
         )
 

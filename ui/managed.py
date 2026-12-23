@@ -10,6 +10,7 @@ from harness import approval_session, place, startguard
 from harness.life_folder import LifeLock
 from harness.machine_settings import MachineSettingsError
 from harness.owner_checkpoints import _storage
+from harness.run_draft import DraftStore
 from harness.run_library import _identity
 from harness.run_selection import RunSelection, _inspect, _label
 
@@ -123,7 +124,10 @@ class _Managed:
             raise ValueError("The local owner services could not be bound.")
         if vm:
             with suppress(MachineSettingsError):
-                server.enable_machine(machine.size_of(folder, lambda: self._guard), owner)
+                size = machine.size_of(
+                    folder, lambda: self._guard, lambda raw: self._saving(server, raw)
+                )
+                server.enable_machine(size, owner)
         if approval_session.eligible(server.life.s):
             server.life.approval_session = approval_session.ApprovalSession(
                 server, self.host, root / "registry"
@@ -141,6 +145,19 @@ class _Managed:
             server._catalog,
             server.life.approval_session,
         )
+
+    @contextmanager
+    def _saving(self, server, raw):
+        """Around the program's own write of this run's settings: the registry, and what this page
+        remembers of the run, follow it."""
+        folder = server.life.folder
+        try:
+            with self.registry.saving_settings(folder, raw):
+                yield
+        finally:
+            with suppress(OSError, RuntimeError, ValueError):
+                server._library[0].settings_saved(folder, raw)
+                server._checkpoints[0].settings_saved(raw)
 
     def _profiles(self):
         return self.catalog.current().profiles() if self.catalog else []
@@ -220,6 +237,21 @@ class _Managed:
                 continue
 
 
+def _registered_text(storage, catalog, application):
+    """For RunSelection.of_application."""
+    if application is None:
+        return None
+
+    def text(kind, key, raw):
+        if kind == "initial":
+            return application.first_text(raw)
+        store = DraftStore(storage / "drafts")
+        prepared = storage / "prepared"
+        return run_drafts.preparer(prepared, store, catalog, application.machine).text_of(key)
+
+    return text
+
+
 @contextmanager
 def viewer(life: Path, storage: Path, initialize_as: str | None, *, backend, application=None):
     """Use the same original life and storage on reopen. Provision only once. `application`: only
@@ -266,6 +298,7 @@ def viewer(life: Path, storage: Path, initialize_as: str | None, *, backend, app
             initial=life,
             initialize_as=initialize_as,
             approved_first=application.approved_first if application else None,
+            registered_text=_registered_text(storage, catalog, application),
             prepared=storage / "prepared",
             branches=storage / "branches",
         )

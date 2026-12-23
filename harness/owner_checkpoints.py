@@ -497,6 +497,19 @@ class OwnerCheckpoints:
         except (OSError, ValueError, RuntimeError, CheckpointError):
             return False
 
+    def settings_saved(self, raw: bytes) -> None:
+        """The host itself has just written these settings into the bound run, before its first
+        start. Any other change still ends the binding."""
+        with self._binding_lock:
+            run, _, *rest = _route(self._life)
+            path = self._life / LIFE_FILE
+            if (run, *rest) != (self._route[0], *self._route[2:]) or path.read_bytes() != raw:
+                return
+            self._route = _route(self._life)
+            self._profile = self._backend._sha(path)
+        if follow := getattr(self._snapshot, "settings_saved", None):
+            follow(raw)
+
     def _source(self) -> None:
         if not self.is_bound_to(self._life):
             raise CheckpointConflict("The selected run or checkpoint folder has changed.")

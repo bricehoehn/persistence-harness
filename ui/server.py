@@ -1580,7 +1580,12 @@ class Handler(BaseHTTPRequestHandler):
         policy = path == run_drafts.POLICY_ROUTE
         current = self._policy_selection(choices) if policy else None
         if choices is None or not self.server._preparer or (policy and current is None):
-            return self._refuse(403, "Draft options are disabled for this window.")
+            why = choices.refusal(self.server) if choices and policy else ""
+            return self._json(
+                {"error": why or "Draft options are disabled for this window."},
+                403,
+                {REASON_HEADER: "run"} if why else None,
+            )
 
         def options(store, fields):
             preparer = self.server.run_preparer(store)

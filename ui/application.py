@@ -41,6 +41,8 @@ class Application:
         self.address = ""
         self.unknown: list[str] = []
         self.approved_first: str | None = None
+
+        self.first_text: Callable[[bytes], bytes | None] = lambda _raw: None
         self.machine = RunMachine(settings) if machine is None else machine
         self._seen = (None, 0.0, None)
         self._turn = threading.Lock()

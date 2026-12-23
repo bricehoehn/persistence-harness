@@ -23,6 +23,7 @@ from harness.model_choices import ModelChoices
 from harness.prompt_library import PromptError, PromptLibrary, import_text
 from harness.run_draft import MINUTE, DraftStore, DraftValues
 from harness.run_prepare import RunPreparer, untouched
+from harness.run_selection import _binding
 
 FOLDER = "first-run"
 NEW_RUN = tomllib.loads(Path(__file__).with_name("new_run.toml").read_text("utf-8"))
@@ -164,6 +165,21 @@ def approved(data: Path, values: dict, machine=None) -> str:
     return hashlib.sha256(text).hexdigest()
 
 
+def registered_text(data: Path, machine, raw: bytes) -> bytes | None:
+    """The settings with which setup made the first run, which has `raw` now: made again from the
+    choices setup keeps, with the machine's size as it would be today. None: they are not known."""
+    kept = json.loads((data / "host" / "setup.json").read_text("utf-8"))["values"]["first_run"]
+    key, revision = _binding(raw)
+    if not kept["machine"] or key != _PROFILE:
+        return None
+    given = {"model_id": key, "model_revision": revision}
+    try:
+        preparer, draft, model, _, opening = _draft(data, kept, machine, given)
+        return preparer._approved_text(draft, opening, **model)
+    finally:
+        shutil.rmtree(data / "host" / "first", ignore_errors=True)
+
+
 def settings(data: Path) -> tuple[str, bool]:
     """(the sha256 of the settings of the first run that is there, whether it has a machine)."""
     text = (data / FOLDER / LIFE_FILE).read_bytes()
@@ -182,15 +198,17 @@ def put_aside(data: Path) -> bool:
     return True
 
 
-def _draft(data: Path, values: dict, machine):
-    """(what prepares it, the draft, its model, the opening's sha256, the opening)."""
+def _draft(data: Path, values: dict, machine, model: dict | None = None):
+    """(what prepares it, the draft, its model, the opening's sha256, the opening). `model`: when
+    the list has got others since."""
     work = data / "host" / "first"
     shutil.rmtree(work, ignore_errors=True)
     for name in ("drafts", "prompts", "prepared"):
         system.private_folder(work / name)
     catalog = ModelChoices((data / "storage" / CATALOG).read_text("utf-8"))
-    (choice,) = catalog.choices()
-    model = {"model_id": choice["id"], "model_revision": choice["revision"]}
+    if model is None:
+        (choice,) = catalog.choices()
+        model = {"model_id": choice["id"], "model_revision": choice["revision"]}
     drafts = DraftStore(work / "drafts")
 
     more = {"communication": values.get("communication", "start"), "machine": bool(machine)}

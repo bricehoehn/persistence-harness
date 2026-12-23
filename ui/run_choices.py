@@ -19,6 +19,7 @@ from harness.owner_checkpoints import (
 from harness.run_draft import NAME_LIMIT
 from harness.run_selection import (
     DiscardTo,
+    RunChanged,
     SelectionConflict,
     SelectionError,
     SelectionIncompatible,
@@ -99,6 +100,13 @@ def _approval(server, directory: Path, key: str) -> dict:
     return {"approved_first": hashlib.sha256(settings).hexdigest()}
 
 
+RUN_CHANGED = (
+    "The settings of the run shown here were changed outside this program. No run can be prepared "
+    "or switched to until they are as they were."
+)
+RUNS_UNREAD = "The runs of this program could not be checked now. Reopen the draft to try again."
+
+
 class RunChoices:
     def __init__(self, host, direct_owner):
 
@@ -146,6 +154,16 @@ class RunChoices:
             )
         except Exception:
             return False
+
+    def refusal(self, server) -> str:
+        """Why the run shown now cannot be confirmed, in fixed words for its owner, or nothing."""
+        try:
+            self._current(server)
+        except RunChanged:
+            return RUN_CHANGED
+        except SelectionError:
+            return RUNS_UNREAD
+        return ""
 
     def _current(self, server):
         registry = self.host.registry_for(server)

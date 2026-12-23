@@ -121,6 +121,9 @@ class CheckpointView:
     def of_application(self, profiles) -> None:
         self._service.of_application(profiles)
 
+    def settings_saved(self, raw: bytes) -> None:
+        self._service.settings_saved(raw)
+
     def enable_siblings(self, directory: Path) -> None:
         self._service.enable_siblings(directory)
         self.branch_directory = directory

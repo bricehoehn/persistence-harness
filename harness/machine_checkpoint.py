@@ -184,6 +184,13 @@ class MachineCheckpoint:
         except (OSError, ValueError, RuntimeError):
             return False
 
+    def settings_saved(self, raw: bytes) -> None:
+        """As OwnerCheckpoints.settings_saved."""
+        folders, (_, *scripts), disk = self._binding
+        now = _file(self.life / LIFE_FILE)
+        if now[1] == hashlib.sha256(raw).digest():
+            self._binding = folders, (now, *scripts), disk
+
     def _stamp(self, life):
         _require(life == self.life and run_disks.separate(self.machine) == self._separate)
         vm, s = self._vm, self._settings

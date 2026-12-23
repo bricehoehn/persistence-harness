@@ -491,6 +491,24 @@ class RunPreparer:
             template_door=draft.model_id is None and self._template_door,
         )
 
+    def text_of(self, run_id: str) -> bytes | None:
+        """The settings that this run was prepared with, made again from its draft. None when the
+        draft is gone or was changed since."""
+        page = self._drafts.list_drafts()
+        while page:
+            for draft in page:
+                if _prepared_id(draft) == run_id:
+                    prompt = saved_opening(self._drafts, draft.draft_id, draft.version)
+                    return self._approved_text(
+                        draft,
+                        prompt and prompt.text.encode("utf-8"),
+                        model_id=draft.model_id,
+                        model_revision=draft.model_revision,
+                        options=draft.options,
+                    )
+            page = self._drafts.list_drafts(before=page[-1].draft_id)
+        return None
+
     def prepare(
         self,
         draft_id: str,
