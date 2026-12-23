@@ -6,8 +6,9 @@ fetches from a server: a message's text stays outside the model's machine until 
 On the model's machine, set up once (`PostMachine.set_up`; nothing already there is overwritten):
 
   ~/Post/README                       how it works, in a few lines
-  ~/Post/inbox/                       one EMPTY file per message that arrived, named by the time
-                                      it was sent (2026-12-14_05-30-12_UTC-6): no text, no picture
+  ~/Post/inbox/                       one file per message that arrived, named by the time it was
+                                      sent (2026-12-14_05-30-12_UTC-6): no text, no picture; while
+                                      it is not read, the one line UNREAD_LINE, then empty
   ~/Post/requests/                    `post read N` leaves a request here (made by `post`) ...
   ~/Post/read/                        ... and keeps the text it fetched here (made by `post`)
   ~/Post/outbox/                      a text file put here is sent out ...
@@ -18,7 +19,7 @@ On the model's machine, set up once (`PostMachine.set_up`; nothing already there
 The harness keeps the two sides in step over the ssh route it already has (`Posting`):
   - at every step and while the model waits (`_post_sync`, the main thread): a message the owner sends
     (the outside mailbox, harness/mailbox.py, unchanged for the owner) is listed in ~/Post/inbox
-    as an empty file, and only then taken in: archived as a message from the owner, hidden until
+    by a file with none of its text, and only then taken in: archived as a message from the owner, hidden until
     it is read (as read_mail's are until shown), and entered in the HOST RECORD (the store's
     post_delivered: its name, item, sha256 and time). Not while the model's context is in its last stage
     (`held_now`): a message sent then waits outside and is listed at the first step of the next.
@@ -149,12 +150,26 @@ def entry_of(name: str) -> str:
 
 
 
+UNREAD_LINE = "Not read yet. To read it: ~/.local/bin/post read {n}\n"
+
+
+
+
+
+_LISTED = """\
+Each one is listed in ~/Post/inbox as a file named by the time it was sent, as \
+2026-12-14_05-30-12_UTC-6, with _2, _3 and so on added when that name is taken. Until the \
+message is fetched, its file holds one line: the command that fetches it, with its number at \
+that time. After that the file is empty."""
+_LISTED_BEFORE = """\
+Each one is listed in ~/Post/inbox as an empty file named by the time it was sent, as \
+2026-12-14_05-30-12_UTC-6, with _2, _3 and so on added when that name is taken."""
+
 README = """\
 Post
 
 The messages that come from outside this machine are kept outside it until post read fetches \
-them. Each one is listed in ~/Post/inbox as an empty file named by the time it was sent, as \
-2026-12-14_05-30-12_UTC-6, with _2, _3 and so on added when that name is taken.
+them. {listed}
 
 post read N asks for the text of message N by putting a request in ~/Post/requests. The text \
 comes back from outside this machine, with the pictures that came with it; it is shown, kept \
@@ -490,10 +505,16 @@ Categories=Utility;
 
 
 def readme(
-    max_chars: int, gate: int = 105_000, crossing: bool = False, *, quiet: bool = False
+    max_chars: int,
+    gate: int = 105_000,
+    crossing: bool = False,
+    *,
+    quiet: bool = False,
+    listed: str = _LISTED,
 ) -> str:
     """~/Post/README: `gate`, the size from which a context is in its last stage
-    (Settings.handover_gate_tokens); `crossing`: Settings.gate_after_crossing."""
+    (Settings.handover_gate_tokens); `crossing`: Settings.gate_after_crossing; `listed`: how it
+    says a message is listed (_LISTED_BEFORE: the README of a life begun before)."""
     hold = "."
     if not quiet:
         hold = (
@@ -503,6 +524,7 @@ def readme(
         if crossing:
             hold += README_CROSSING
     return README.format(
+        listed=listed,
         max_chars=f"{max_chars:,}",
         settle=SETTLE_SECONDS,
         hold=hold,
@@ -549,27 +571,38 @@ def program(
 
 
 
-def count_line(new: int) -> Optional[str]:
-    """The number of new arrivals or unread messages, depending on the notice mode."""
-    return f"post: {new:,} new" if new else None
+def count_line(unread: int) -> Optional[str]:
+    """How many messages are not read, whenever they arrived."""
+    return f"post: {unread:,} not read" if unread else None
+
+
+
+
+OPENING_HELP = ". ~/.local/bin/post lists them, ~/.local/bin/post read N shows one."
 
 
 def notice_text(
-    s, store, ctx: int, carry: dict | None = None, *, with_results: bool = False
+    s,
+    store,
+    ctx: int,
+    carry: dict | None = None,
+    *,
+    with_results: bool = False,
+    starting: bool = False,
 ) -> tuple[str | None, dict]:
-    """Build a Post notice before taking OWED, in the transaction saving the message."""
+    """Build a Post notice before taking OWED, in the transaction saving the message.
+    `starting`: for the line a context begins with."""
     if not s.post_program:
         return None, {}
     once = s.post_notice and s.post_arrival_once
     carry = carry or {}
-    if once:
 
-        count = carry.get("post_arrivals", 0) + pending_arrivals(store)
-    else:
+    arrivals = carry.get("post_arrivals", 0) + pending_arrivals(store)
+    opening = once and (starting or carry.get("post_opening", False))
 
-        if with_results and not arrivals_owed(store):
-            return None, {}
-        count = len(unread_names(store))
+    if (once or with_results) and not (arrivals or opening):
+        return None, {}
+    count = len(unread_names(store))
     if not count:
         return None, {}
     commands = (
@@ -585,7 +618,9 @@ def notice_text(
         if first:
             store.set(ANNOUNCED, True)
         commands = carry.get("post_commands", False) or (commands and first)
-        meta.update(post_arrivals=count, post_commands=commands)
+        meta.update(post_arrivals=arrivals, post_commands=commands)
+        if opening:
+            meta["post_opening"] = True
     line = count_line(count)
     if commands:
         line = (
@@ -593,6 +628,8 @@ def notice_text(
             "`~/.local/bin/post read N` shows message number N. "
             "`~/.local/bin/post send 'TEXT'` puts a reply in ~/Post/outbox for delivery."
         )
+    elif opening:
+        line += OPENING_HELP
     return line, meta
 
 
@@ -1065,6 +1102,23 @@ def _frame_head(marker: str) -> str:
             "printf '%s begin\\n' \"$M_\"; ")
 
 
+def _held_functions() -> str:
+    """For the file of a message, in bash: `held FILE` sets $held to the number its line has, 0
+    when it is empty, and fails for anything else (the model's own: never written to);
+    `hold FILE OLD NEW` gives it NEW in place of OLD, if it still holds that."""
+    head, end = UNREAD_LINE.rstrip("\n").split("{n}")
+    return (
+        f"h_={shlex.quote(head)}; l_={shlex.quote(end)}$'\\n'; "
+        'held() { held=; [ -f "$1" ] && [ ! -L "$1" ] && [ -w "$1" ] || return 1; '
+        'local c=; IFS= read -r -N 200 c < "$1"; [ "$(stat -c %s -- "$1")" = ${#c} ] || return 1; '
+        '[ -n "$c" ] || { held=0; return 0; }; '
+        'held=${c#"$h_"}; held=${held%"$l_"}; '
+        '[[ $held =~ ^[1-9][0-9]{0,8}$ ]] && [ "$c" = "$h_$held$l_" ]; }; '
+        'hold() { held "$1" && [ $held = $2 ] || return 1; '
+        'if [ $3 = 0 ]; then : > "$1"; else printf %s "$h_$3$l_" > "$1"; fi; }; '
+    )
+
+
 def _command(marker: str, body: str) -> str:
     return _frame_head(marker) + "{ " + body + "; } && finish; exit 1"
 
@@ -1252,21 +1306,33 @@ class PostMachine:
         units = measure(command, TIMEOUT, login=False) if measure else line_units([command])
         return units <= COMMAND_LINE_MAX
 
-    def _install(self, path: str, data: bytes, mode: str) -> str:
-        """A single command holds each setup file. Publish only at an absent path."""
+    def _install(self, path: str, data: bytes, mode: str, over: bytes | None = None) -> str:
+        """A single command holds each setup file. Publish only at an absent path, or, with
+        `over`, only in place of an ordinary file with exactly those contents."""
         folder, name = path.rsplit("/", 1)
         tmp = f"{folder}/.{name}.part.{self._setup_token}"
         guard = self._guard() + "; " if path.startswith(self.post_dir) else ""
         target = self._p(path)
         encoded = base64.b64encode(data).decode("ascii")
+        publish = f'ln -T -- "$tmp" {target}'
+        there = f"[ -e {target} ] || [ -L {target} ]"
+        if over is not None:
+            digest = hashlib.sha256(over).hexdigest()
+            same = (
+                f"[ -f {target} ] && [ ! -L {target} ] && "
+                f'[ "$(sha256sum < {target} | cut -c1-64)" = {digest} ]'
+            )
+            guard += f"{{ {same}; }} || {{ e there; finish; }}; "
+            publish = f'{same} && mv -f -T -- "$tmp" {target}'
+            there = ":"
         body = (
             f"{guard}mkdir -p -- {self._p(folder)} && tmp={self._p(tmp)} && "
             'set -C && set -o pipefail && if [ -e "$tmp" ] || [ -L "$tmp" ]; then '
             "e unavailable; elif { "
             """trap 'rm -f -- "$tmp"' EXIT; """
             f'printf %s {encoded} | base64 -d; }} > "$tmp"; then '
-            f'if chmod {mode} "$tmp" && ln -T -- "$tmp" {target}; then e made; '
-            f"elif [ -e {target} ] || [ -L {target} ]; then e there; else false; fi; "
+            f'if chmod {mode} "$tmp" && {publish}; then e made; '
+            f"elif {there}; then e there; else false; fi; "
             "else e unavailable; fi"
         )
         if not self._fits(body):
@@ -1306,11 +1372,7 @@ class PostMachine:
         if made_cb is not None:
             made_cb(made_folders, moment, initial)
         for path, text, mode in (
-            (
-                f"{self.post_dir}/README",
-                readme(self.max_chars, self.gate, self.crossing, quiet=self.quiet),
-                "644",
-            ),
+            (f"{self.post_dir}/README", self._readme(), "644"),
             (
                 f"{self.home}/.local/bin/post",
                 program(self.max_chars, self.zone, self.says_read, safe_send=self.safe_send),
@@ -1323,6 +1385,17 @@ class PostMachine:
             if how == "made" and made_cb is not None:
                 made_cb([path], moment, initial)
         return found
+
+    def _readme(self, listed: str = _LISTED) -> str:
+        return readme(self.max_chars, self.gate, self.crossing, quiet=self.quiet, listed=listed)
+
+    def renew_readme(self) -> str:
+        """The README of a life begun before says messages are listed by empty files: put the
+        one of now in its place, if it is still the harness's. "made", else "there"."""
+        before = self._readme(_LISTED_BEFORE).encode("utf-8")
+        return self._install(
+            f"{self.post_dir}/README", self._readme().encode("utf-8"), "644", over=before
+        )
 
     def _observe_setup(self, folders: list[str]) -> tuple[list[str], int, dict | None]:
         outbox = self._p(f"{self.post_dir}/outbox")
@@ -1410,7 +1483,8 @@ class PostMachine:
     def place(self, name: str) -> str:
         """List a message in ~/Post/inbox: an empty file named `entry_of(name)`, made only where
         nothing is at that path (a file already there, the model's or one this made before a stop, is
-        left as it is: it lists the message all the same). Returns "made" or "there".
+        left as it is: it lists the message all the same). Returns "made" or "there". Its line
+        (UNREAD_LINE) follows at once (`lines_off`, `write_lines`): its number depends on all.
         PostLinked while ~/Post or its inbox is a link."""
         if not _NAME.fullmatch(name):
             raise ValueError(f"not a name of a message: {name!r}")
@@ -1463,6 +1537,90 @@ class PostMachine:
         if len(out) != len(names) or any(line not in (["there"], ["missing"]) for line in out):
             raise _garbled("the look at the listed messages")
         return [name for name, line in zip(names, out, strict=True) if line == ["missing"]]
+
+    def lines_off(self, unread: list[str], read: list[str]) -> list[tuple[str, int, int]]:
+        """Of the messages listed in ~/Post/inbox, those whose file does not hold what it should
+        (the line with its number for `unread` ones, nothing for `read` ones) while it is still
+        the harness's own: each with the number it should hold and the one it holds (0:
+        nothing). The numbers are those `post` gives. Any other file is left out."""
+        names = [*unread, *read]
+        for name in names:
+            if not _NAME.fullmatch(name):
+                raise ValueError(f"not a name of a message: {name!r}")
+        off = []
+        while names:
+            part = names
+            while not self._fits(body := self._lines_look(part, len(unread))):
+                if len(part) == 1:
+                    raise PostUnavailable("an inbox check exceeds the command line limit")
+                part = part[: len(part) // 2]
+            for kind, *fields in self._ask(body):
+                numbers = tuple(map(_number, fields))
+                if (
+                    kind != "at"
+                    or len(numbers) != len(("k", "number", "held"))
+                    or numbers[0] >= len(part)
+                ):
+                    raise _garbled("the look at the lines of messages")
+                off.append((part[numbers[0]], *numbers[1:]))
+            names, unread = names[len(part) :], unread[len(part) :]
+        return off
+
+    def _lines_look(self, names: list[str], unread: int) -> str:
+        """The names in the order `post` numbers them: the C order of the names of that shape."""
+        inbox = self._p(f"{self.post_dir}/inbox")
+        wanted = " ".join(f"[{entry_of(name)}]={k}" for k, name in enumerate(names))
+        return (
+            f"{self._guard('inbox')}; {{ [ -d {inbox} ] && cd -P {inbox}; }} || finish; "
+            f"{_held_functions()}LC_ALL=C; n=0; declare -A want=({wanted}); "
+            f"shape='^{ENTRY_SHAPE}$'; for t in *; do "
+            "[[ $t =~ $shape ]] || continue; n=$((n + 1)); k=${want[$t]}; "
+            '[ -n "$k" ] && held "$t" || continue; '
+            f"s=$n; [ $k -lt {unread} ] || s=0; "
+            "[ $s = $held ] || e at $k $s $held; done"
+        )
+
+    def write_lines(self, off: list[tuple[str, int, int]]) -> list[str]:
+        """Put into each file of `lines_off` what it should hold, only if it still holds what it
+        held then. The messages whose file was written."""
+        inbox = f"{self.post_dir}/inbox"
+        written = []
+        while off:
+            part = off
+            while not self._fits(body := self._lines_write(part)):
+                if len(part) == 1:
+                    raise PostUnavailable("a message's line exceeds the command line limit")
+                part = part[: len(part) // 2]
+            states = [(f"{inbox}/{entry_of(name)}", number) for name, number, _ in part]
+
+            self._note(
+                [self._file(path, b"", "listing") for path, _ in states]
+                + [
+                    self._file(path, UNREAD_LINE.format(n=number).encode("ascii"), "listing")
+                    for path, number in states
+                    if number
+                ]
+            )
+            out = self._ask(body)
+            if len(out) != len(part) or any(line not in (["wrote"], ["left"]) for line in out):
+                raise _garbled("the lines of messages")
+            left = [path for (path, _), line in zip(states, out, strict=True) if line == ["left"]]
+            if left:
+                self._withdraw(left)
+            written += [
+                name for (name, _, _), line in zip(part, out, strict=True) if line == ["wrote"]
+            ]
+            off = off[len(part) :]
+        return written
+
+    def _lines_write(self, off: list[tuple[str, int, int]]) -> str:
+        inbox = self._p(f"{self.post_dir}/inbox")
+        writes = "; ".join(f"w {entry_of(name)} {held} {number}" for name, number, held in off)
+        return (
+            f"{self._guard('inbox')}; {_held_functions()}"
+            'w() { if hold "$@"; then e wrote; else e left; fi; }; '
+            f"cd -P {inbox} && {{ {writes}; }}"
+        )
 
 
 
@@ -1563,7 +1721,8 @@ class PostMachine:
         exact contents: those files (and each state of the part written beside the answer),
         and, with `entry` (the name the message is listed under), ~/Post/read/<entry>.txt, where
         post moves the answer; with `request` (the request's whole contents, as taken up), the
-        request under the names post and the harness give it."""
+        request under the names post and the harness give it. The line of that entry's own file
+        (UNREAD_LINE) is taken out just before the answer is there."""
         if not _REQUEST_ID.fullmatch(rid):
             raise ValueError(f"not a request: {rid!r}")
         data = text.encode("utf-8")
@@ -1585,6 +1744,7 @@ class PostMachine:
                       for name in ("request", "taken", "lapsed")]
         if entry is not None and _ENTRY.fullmatch(entry):
             notes.append(self._file(f"{self.post_dir}/read/{entry}.txt", data, "copy"))
+            notes.append(self._file(f"{self.post_dir}/inbox/{entry}", b"", "listing"))
         self._note(notes, his=True)
         for n, chunk in enumerate(chunks):
             steps = [self._requests_guard()]
@@ -1600,6 +1760,8 @@ class PostMachine:
                     steps.append(f"rm -f -- .{rid}.pictures.part && (set -C && printf %s "
                                  f"{shlex.quote(listing)} > .{rid}.pictures.part) && "
                                  f"mv -f -T -- .{rid}.pictures.part {rid}.pictures || exit 1")
+                if entry is not None and _ENTRY.fullmatch(entry):
+                    steps.append(self._clear_line(entry))
                 steps.append(f"mv -f -T -- {tmp} {rid}.answer || exit 1")
                 steps.append("e handed")
             out = self._ask("; ".join(steps))
@@ -1609,6 +1771,15 @@ class PostMachine:
             if out != ([["handed"]] if n == len(chunks) - 1 else []):
                 raise _garbled("the answer to a request")
         return "handed"
+
+    def _clear_line(self, entry: str) -> str:
+        """Beside ~/Post/requests: the file of a message about to be handed over is empty again,
+        if it holds its line. Never a reason for the answer to fail."""
+        file = f"../inbox/{shlex.quote(entry)}"
+        return (
+            f"{_held_functions()}if [ ! -L ../inbox ] && held {file} && [ $held != 0 ]; then "
+            f"hold {file} $held 0 || :; fi"
+        )
 
     def refuse(self, rid: str) -> str:
         """Answer request `rid` with nothing: take it up and leave an empty <rid>.none ("post"
@@ -1941,6 +2112,10 @@ REQUESTS_ODD = "post_requests_odd"
 
 
 
+LINED = "post_lined"
+README_LINED = "post_readme_lined"
+
+
 def delivered(store) -> list[dict]:
     return store.get(DELIVERED, []) or []
 
@@ -1988,6 +2163,10 @@ NOT_ENTERED_WORDS = (
     "At the last check, ~/Post on the model's machine could not be entered. "
     "Requests of post read could not be checked."
 )
+FAILING_WORDS = (
+    "The program for messages could not be put on the model's machine, or does not work there now. "
+    "Messages wait outside, and it is tried again. The Harness log says why."
+)
 
 
 def door_problem(s, store) -> Optional[str]:
@@ -2000,7 +2179,9 @@ def door_problem(s, store) -> Optional[str]:
     linked = store.get(LINKED)
     if linked:
         return LINKED_WORDS.format(which=", ".join(linked))
-    return NOT_ENTERED_WORDS if store.get(NOT_ENTERED) else None
+    if store.get(NOT_ENTERED):
+        return NOT_ENTERED_WORDS
+    return FAILING_WORDS if store.get(FAILING) else None
 
 
 def pending_arrivals(store) -> int:
@@ -2269,6 +2450,7 @@ class Posting:
         with self.store.tx():
             self.store.set(SET_UP, self.clock())
             self.store.set(SETTING_UP, None)
+            self.store.set(README_LINED, True)
             if self.store.get(NOT_FOLDER):
                 self.store.set(NOT_FOLDER, None)
             if f"{self.post.post_dir}/outbox" not in made and moment is not None:
@@ -2287,6 +2469,15 @@ class Posting:
                 "the post set-up left ~/Post/outbox in place; files identified as possibly "
                 "already there are held until changed"
             )
+
+    def _post_again(self) -> None:
+        """The door on the new, clean machine of a run brought back (memory_return.py), if the one
+        before had it. Else a message would be listed there with no program to read it."""
+        if self.post is None or not self.store.get(SET_UP):
+            return
+        if self.post.noter is None:
+            self.post.noter = self._post_note_now
+        self._post_setup()
 
     def _post_sync_once(self) -> None:
         self._post_young = False
@@ -2322,6 +2513,8 @@ class Posting:
                               f"{why}")
         if not held and self.s.post_relist:
             self._post_relist()
+        if not held:
+            self._post_lines()
         look = self.post.look()
         if look is not None:
             if look.links:
@@ -2368,6 +2561,40 @@ class Posting:
                         f"be listed there again (tried again at each sync): "
                         f"{said_why(e)}"
                     )
+
+    def _post_lines(self) -> None:
+        """The file of each message not read holds the command that shows it, with its number now
+        (one put in before it, or taken away, moves the numbers), and that of a read one nothing.
+        Also for messages listed by an earlier version, whose files are empty and whose README
+        says so. What fails is said once in the host log and tried again at the next sync."""
+        try:
+            if not self.store.get(README_LINED):
+                if self.post.renew_readme() == "made":
+                    self._log("~/Post/README on the model's machine is the one of now")
+                self.store.set(README_LINED, True)
+            unread = unread_names(self.store)
+            lined = list(self.store.get(LINED) or [])
+            waiting = set(unread)
+            read = [name for name in lined if name not in waiting]
+            if not unread and not read:
+                return
+
+            if lined != unread + read:
+                self.store.set(LINED, unread + read)
+            off = self.post.lines_off(unread, read)
+            written = set(self.post.write_lines(off) if off else ())
+            if read:
+                failed = {name for name, _, _ in off} - written
+                self.store.set(LINED, unread + [name for name in read if name in failed])
+        except (PostCalledOff, PostLinked, PostUnreachable):
+            raise
+        except Exception as e:
+            if not self.__dict__.get("_post_lines_said"):
+                self._post_lines_said = True
+                self._log(
+                    "the files of the unread messages in ~/Post/inbox could not be given their "
+                    f"line (tried again at each sync): {said_why(e)}"
+                )
 
     def _post_name(self, asked: str) -> str:
         """A name for a message no other message of the host record has (`asked`, or one of its

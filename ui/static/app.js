@@ -4955,7 +4955,7 @@ async function showRunLibrary(editor, trash = false) {
   }
 }
 
-const communicationLabels = { start: "From the start", none: "Disabled" };
+const communicationLabels = { first_message: "After the first message", start: "From the start", none: "Disabled" };
 function draftModes() {
   const offered = S.info.draft_communication;
   return Array.isArray(offered) ? Object.keys(communicationLabels).filter((key) => offered.includes(key)) : [];
@@ -5670,15 +5670,32 @@ function setupPreparation(draft, form, fields, approvedOpening, model, policy) {
 }
 
 function editDraft(draft) {
-  const modes = draftModes();
-  const mode = draft ? draft.communication : modes[0];
+  const modes = draftModes(), machine = machineChoice(draft);
+  // "After the first message" needs a machine: a new run with one gets it, and without one it is not offered.
+  const late = "first_message", withMachine = () => machine ? machine.value() : draft?.machine === true;
+  const usual = () => modes.includes(late) && withMachine() ? late : modes.find((value) => value !== late);
+  const mode = draft ? draft.communication : usual();
   if (modes.length && !modes.includes(mode)) {
     return managementPage(el("div", { class: "draft-page" }, "The saved communication setting is unavailable.",
       el("button", { type: "button", text: "Back to drafts", onclick: () => showDrafts() })));
   }
   const communication = modes.length ? el("select", { id: "draft-communication" },
-    ...modes.map(value => el("option", { value, text: communicationLabels[value] }))) : null;
-  if (communication) communication.value = mode;
+    ...modes.filter((value) => value !== late).map(value => el("option", { value, text: communicationLabels[value] }))) : null;
+  const lateOption = modes.includes(late) ? el("option", { value: late, text: communicationLabels[late] }) : null;
+  let chosen = !!draft, moved = false;
+  function fitCommunication() {
+    if (!lateOption || withMachine() === [...communication.children].includes(lateOption)) return;
+    const was = communication.value;
+    if (withMachine()) communication.prepend(lateOption);
+    else lateOption.remove();
+    communication.value = withMachine() ? (moved || !chosen ? late : was) : was === late ? usual() : was;
+    moved = !withMachine() && was === late;
+  }
+  if (communication) {
+    fitCommunication();
+    communication.value = mode;
+    communication.addEventListener("change", () => { chosen = true; moved = false; });
+  }
   const savedDraft = S.info.run_drafts === true && draft?.draft_id && Number.isSafeInteger(draft.version) && draft.version > 0;
   const restricted = !!draft?.tool_policy, policies = savedDraft && S.info.draft_policy === true;
   const mailRules = draft?.tool_policy?.read_mail || draft?.tool_policy?.send_mail;
@@ -5701,7 +5718,6 @@ function editDraft(draft) {
   const minutes = el("input", { id: "draft-minutes", type: "number", inputmode: "numeric", required: true,
     min: 1, max: 60, step: 1, value: draft ? draft.max_sleep_seconds / 60 : S.info.app?.pause_minutes ?? 1 });
   const status = el("div", { id: "draft-status", role: "status", tabindex: -1, class: "problem" });
-  const machine = machineChoice(draft);
   let saving = false, uncertain = false;
   const save = el("button", { id: "draft-save", type: "submit", class: "primary", text: "Save draft", disabled: !!draft });
   const check = el("button", { id: "draft-check", type: "button", hidden: true, text: "Check saved drafts",
@@ -5717,6 +5733,7 @@ function editDraft(draft) {
     onsubmit: (e) => { e.preventDefault(); return submit(false); },
     oninput: () => {
       form.typed?.();
+      fitCommunication();
       const dirty = changed();
       if (model && initialModel) {
         const choosing = modelChanged();

@@ -6127,7 +6127,7 @@ HARNESS_WHAT = {
     "folder": "folder made by the harness (the program post)",
     "post-folder": "folder the program post makes at post read",
     "made": "put there by the harness (the program post)",
-    "listing": "an empty file listing a message, put there by the harness",
+    "listing": "a file listing a message, put there by the harness",
     "answer": "the text of a message, written there by the harness at the model's request (post read)",
     "copy": "the text of a message, written by the harness at the model's request (post read) and "
             "moved here by the program post",

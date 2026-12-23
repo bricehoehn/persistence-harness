@@ -16,6 +16,7 @@ from pathlib import Path, PurePosixPath
 from .backup import MANIFEST, MEMORY_FOLDERS, _memory_contents, copy_made
 from .journal import JOURNAL_DIR
 from .naming import SAVED
+from .post import PostCalledOff, PostUnavailable
 from .startguard import GuardError
 from .text import fmt_ts, shown_day
 from .waiting import MACHINE_REPLACED, MACHINE_REPLACED_KEY
@@ -73,6 +74,8 @@ def put_back(h, stop: Callable[[], bool]) -> bool:
         if h.store.get(DONE) != about["key"]:
             if not _write_all(h, folder, about["files"], stop):
                 return False
+            if h.post is not None:
+                h._post_again()
             _tell(h, about)
     except (OSError, ValueError, KeyError, TypeError) as error:
         raise NotPutBack(
@@ -83,6 +86,13 @@ def put_back(h, stop: Callable[[], bool]) -> bool:
         raise NotPutBack(
             f"The memory files could not all be put into the run's new machine ({error}), so it "
             "was not started. Start it again: it begins only when all of them are there."
+        ) from None
+    except PostUnavailable as error:
+        if isinstance(error, PostCalledOff) and stop():
+            return False
+        raise NotPutBack(
+            f"The program for messages could not be put into the run's new machine ({error}), so "
+            "it was not started. Start it again: it begins only when everything is there."
         ) from None
     shutil.rmtree(folder, ignore_errors=True)
     return True

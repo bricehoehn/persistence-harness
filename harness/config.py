@@ -1137,6 +1137,7 @@ class Settings:
 
     post_first_message_help: bool = True
 
+
     post_arrival_once: bool = False
 
 

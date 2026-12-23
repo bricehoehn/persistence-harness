@@ -215,6 +215,10 @@ While it installs, this can happen:
 You may first give the run a name, or change the first words the AI reads. The
 words cannot be changed after the first start.
 
+"Communication" is on "After the first message": the AI does not know that you can
+write to it until you do. With "From the start" it knows at once. This cannot be
+changed after the first start either.
+
 ![Step 11: Your first run](how-to/pictures/setup-11-first-run.png)
 
 ### Start it
@@ -648,7 +652,8 @@ Only one run works at a time. A draft is a run you are still filling in.
 2. Click "Settings", "Run Management", then "New draft".
    You see: a form.
 3. Fill in a name, and choose "With a machine" or "Without".
-   You see: your choices. You can leave the other boxes.
+   You see: your choices. You can leave the other boxes. "After the first message"
+   under "Communication" needs a machine.
 4. Click "Save draft".
    You see: the draft saved.
 5. Click "Prepare run".
@@ -753,6 +758,8 @@ Nobody has seen these yet:
   Windows 10;
 - downloading the big model file (34 GB); a file already on the PC was used;
 - Windows' warning about an unknown publisher (the installer is not signed);
+- a first message in a new run of the installed program with "After the first
+  message";
 - going back to a saved point in the installed program. It passed the automatic
   checks, but nobody has done it there;
 - bringing back a run that had its own computer, and opening backups after a new

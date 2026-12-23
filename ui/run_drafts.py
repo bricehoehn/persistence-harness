@@ -18,6 +18,7 @@ from harness.run_draft import (
     DraftValues,
     RunDraft,
     _check_model,
+    usual_communication,
 )
 from harness.run_library import _identity
 from harness.run_machine import RunMachine
@@ -405,7 +406,6 @@ def save(
     fields = body.keys() - {"communication"} - ({"machine"} if machine else set())
     if fields not in (_FIELDS, _FIELDS | _SELECTION):
         raise DraftError("Invalid draft fields.")
-    communication = body.get("communication", DraftValues.communication)
     current = None
     if "draft_id" in body:
 
@@ -413,13 +413,14 @@ def save(
         current = store.get(body["draft_id"])
         if current is None or current.version != version:
             raise DraftConflict("The draft has changed or is missing.")
-        communication = body.get("communication", current.values.communication)
+    with_machine = _with_machine(body, current, machine)
+    usual = current.values.communication if current else usual_communication(with_machine)
     values = DraftValues(
         body["name"],
         body["description"],
         body["max_sleep_seconds"],
-        communication,
-        _with_machine(body, current, machine),
+        body.get("communication", usual),
+        with_machine,
     )
     if "draft_id" in body:
         return _public(store.update(body["draft_id"], body["version"], values))

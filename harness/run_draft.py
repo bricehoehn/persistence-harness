@@ -24,7 +24,20 @@ PAGE_LIMIT = 50
 MINUTE = 60
 
 MAX_PAUSE = 60 * MINUTE
-PORTABLE_COMMUNICATION = ("start", "none")
+
+
+COMMUNICATION = {
+    "first_message": {
+        "door": "app",
+        "post_setup": "first_message",
+        "post_notice": True,
+        "post_first_message_help": True,
+        "post_arrival_once": True,
+    },
+    "start": {"door": "mailbox"},
+    "none": {"door": "none"},
+}
+PORTABLE_COMMUNICATION = tuple(COMMUNICATION)
 _SCHEMA = 6
 _DEFAULTS = RunOptions()
 _NO_POLICY = ToolPolicy()
@@ -79,17 +92,27 @@ class DraftValues:
             raise DraftError("The maximum pause must be a whole number of minutes from 1 to 60.")
 
         if type(self.communication) is not str or self.communication not in PORTABLE_COMMUNICATION:
-            raise DraftError("Portable runs support communication from the start or no delivery.")
+            raise DraftError("This run cannot have that kind of communication.")
         if type(self.machine) is not bool:
             raise DraftError("Invalid choice of a machine.")
+        if self.communication == "first_message" and not self.machine:
+            raise DraftError(
+                'Communication "After the first message" needs a run with its own machine. '
+                'Choose "From the start" for a run without one.'
+            )
 
     def settings_overrides(self) -> dict[str, int | bool | str]:
         """Only these typed choices go to the first-start settings loader."""
         return {
             "lock_settings": True,
             "max_sleep_seconds": self.max_sleep_seconds,
-            "door": "mailbox" if self.communication == "start" else "none",
+            **COMMUNICATION[self.communication],
         }
+
+
+def usual_communication(machine: bool) -> str:
+    """What a new run gets when nobody chose."""
+    return "first_message" if machine else "start"
 
 
 def _check_id(draft_id: str) -> None:

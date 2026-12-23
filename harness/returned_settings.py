@@ -17,6 +17,7 @@ from . import context_limits, place
 from .config import Settings
 from .life_folder import _toml
 from .model_choices import _tuning
+from .run_draft import COMMUNICATION
 from .run_options import RunOptions
 
 _FILES = ("model_file", "vision_file", "lora_file")
@@ -27,7 +28,7 @@ _LINE = re.compile(r"\s*([A-Za-z0-9_-]+)\s*=")
 _PLAIN = {
     "lock_settings",
     "max_sleep_seconds",
-    "door",
+    *COMMUNICATION["first_message"],
     "auto_context",
     "opening_sha256",
     "tool_policy",

@@ -21,7 +21,15 @@ from .life_folder import LIFE_FILE, OPENING_FILE, _strata_digest
 from .model_choices import ModelChoiceError, ModelChoices
 from .owner_checkpoints import _held, _storage
 from .prompt_library import TEXT_BYTES, PromptLibrary
-from .run_draft import PAGE_LIMIT, DraftError, DraftStore, DraftValues, RunDraft, _insert
+from .run_draft import (
+    COMMUNICATION,
+    PAGE_LIMIT,
+    DraftError,
+    DraftStore,
+    DraftValues,
+    RunDraft,
+    _insert,
+)
 from .run_library import _identity, _route
 from .run_machine import RunMachine
 from .run_options import RunOptions
@@ -291,6 +299,9 @@ def _communication(profile: dict) -> str:
         door = door_of_old(profile).get("door", Settings.door)
     except ValueError:
         raise SelectionIncompatible("Conflicting communication settings.") from None
+    after = COMMUNICATION["first_message"]
+    if profile.get("world") == "vm" and all(profile.get(key) == after[key] for key in after):
+        return "first_message"
     if (
         door not in ("", "mailbox", "none")
         or profile.get("post_setup", Settings.post_setup) != "start"

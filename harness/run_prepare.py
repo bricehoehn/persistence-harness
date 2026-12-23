@@ -302,7 +302,8 @@ def _stage(folder: Path, text: bytes, draft: RunDraft, opening: bytes | None) ->
     approved = draft.values.settings_overrides() | draft.options.settings_overrides(s)
     if draft.tool_policy.rules:
         approved["tool_policy"] = draft.tool_policy
-    if s.post_setup != "start" or any(getattr(s, key) != value for key, value in approved.items()):
+    approved.setdefault("post_setup", "start")
+    if any(getattr(s, key) != value for key, value in approved.items()):
         raise PreparationError("Prepared settings do not match the approved draft.")
     _check_start_settings(s)
     s.make_dirs()

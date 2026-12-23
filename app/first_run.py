@@ -192,7 +192,8 @@ def _draft(data: Path, values: dict, machine):
     (choice,) = catalog.choices()
     model = {"model_id": choice["id"], "model_revision": choice["revision"]}
     drafts = DraftStore(work / "drafts")
-    more = {"machine": True} if machine else {}
+
+    more = {"communication": values.get("communication", "start"), "machine": bool(machine)}
     draft = drafts.create(
         DraftValues(values["name"], "", values["pause_minutes"] * MINUTE, **more),
         **model,

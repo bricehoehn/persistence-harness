@@ -223,7 +223,7 @@ def _contact(db):
             meta = json.loads(raw or "{}")
             notices += bool(
                 (meta.get("now") and meta.get("inbox_new"))
-                or (meta.get("shown") and re.match(r"post: [\d,]+ new(?:\n|$)", text))
+                or (meta.get("shown") and re.match(r"post: [\d,]+ (?:new|not read)(?:\n|$)", text))
             )
     count, first = db.execute(
         "SELECT count(*),min(ts) FROM items WHERE source=? AND kind=?", (A.OWNER, A.MAIL_IN)

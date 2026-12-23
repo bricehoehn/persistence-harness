@@ -211,6 +211,8 @@ async function testEngine() {
 }
 async function testServer() { if (await keepEngine()) await testEngine(); }
 
+const COMMUNICATION = { first_message: "After the first message", start: "From the start", none: "Disabled" };
+
 // ---- parts of a screen
 const title = (words, about, explained) => el("div", { class: "title-line" }, el("h1", { tabindex: "-1", text: words }), info(about, explained));
 const say = (words, cls) => words ? el("p", { class: cls, text: words }) : null;
@@ -233,9 +235,9 @@ function choice(name, v, chosen, words, note, extra, off, onchange) {
     el("input", { type: "radio", name, value: v, id: `${name}-${v}`, checked: chosen === v, disabled: off, onchange: () => onchange(v) }),
     el("span", null, el("span", { text: words }), extra, note ? el("span", { class: "note", text: note }) : null));
 }
-function tick(id, key, words, otherwise, explained, asSwitch, off) {
+function tick(id, key, words, otherwise, explained, asSwitch, off, again) {
   const box = el("input", { type: "checkbox", id: `${id}-${key}`, role: asSwitch ? "switch" : null, checked: !off && !!value(id, key, otherwise), disabled: off,
-    onchange: (e) => type(id, key, e.target.checked) });
+    onchange: (e) => type(id, key, e.target.checked, again) });
   return el("div", { class: asSwitch ? "switch-line" : "field-head" },
     asSwitch ? [el("span", { class: "field-head" }, el("label", { for: box.id, text: words }), info(words.toLowerCase(), explained)), box]
       : [box, el("label", { for: box.id, text: words }), info(words.toLowerCase(), explained)]);
@@ -484,14 +486,19 @@ const SCREENS = {
   first_run(s) {
     const words = s.words || {}, ready = S.state.work.state === "done", offered = s.proposed || {};
     const opening = value("first_run", "opening", s.suggested || "");
-    const wanted = !!offered.machine;
+    const wanted = !!offered.machine, machine = () => wanted && !!value("first_run", "machine", true);
+    // (what needs its own computer is not offered without one; back with one, the choice is there again)
+    const ways = () => Object.keys(COMMUNICATION).filter((id) => machine() || id !== "first_message");
+    const way = () => { const picked = value("first_run", "communication", offered.communication); return ways().includes(picked) ? picked : "start"; };
     return { parts: [title("Your first run", "a run", "A run is one life of the AI: what it remembers and what it does. You can make more later."),
       say("Nothing starts yet. You press Start on the next page."),
       field("first_run-name", "Name", input("first_run", "name", offered.name), words.name),
       field("first_run-opening", "First words the AI reads", el("textarea", { value: opening, oninput: (e) => type("first_run", "opening", e.target.value) }), words.opening),
       el("p", { class: "note enter-hint", text: "Enter finishes. Shift+Enter starts a new line." }),
       field("first_run-pause_minutes", "Longest rest, in minutes", input("first_run", "pause_minutes", offered.pause_minutes, { type: "number", min: "1", max: "60", class: "short" }), words.pause),
-      wanted ? tick("first_run", "machine", "Give this run its own computer", true) : null,
+      wanted ? tick("first_run", "machine", "Give this run its own computer", true, null, false, false, true) : null,
+      field("first_run-communication", "Communication", el("select", { onchange: (e) => type("first_run", "communication", e.target.value) },
+        ways().map((id) => el("option", { value: id, text: COMMUNICATION[id], selected: id === way() }))), "After the first message: the AI does not know that you can write to it until you do."),
       tidying(),
       ready ? null : say("The installation is not finished yet. Your choices are kept; finish when it is done.", "problem"),
       S.state.opening_error ? el("div", { class: "fault", role: "alert" }, say(S.state.opening_error), say("Press Finish setup to try again.")) : null],
@@ -500,7 +507,7 @@ const SCREENS = {
         const text = value("first_run", "opening", s.suggested || "");
         if (!await keep("first_run", { name: String(value("first_run", "name", offered.name)).trim(),
           opening: text === s.suggested ? null : text, pause_minutes: Number(value("first_run", "pause_minutes", offered.pause_minutes)),
-          machine: wanted && !!value("first_run", "machine", true) })) return;
+          machine: machine(), communication: way() })) return;
         const missed = shownSteps().find((x) => !x.done && x.id !== "review");
         if (missed) go(missed.id);
         else if (S.state.work.state === "done") await send("/api/setup/begin", {});

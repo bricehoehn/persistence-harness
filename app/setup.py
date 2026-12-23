@@ -43,7 +43,7 @@ from app.setup_work import (
     write_place,
 )
 from harness import backup_places, endpoint, own_engine, place
-from harness.run_draft import MINUTE, DraftError, DraftValues
+from harness.run_draft import MINUTE, DraftError, DraftValues, usual_communication
 
 ROOT = Path(__file__).resolve().parents[1]
 STATIC = ROOT / "ui" / "static"
@@ -814,6 +814,7 @@ class Setup:
                 "opening": None,
                 "pause_minutes": new["draft"]["max_sleep_seconds"] // MINUTE,
                 "machine": with_machine,
+                "communication": usual_communication(with_machine),
             },
             "suggested": new["opening"]["text"].strip("\n"),
             "words": new["words"],
@@ -825,6 +826,11 @@ class Setup:
             DraftValues(values["name"], "", values["pause_minutes"] * MINUTE)
         except DraftError as error:
             problems.append(_problem("name" if "name" in str(error) else "pause", str(error)))
+        try:
+            how = values.get("communication", "start")
+            DraftValues("A run", communication=how, machine=values["machine"])
+        except DraftError as error:
+            problems.append(_problem("communication", str(error)))
         if values["opening"] is not None:
             try:
                 first_run.check_opening(values["opening"])
@@ -1090,6 +1096,8 @@ class Setup:
 
     def _take_first_run(self, values, _looks):
         kinds = {"name": str, "opening": (str, type(None)), "pause_minutes": int, "machine": bool}
+        if "communication" in values:
+            kinds["communication"] = str
         kept = self._typed(values, **kinds)
         kept["name"] = kept["name"].strip()
         if kept["opening"] is not None and kept["opening"].strip() == (

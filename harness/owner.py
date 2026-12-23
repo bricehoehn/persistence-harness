@@ -100,9 +100,9 @@ POST_HELD = ("Sent, and held outside the model's machine: the model's context is
              "at the first step of the model's next context, which begins after the model's last reply or when "
              "the model ends this one{notice}. Its text is put on the model's machine only when the model asks for it "
              "with post read.")
-POST_NOTICE = {True: '; then the model\'s time line says "post: 1 new" (or how many), and a pause ends '
+POST_NOTICE = {True: '; then the model\'s time line says "post: 1 not read" (or how many), and a pause ends '
                      'early',
-               False: '; then the model\'s time line says "post: 1 new" (or how many); nothing ends a '
+               False: '; then the model\'s time line says "post: 1 not read" (or how many); nothing ends a '
                       'pause early'}
 
 

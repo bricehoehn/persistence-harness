@@ -1152,7 +1152,7 @@ class Handler(BaseHTTPRequestHandler):
                 "draft_options": options,
                 "draft_options_preview": options,
                 "draft_policy": options and self._policy_selection(choices) is not None,
-                "draft_communication": PORTABLE_COMMUNICATION if drafts is not None else (),
+                "draft_communication": self._communication() if drafts is not None else (),
                 "run_prepare": preparer is not None and not self._from_afar(),
                 "run_library": self.server.run_library(self) is not None,
                 "prompt_library": library is not None,
@@ -1171,6 +1171,11 @@ class Handler(BaseHTTPRequestHandler):
                 if app := application.of(self.server.life):
                     result["app_version"] = app.version
         return self._json(result)
+
+    def _communication(self) -> tuple[str, ...]:
+        """Only the application gives a run a machine, and one choice needs it."""
+        with_machine = application.of(self.server.life) is not None
+        return tuple(k for k in PORTABLE_COMMUNICATION if with_machine or k != "first_message")
 
     def _other_machine(self, result: dict, choices) -> None:
         app = application.of(self.server.life)

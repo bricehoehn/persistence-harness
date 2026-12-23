@@ -343,7 +343,9 @@ class Waiting:
             mailbox.add_unread(self.store, mail, pictures)
             pictures = []
         alarms = self._take_alarms(now)
-        inbox_line, inbox_meta = post.notice_text(self.s, self.store, ctx, carry)
+        inbox_line, inbox_meta = post.notice_text(
+            self.s, self.store, ctx, carry, starting=starting
+        )
         notices = self._take_notices() + list(extra_notes)
         last = self.store.get("last_reply_ts")
         carry = carry or {}
