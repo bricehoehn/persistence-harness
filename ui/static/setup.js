@@ -1,22 +1,27 @@
-// The first-time setup. The program decides and checks everything (/api/setup); this page shows one step
-// at a time and sends what was chosen. What it keeps of its own is only what has been typed and not yet sent.
+// The first-time setup, on one page. The program decides and checks everything (/api/setup); this page shows what is
+// set for this PC, sends what is changed, and shows the work. What it keeps of its own is only what has been typed and
+// not yet sent, which parts are open, and the tick beside the terms.
 "use strict";
 
 const $ = (id) => document.getElementById(id);
 const TOKEN = document.querySelector('meta[name="window-token"]').content;
-const TITLES = { welcome: "Welcome", pc: "Your PC", places: "Where to put it", engine: "The engine", model: "The AI model",
-  machine: "The AI's own computer", resources: "Speed settings", review: "Download and install", preferences: "Your choices",
-  remote: "Your phone", first_run: "Your first run", again: "Add or repair" };
-// Plain words for the choices of the engine and the model. The maker's exact name stands small beside them;
-// a part not named here is shown by that name alone.
+// Plain words for engines, models and what is downloaded. The maker's exact name stands small beside them; a part that
+// is not named here is shown by that name alone.
 const PLAIN = { "llama-cuda13": "llama.cpp, for an NVIDIA graphics card", "llama-cuda12": "llama.cpp, for an NVIDIA graphics card with an older driver",
   "llama-vulkan": "llama.cpp, for AMD, Intel or another graphics card", "llama-cpu": "llama.cpp, without a graphics card (very slow)",
   "strata-cuda13": "Strata, for an NVIDIA graphics card", "strata-cuda12": "Strata, for an NVIDIA graphics card with an older driver",
-  "model-q4": "Recommended", "model-iq4": "Smaller", "model-q3": "Smallest", "model-compact": "Compact", "model-balanced": "Larger" };
+  "model-q4": "Standard, with llama.cpp", "model-iq4": "Smaller, with llama.cpp", "model-q3": "Smallest, with llama.cpp", "model-compact": "Compact", "model-balanced": "Larger" };
+const LOADS = { llama: "The engine that runs the model", strata: "The engine that runs the model", "strata-control": "The engine's helper", "cuda13-runtime": "NVIDIA's files for the engine",
+  "cuda12-runtime": "NVIDIA's files for the engine", model: "The AI model", vision: "The model's part for pictures", "strata-pictures": "The model's part for pictures", "strata-ple": "The model's word table",
+  "strata-draft": "The model's draft layer, for speed", "strata-tokenizer": "The model's tokenizer", embed: "Memory search", qemu: "Virtual computer (QEMU)",
+  "debian-dvd": "Virtual computer, system (Debian)", "7zip": "Virtual computer, unpacker (7-Zip)", "vc-runtime": "Microsoft's runtime" };
 const named = (o) => PLAIN[o.id] || o.title;
-const exact = (o) => PLAIN[o.id] ? el("span", { class: "note", text: o.title }) : null;
-const FIELDS = "input, textarea, select, button";
-const S = { state: null, at: null, draft: {}, fault: null, busy: false, lost: false, drawn: "", pick: null };
+const loaded = (i) => LOADS[i.id] || LOADS[i.id.split("-")[0]] || i.title;
+const exact = (o) => PLAIN[o.id] ? el("span", { class: "note", text: o.title.replace(/^Model /, "") }) : null;
+const TEXTS = [["terms", "Terms of use"], ["privacy", "Privacy"], ["licence", "Licence"], ["components", "Parts used"]];
+// tick: beside the terms. open: which part of the page is open to be changed. look: the page with the choices is wanted
+// although something was begun already.
+const S = { state: null, draft: {}, open: "", look: false, tick: false, fault: null, busy: false, lost: false, drawn: "", at: "", pick: null };
 
 function el(tag, attrs, ...children) {
   const node = document.createElement(tag);
@@ -99,11 +104,13 @@ async function follow() {
       const state = await api(`/api/setup?after=${after}`);
       if (!Array.isArray(state.steps)) return location.replace("/");
       after = state.seq;
+      if (S.lost) S.state = null;                                          // (a program that was started anew counts from one)
       S.lost = false;
       apply(state);
     } catch (e) {
       if (e.status === 404 || e.status === 200) return location.replace("/");
       S.lost = true;
+      after = 0;
       render();
       await pause(2000);
     }
@@ -111,35 +118,33 @@ async function follow() {
 }
 function apply(state) {
   if (S.state && state.seq < S.state.seq && !S.lost) return;               // (an older answer that came late)
-  if (state.opening_error && state.opening_error !== S.state?.opening_error) S.at = state.adding ? "again" : "first_run";
   S.state = state;
-  if (!S.at) {
-    const busy = ["working", "waiting", "stopped", "failed"].includes(state.work.state);
-    S.at = busy ? "review" : state.adding ? "again" : state.step || "first_run";
-  }
   render();
 }
-// A button's request. True when the program took it.
-async function send(path, body) {
-  if (S.busy) return false;
-  S.busy = true;
+// A button's request. True when the program took it. `at`: the part of the page a refusal is shown in.
+async function send(path, body, at = "") {
+  const asked = JSON.stringify([path, body]);
+  if (S.busy === asked) return false;                                      // (the same button pressed twice)
+  while (S.busy) await pause(50);
+  S.busy = asked;
   S.fault = null;
-  render();
+  document.body.setAttribute("aria-busy", "true");
   try {
-    const state = await api(path, body);
-    S.busy = false;
-    apply(state);
+    apply(await api(path, body));
     return true;
   } catch (e) {
-    S.busy = false;
-    S.fault = { text: e.message, next: e.lost ? "Press the button again in a moment." : "Check what you chose, then press the button again." };
-    render();
+    S.fault = { at, text: e.message, next: e.lost ? "Press the button again in a moment." : "" };
+    render(true);
+    $("screen").querySelector(".fault")?.scrollIntoView({ block: "nearest" });
     return false;
+  } finally {
+    S.busy = false;
+    document.body.removeAttribute("aria-busy");
   }
 }
 
-// ---- the steps
-const step = (id) => S.state.steps.find((s) => s.id === id) || { id, values: {}, problems: [], notes: [] };
+// ---- what is chosen
+const step = (id) => S.state.steps.find((s) => s.id === id) || { id, values: {}, problems: [], notes: [], none: true };
 const value = (id, key, otherwise) => {
   const typed = S.draft[id]?.[key], kept = step(id).values?.[key];
   return typed !== undefined ? typed : known(kept) ? kept : otherwise;
@@ -148,79 +153,58 @@ function type(id, key, v, again) {
   (S.draft[id] ||= {})[key] = v;
   if (again) render(true);
 }
-const ownServer = () => !!step("engine").values?.url;
-// (opened again beside the runs there are, setup begins with a screen that only this page knows)
-const shownSteps = () => [...(S.state.adding ? [step("again")] : []), ...S.state.steps.filter((s) => !(s.id === "model" && ownServer()))];
-function go(id) {
-  S.at = id;
-  S.fault = null;
-  Tip.hide();
-  render();
-  scrollTo(0, 0);
-  $("screen").querySelector("h1")?.focus({ preventScroll: true });
-}
-function move(by) {
-  const list = shownSteps(), at = list.findIndex((s) => s.id === S.at);
-  go(list[Math.max(0, Math.min(list.length - 1, at + by))].id);
-}
-// While the installation is at work (or waits) the program changes none of the choices made before it.
-const EARLY = ["welcome", "pc", "places", "engine", "model", "machine", "resources"];
-async function keep(id, values) {
-  // (a choice made before the installation that stands and was not touched is not sent again: the program
-  // takes it for a new one and checks or installs again)
-  if (EARLY.includes(id) && step(id).done && !S.draft[id]) return true;
-  if (EARLY.includes(id) && ["working", "waiting"].includes(S.state.work.state)) {
-    if (!S.draft[id]) return true;
-    S.fault = { text: "The installation is going on, so this cannot be changed now.", next: "Change it when the installation is paused or finished." };
-    render();
-    return false;
-  }
-  if (!await send("/api/setup/step", { step: id, values })) return false;
-  const now = step(id);
-  if (!now.done || now.problems?.length) {
-    $("screen").querySelector(".problem")?.scrollIntoView({ block: "nearest" });
-    return false;
-  }
+const ownServer = () => "url" in (step("engine").values || {});
+// A choice is taken at once. The part of the page it was made in closes when the program took it, unless it is to stay open.
+async function take(id, values, stays) {
+  if (!await send("/api/setup/step", { step: id, values }, id)) return false;
   delete S.draft[id];
+  if (!stays && !step(id).problems?.length) S.open = "";
+  render(true);
   return true;
 }
-const onward = (id, values) => async () => { if (await keep(id, values())) move(1); };
+function open(what) {
+  S.open = S.open === what ? "" : what;
+  S.fault = null;
+  Tip.hide();
+  render(true);
+}
 
+const PROGRAM_AT = "http://127.0.0.1:8099";
 // The user's own engine: what the test is for is what was last kept, so keep, then test. What the test
 // finds out about it (its model, how much it really holds) then takes the place of what was typed.
-const engineKind = () => value("engine", "kind", step("engine").values?.program ? "program" : ownServer() ? "own" : value("engine", "part", step("engine").proposed));
+const engineWay = () => value("engine", "way", step("engine").values?.program ? "program" : ownServer() ? "own" : "ours");
 const lineText = () => value("engine", "lines", (step("engine").values?.args || []).join("\n"));
-const served = () => ({ url: String(value("engine", "url", "")).trim(), model: value("engine", "model", step("engine").test?.models?.[0] || ""),
+const served = () => ({ url: String(value("engine", "url", engineWay() === "program" ? PROGRAM_AT : "")).trim(), model: value("engine", "model", step("engine").test?.models?.[0] || ""),
   context: Number(value("engine", "context", 32768)), vision: !!value("engine", "vision", false) });
 const program = () => ({ ...served(), args: lineText().split("\n").map((t) => t.trim()).filter(Boolean), seconds: Number(value("engine", "seconds", 300)),
   ...Object.fromEntries(["program", "folder", "model_file"].map((name) => [name, String(value("engine", name, "")).trim()])) });
-const ownEngine = () => engineKind() === "program" ? program() : served();
+const ownEngine = () => engineWay() === "program" ? program() : served();
 async function keepEngine() {
-  const kind = engineKind(), secret = S.draft.engine?.secret;
-  if (!await send("/api/setup/step", { step: "engine", values: ownEngine() })) return false;
-  S.draft.engine = { kind, ...(secret ? { secret } : {}) };                       // (the key is never kept by the program's page)
+  const way = engineWay(), secret = S.draft.engine?.secret;
+  if (!await send("/api/setup/step", { step: "engine", values: ownEngine() }, "engine")) return false;
+  S.draft.engine = { way, ...(secret ? { secret } : {}) };                       // (the key is never kept by the program's page)
   render(true);
   return !step("engine").problems?.length;
 }
 async function testEngine() {
-  const start = engineKind() === "program" ? step("engine").start?.key : null, secret = S.draft.engine?.secret;
+  const start = engineWay() === "program" ? step("engine").start?.key : null, secret = S.draft.engine?.secret;
   const about = start ? { start } : (({ url, model }) => ({ url, model }))(step("engine").values);
-  if (!await send("/api/setup/test", { ...about, ...(secret ? { secret } : {}) })) return;
+  if (!await send("/api/setup/test", { ...about, ...(secret ? { secret } : {}) }, "engine")) return;
   delete S.draft.engine;
   render(true);
 }
 async function testServer() { if (await keepEngine()) await testEngine(); }
 
-const COMMUNICATION = { first_message: "After the first message", start: "From the start", none: "Disabled" };
-
-// ---- parts of a screen
-const title = (words, about, explained) => el("div", { class: "title-line" }, el("h1", { tabindex: "-1", text: words }), info(about, explained));
+// ---- parts of the page
+const title = (words) => el("h1", { tabindex: "-1", text: words });
 const say = (words, cls) => words ? el("p", { class: cls, text: words }) : null;
 const list = (items, cls) => items?.length ? el("ul", { class: cls }, items.map((t) => el("li", { text: t }))) : null;
-const button = (id, words, onclick, cls, more) => el("button", { type: "button", id, class: cls, onclick, disabled: S.busy, ...more }, words);
+const button = (id, words, onclick, cls, more) => el("button", { type: "button", id, class: cls, onclick, ...more }, words);
 const leave = () => S.state.adding ? button("leave", "Back to your runs", () => send("/api/setup/back", {}), "quiet") : null;
-const back = () => shownSteps()[0]?.id === S.at ? null : button("back", "Back", () => move(-1), "quiet");
-const submit = (words, more) => el("button", { type: "submit", id: "next", class: "primary", disabled: S.busy || more?.off, "data-deliberate": more?.deliberate }, words);
+const submit = (words, more) => el("button", { type: "submit", id: "next", class: "primary", "data-deliberate": more?.deliberate }, words);
+const fault = (at) => S.fault && (S.fault.at || "") === at ? el("div", { class: "fault", role: "alert" }, say(S.fault.text), say(S.fault.next)) : null;
+const problems = (id) => (step(id).problems || []).map((p) => el("p", { class: "problem", role: "alert", "data-field": `${id}-${p.field}`, text: p.text }));
+const notes = (id) => (step(id).notes || []).map((t) => say(t, "note"));
 function field(id, words, control, explained, after) {
   control.id = id;
   return el("div", { class: "field" }, el("div", { class: "field-head" }, el("label", { for: id, text: words }), info(words.toLowerCase(), explained)),
@@ -235,25 +219,33 @@ function choice(name, v, chosen, words, note, extra, off, onchange) {
     el("input", { type: "radio", name, value: v, id: `${name}-${v}`, checked: chosen === v, disabled: off, onchange: () => onchange(v) }),
     el("span", null, el("span", { text: words }), extra, note ? el("span", { class: "note", text: note }) : null));
 }
-function tick(id, key, words, otherwise, explained, asSwitch, off, again) {
-  const box = el("input", { type: "checkbox", id: `${id}-${key}`, role: asSwitch ? "switch" : null, checked: !off && !!value(id, key, otherwise), disabled: off,
-    onchange: (e) => type(id, key, e.target.checked, again) });
-  return el("div", { class: asSwitch ? "switch-line" : "field-head" },
-    asSwitch ? [el("span", { class: "field-head" }, el("label", { for: box.id, text: words }), info(words.toLowerCase(), explained)), box]
-      : [box, el("label", { for: box.id, text: words }), info(words.toLowerCase(), explained)]);
+function tick(id, key, words, otherwise, explained, onchange) {
+  const box = el("input", { type: "checkbox", id: `${id}-${key}`, checked: !!value(id, key, otherwise), onchange: (e) => onchange ? onchange(e.target.checked) : type(id, key, e.target.checked) });
+  return el("div", { class: "field-head" }, box, el("label", { for: box.id, text: words }), info(words.toLowerCase(), explained));
 }
-// A folder: chosen with Windows' own dialog in the program's window, typed in a browser.
+// A folder or a file: chosen with Windows' own dialog in the program's window, typed in a browser. `then`: what is done with
+// one that was chosen there; without it, it is only filled in.
+const view = () => window.chrome?.webview;
+function pick(id, key, kind, then) {
+  return view() ? button(`${id}-${key}-pick-${kind}`, kind === "file" ? "Choose file" : "Choose folder", () => { S.pick = { id, key, then }; view().postMessage(`pick-${kind}`); }) : null;
+}
 function folder(id, key, words, otherwise, explained, again) {
-  const view = window.chrome?.webview;
-  return field(`${id}-${key}`, words, input(id, key, otherwise, null, again), explained,
-    view ? button(`${id}-${key}-pick`, "Choose folder", () => { S.pick = [id, key]; view.postMessage("pick-folder"); }) : null);
+  return field(`${id}-${key}`, words, input(id, key, otherwise, null, again), explained, pick(id, key, "folder"));
 }
+// One line of the page: what it is, what is set, and the buttons that change it. `opened`: what stands below it then.
+function row(id, words, explained, set, buttons, opened) {
+  return el("section", { class: "row", id: `row-${id}`, "aria-labelledby": `row-${id}-name` },
+    el("div", { class: "row-line" }, el("div", { class: "row-name" }, el("span", { id: `row-${id}-name`, text: words }), info(words.toLowerCase(), explained)),
+      el("div", { class: "row-set" }, set), el("div", { class: "row-buttons" }, buttons)),
+    opened ? el("div", { class: "row-open" }, opened) : null);
+}
+const changer = (id, what, words = "Change") => button(id, S.open === what ? "Close" : words, () => open(what), null, { "aria-expanded": String(S.open === what) });
 
-// (what runs or models still need, and "Repair what is missing" cannot put back by itself)
+// (what runs or models still need, and a repair cannot put back by itself)
 const missing = () => (S.state.missing?.length ? el("div", { class: "problem" }, S.state.missing.map((t) => say(t))) : null);
 
 // ---- an engine of the user's own: a program that is started from here, or a server that runs already
-const hasTyped = () => Object.keys(S.draft.engine || {}).some((name) => !["kind", "secret"].includes(name));
+const hasTyped = () => Object.keys(S.draft.engine || {}).some((name) => !["way", "secret"].includes(name));
 const RECEIVES = "receives everything the AI reads and writes. Choose only one you trust.";
 const STATES = { works: "Works", limits: "Works, with a limit", "does not work": "Does not work" };
 function examples(s, way) {
@@ -272,7 +264,7 @@ function examples(s, way) {
 }
 function earlier(s) {
   if (!s.mine?.length) return null;
-  const take = (one) => { S.draft.engine = { ...one, kind: "program", lines: one.args.join("\n"), example: "" }; render(true); };
+  const take = (one) => { S.draft.engine = { ...one, way: "program", lines: one.args.join("\n"), example: "" }; render(true); };
   return field("engine-mine", "Set up here before", el("select", { onchange: (e) => { if (e.target.value) take(s.mine[Number(e.target.value)]); } },
     el("option", { value: "", text: "choose one to use or test again" }),
     s.mine.map((one, at) => el("option", { value: String(at), text: `${one.program} (${one.model})` }))), "After an update of the program it has to be looked at and tested once more.");
@@ -299,14 +291,14 @@ const foundRows = (rows) => rows?.length ? el("dl", { class: "found" },
   rows.map((row) => [el("dt", { text: row.what }), el("dd", { text: `${STATES[row.state] || row.state}: ${row.text}` })])) : null;
 const limits = () => S.state.review.limits?.length ? [say("Your model file works, with these limits:"), foundRows(S.state.review.limits)] : null;
 function ownProgram(s) {
-  const start = hasTyped() ? null : s.start, pressed = S.busy || s.test?.state === "working";
-  return el("div", { class: "inner" }, earlier(s), examples(s, "start"),
+  const start = hasTyped() ? null : s.start, pressed = s.test?.state === "working";
+  return el("div", { class: "inner", "data-enter": start ? "" : "look-start" }, earlier(s), examples(s, "start"),
     field("engine-program", "Program file", input("engine", "program", "", { placeholder: "C:\\Engines\\engine.exe" }), "The engine's own .exe on this PC. Not a .bat, .cmd or .ps1 file and not a shortcut."),
     field("engine-args", "Start line", el("textarea", { rows: "8", spellcheck: "false", "data-lines": "yes", value: lineText(), oninput: (e) => type("engine", "lines", e.target.value) }),
       "What the program is started with, one argument in each line. {port}, {model} and {context} are filled in for you."),
     field("engine-model_file", "Model file (may stay empty)", input("engine", "model_file", ""), "Takes the place of {model} in the start line."),
     folder("engine", "folder", "Working folder (may stay empty)", "", "Where the program is started. Empty: its own folder."),
-    field("engine-url", "Address it answers at", input("engine", "url", "http://127.0.0.1:8099", { inputmode: "url" }), "It has to begin with http://127.0.0.1: and a free port. {port} in the start line is this port."),
+    field("engine-url", "Address it answers at", input("engine", "url", PROGRAM_AT, { inputmode: "url" }), "It has to begin with http://127.0.0.1: and a free port. {port} in the start line is this port."),
     field("engine-seconds", "Longest start, in seconds", input("engine", "seconds", 300, { type: "number", min: "1", max: "3600", class: "short" }), "How long loading the model may take."),
     asked(s),
     start ? el("div", { class: "agree" }, say("This is started, and nothing else:"), el("ol", null, start.line.map((t) => el("li", null, el("code", { text: t })))),
@@ -318,205 +310,164 @@ function ownProgram(s) {
     tested(s));
 }
 function ownRunning(s) {
-  return el("div", { class: "inner" }, examples(s, "runs"),
-    field("engine-url", "Address of your server", input("engine", "url", "", { placeholder: "http://127.0.0.1:8080", inputmode: "url", "data-enter": "test" }),
+  return el("div", { class: "inner", "data-enter": "test" }, examples(s, "runs"),
+    field("engine-url", "Address of your server", input("engine", "url", "", { placeholder: "http://127.0.0.1:8080", inputmode: "url" }),
       "Where your server answers. It has to be on this PC."),
     asked(s),
     say(`This server ${RECEIVES}`),
     say("Stop and Emergency stop end only what this program asks of it. The server itself may go on: end it where you started it.", "note"),
-    button("test", "Test", testServer, null, { disabled: S.busy || s.test?.state === "working" }),
+    button("test", "Test", testServer, null, { disabled: s.test?.state === "working" }),
     tested(s));
 }
+// The three ways to an engine: one of the program's own, or one of the user's.
+function engine(s, way) {
+  const to = (v) => {
+    if (v !== "ours") return type("engine", "way", v, true);
+    delete S.draft.engine;
+    if (ownServer()) take("model", { part: step("model").proposed }, true); else render(true);
+  };
+  const options = (s.options || []).map((o) => choice("engine", o.id, s.taken, named(o), o.note, [o.id === s.proposed ? el("span", { class: "tag", text: "Picked for your PC" }) : null, exact(o)], false,
+    (v) => take("engine", { part: v }, true)));
+  return el("div", { role: "radiogroup", "aria-label": "Engine" },
+    choice("way", "ours", way, "Set one up for me", "Strata or llama.cpp, downloaded and set for your PC.", null, false, to),
+    way === "ours" ? el("div", { role: "radiogroup", "aria-label": "For your graphics card", class: "inner" }, options, s.why ? say(s.why, "note") : null) : null,
+    choice("way", "program", way, "Start my own engine program", "An engine on this PC. It is started and ended together with your run.", null, false, to),
+    way === "program" ? ownProgram(s) : null,
+    choice("way", "own", way, "It already runs", "A server on this PC that you start and end yourself.", null, false, to),
+    way === "own" ? ownRunning(s) : null);
+}
 
-const SCREENS = {
-  again() {
-    const computer = S.state.steps.some((s) => s.id === "machine");
-    return { parts: [title("Add or repair"),
-      say(`Put back what is missing, or add what you left out: another model${computer ? ", or the AI's own computer" : ""}.`),
-      say("Your runs wait meanwhile. They keep what they have."), missing(),
-      S.state.opening_error ? el("div", { class: "fault", role: "alert" }, say(S.state.opening_error), say("Press Back to your runs to try again.")) : null],
-      buttons: [leave(), button("change", "Add or change something", () => move(1)), submit("Repair what is missing")],
-      act: async () => {
-        const open = shownSteps().find((s) => !s.done && !["again", "review"].includes(s.id));
-        if (open) return go(open.id);
-        go("review");
-        // (what is agreed to already is put back at once; anything else is shown first)
-        if (S.state.review.agreed && !S.state.review.problems?.length) await install();
-      } };
-  },
-  welcome(s) {
-    const texts = [["terms", "Terms of use"], ["privacy", "Privacy"], ["licence", "Licence"], ["components", "Parts used"]];
-    const blocked = s.blocked?.length;
-    return { parts: [title(`Welcome to ${S.state.product.name}`),
-      say("This sets up an AI on your own PC, one small step at a time. You can close it and go on later."),
-      say("The AI can make mistakes. It can also use the internet by itself, through your connection."),
-      el("div", { class: "links" }, texts.map(([name, words]) => button(`text-${name}`, words, () => read(name, words)))),
-      blocked ? el("div", { class: "problem" }, say("Setup cannot go on yet. Windows would block:"), list(s.blocked), say("Change that yourself if you want to, then press Look again.")) : null,
-      tick("welcome", "agreed", "I have read the terms and I agree", false)],
-      buttons: [blocked ? button("look", "Look again", () => send("/api/setup/look", {})) : null,
-        submit("Continue", { off: !!blocked })],
-      act: onward("welcome", () => ({ agreed: !!value("welcome", "agreed", false) })) };
-  },
-  pc(s) {
-    const cpu = s.processor, memory = s.memory, cards = s.graphics, sum = s.sum;
-    const rows = [["Processor", cpu ? `${cpu.name || "not known"}${cpu.cores ? `, ${cpu.cores} cores` : ""}` : "not known"],
-      ["Memory", gb(memory?.installed_gb ?? memory?.usable_gb)],
-      ["Graphics card", cards === null || cards === undefined ? "not known" : !cards.length ? "none found"
-        : cards.map((c) => `${c.name} (${gb(c.memory_gb)})`).join(", ")],
-      ...(s.drives || []).map((d) => [`Drive ${d.drive}`, `${gb(d.free_gb)} free`])];
-    const good = sum?.verdict === "as recommended";
-    return { parts: [title("Your PC"),
-      say(!sum ? "The program could not tell how well your PC fits." : good ? "Your PC is as recommended."
-        : "Your PC may be slow or not fit. You can still go on.", "verdict"),
-      el("dl", null, rows.map(([k, v]) => [el("dt", { text: k }), el("dd", { text: v })])),
-      sum ? el("details", null, el("summary", { id: "sum-open", text: "How this is counted" }),
-        el("dl", null, sum.items.map(([name, v]) => [el("dt", { text: name }), el("dd", { text: gb(v) })])),
-        say(`Needed: ${gb(sum.need_gb)}. Your PC has: ${gb(sum.have_gb)} (memory and graphics card together).`),
-        list(sum.notes)) : null],
-      buttons: [back(), button("look", "Look again", () => send("/api/setup/look", {}), "quiet"), submit("Continue")],
-      act: onward("pc", () => ({ seen: true })) };
-  },
-  places(s) {
-    return { parts: [title("Where should the big files go?"),
-      say(`They need about ${gb(s.need_gb)} of space.${known(s.free_gb) ? ` There is ${gb(s.free_gb)} free at the folder below.` : ""}`),
-      folder("places", "folder", "Folder", s.proposed, "Pick a drive inside your PC, not a USB stick or a network drive. Use only plain English letters in the folder name.")],
-      buttons: [back(), submit("Continue")],
-      act: onward("places", () => ({ folder: String(value("places", "folder", s.proposed) || "").trim() })) };
-  },
-  engine(s) {
-    const kind = engineKind(), way = ["program", "own"].includes(kind) ? kind : "ours";
-    const pick = (v) => { type("engine", "kind", v === "ours" ? s.proposed : v, true); };
-    const options = (s.options || []).map((o) => choice("engine", o.id, kind, named(o), o.note,
-      [o.id === s.proposed ? el("span", { class: "picked", text: "Picked for your PC" }) : null, exact(o)], false, pick));
-    return { parts: [title("Choose the engine", "the engine", "The engine is the program that runs the AI model. It has to suit your graphics card."),
-      say("Not sure? Leave the first one and press Continue."),
-      el("div", { role: "radiogroup", "aria-label": "Engine" },
-        choice("way", "ours", way, "Set one up for me", "Strata or llama.cpp, downloaded and set for your PC.", null, false, pick),
-        way === "ours" ? el("div", { role: "radiogroup", "aria-label": "For your graphics card", class: "inner" }, options, s.why ? say(s.why, "note") : null) : null,
-        choice("way", "program", way, "Start my own engine program", "An engine on this PC. It is started and ended together with your run.", null, false, pick),
-        way === "program" ? ownProgram(s) : null,
-        choice("way", "own", way, "It already runs", "A server on this PC that you start and end yourself.", null, false, pick),
-        way === "own" ? ownRunning(s) : null)],
-      buttons: [back(), submit("Continue")],
-      act: way === "ours" ? onward("engine", () => ({ part: kind }))
-        : async () => { if (step("engine").done && !hasTyped()) move(1); else if (await keepEngine() && step("engine").done) move(1); } };
-  },
-  model(s) {
-    const chosen = value("model", "kind", step("model").values?.file ? "file" : value("model", "part", s.proposed));
-    const pick = (v) => type("model", "kind", v, true);
-    return { parts: [title("Choose the AI model", "a model", "The model is the AI itself: a very large file. A bigger one is usually smarter and needs a stronger PC."),
-      say("The one for your PC is already chosen. Who makes it and its licence are shown before anything is downloaded."),
-      el("div", { role: "radiogroup", "aria-label": "Model" },
-        (s.options || []).map((o) => choice("model", o.id, chosen, `${named(o)} (${size(o.bytes)})`,
-          [o.fits === false ? "Does not fit this PC." : "", o.fits === true ? "" : o.why, o.note].filter(Boolean).join(" "),
-          [o.id === s.proposed ? el("span", { class: "picked", text: "Picked for your PC" }) : null, exact(o)], o.fits === false, pick)),
-        s.own === false ? null : choice("model", "file", chosen, "I already have a model file", "A file ending in .gguf. It is tested while it is installed.", null, false, pick)),
-      s.own === false ? el("p", null, "Have your own model file (.gguf)? Go back and choose llama.cpp in ",
-        button("to-engine", `step ${shownSteps().findIndex((x) => x.id === "engine") + 1}`, () => go("engine"), "linkish"), ".") : null,
-      chosen === "file" ? el("div", null,
-        field("model-file", "Model file", input("model", "file", ""), "The full path of the .gguf file, for example D:\\Models\\name.gguf."),
-        field("model-vision", "Picture file (leave empty if none)", input("model", "vision", ""), "A second file some models need to look at pictures."))
-        : el("details", { open: !!value("model", "folder", "") }, el("summary", { id: "have-open", text: "Downloaded it before?" }),
-          folder("model", "folder", "Folder that already has it", "", "The files there are checked and used, so nothing is downloaded twice."))],
-      buttons: [back(), submit("Continue")],
-      act: onward("model", () => chosen === "file"
-        ? { file: String(value("model", "file", "")).trim(), vision: String(value("model", "vision", "")).trim() }
-        : { part: chosen, folder: String(value("model", "folder", "")).trim() }) };
-  },
-  machine(s) {
-    const can = !s.reason;
-    const wanted = can && value("machine", "wanted", true);
-    const pick = (v) => type("machine", "wanted", v === "yes", true);
-    return { parts: [title("Give the AI its own computer?", "the AI's own computer",
-        "A virtual machine: a pretend computer inside your PC. The AI works there, apart from your files."),
-      say("With it the AI can use a web browser and run programs, away from your own files. Without it the AI can only remember things and write to you."),
-      can ? null : el("p", { class: "problem", text: `It cannot be set up now. ${s.reason}` }),
-      el("div", { role: "radiogroup", "aria-label": "The AI's own computer" },
-        choice("machine", "yes", wanted ? "yes" : "no", "Yes, set it up", "Takes more space and time.", null, !can, pick),
-        choice("machine", "no", wanted ? "yes" : "no", "No, not now", "You can add it for later runs, in Settings.", null, false, pick)),
-      wanted ? tick("machine", "firewall", "Add extra protection (recommended)", true,
-        "Firewall rules: Windows blocks network traffic the AI's computer should never send. It is already closed off; this is a second wall.") : null],
-      buttons: [back(), !can ? button("look", "Look again", () => send("/api/setup/look", {}), "quiet") : null, submit("Continue")],
-      act: onward("machine", () => ({ wanted: !!wanted, firewall: !!(wanted && value("machine", "firewall", true)) })) };
-  },
-  resources(s) {
-    const contexts = s.contexts || [], context = value("resources", "context", s.proposed?.context);
-    const threads = value("resources", "threads", s.proposed?.threads);
-    return { parts: [title("Speed settings"),
-      say("These are already set for your PC. Just press Continue."),
-      say(s.card, "note"),
-      el("details", null, el("summary", { id: "change-open", text: "Change them" }),
-        s.own_threads ? null : field("resources-threads", `Processor threads (at most ${s.threads_most ?? "not known"})`,
-          input("resources", "threads", s.proposed?.threads, { type: "number", min: "1", max: s.threads_most, class: "short" }),
-          "How many parts of your processor work on the AI at the same time."),
-        contexts.length ? field("resources-context", "Context size",
-          el("select", { onchange: (e) => type("resources", "context", Number(e.target.value)) },
-            contexts.map((n) => el("option", { value: String(n), text: n.toLocaleString("en-US"), selected: n === context }))),
-          "How much the AI can keep in view at once, counted in tokens (small pieces of words). Bigger needs more memory.") : null,
-        s.machine ? say(`The AI's own computer gets ${s.machine.cpus} processors and ${gb(s.machine.memory_gb)} of memory.`, "note") : null)],
-      buttons: [back(), (s.card || s.own_threads) && S.state.review.agreed && !["working", "waiting"].includes(S.state.work.state)
-        ? button("engine-again", "Try the engine again", engineAgain, "quiet") : null, submit("Continue")],
-      act: ownServer() ? async () => move(1) : onward("resources", () => ({ threads: Number(threads), context: Number(context) })) };
-  },
-  review() { return installing(); },
-  preferences(s) {
-    const theme = value("preferences", "theme", "auto");
-    return { parts: [title("Your choices"),
-      say("You can change all of these later in Settings."),
-      // (a note here says that another copy starts with Windows: the choice then has no effect)
-      tick("preferences", "start_with_windows", "Open when Windows starts", false, "The program opens by itself when you sign in. It does not start a run.", true, !!s.notes?.length),
-      tick("preferences", "keep_awake", "Keep the PC awake while it works", true, "Stops the PC from going to sleep while a run is working.", true),
-      el("div", { class: "switch-line" }, el("span", { class: "field-head", text: "Look" }),
-        el("span", { class: "segments", role: "radiogroup", "aria-label": "Look" },
-          [["auto", "Auto"], ["light", "Light"], ["dark", "Dark"]].map(([v, words]) => el("label", null,
-            el("input", { type: "radio", name: "theme", id: `theme-${v}`, checked: theme === v,
-              onchange: () => { type("preferences", "theme", v); Device.set({ theme: v === "auto" ? "system" : v }); } }),
-            el("span", { text: words }))))),
-      folder("preferences", "backups", "Folder for backups (optional)", "", "Each new run gets a folder of its own here for its daily backups. Another drive is safest. If you leave it empty, they stay beside the run, on the same drive. From a backup a run comes back with its archive and memory. If it had its own computer, it gets a new, clean one, and every other file on the old one is lost.")],
-      buttons: [back(), submit("Continue")],
-      act: onward("preferences", () => ({ start_with_windows: !!value("preferences", "start_with_windows", false),
-        keep_awake: !!value("preferences", "keep_awake", true), theme, backups: String(value("preferences", "backups", "") || "").trim() })) };
-  },
-  remote() {
-    return { parts: [title("Use it from your phone?"),
-      say("You can switch this on later in Settings. There is nothing to do now.")],
-      buttons: [back(), submit("Continue")],
-      act: onward("remote", () => ({ later: true })) };
-  },
-  first_run(s) {
-    const words = s.words || {}, ready = S.state.work.state === "done", offered = s.proposed || {};
-    const opening = value("first_run", "opening", s.suggested || "");
-    const wanted = !!offered.machine, machine = () => wanted && !!value("first_run", "machine", true);
-    // (what needs its own computer is not offered without one; back with one, the choice is there again)
-    const ways = () => Object.keys(COMMUNICATION).filter((id) => machine() || id !== "first_message");
-    const way = () => { const picked = value("first_run", "communication", offered.communication); return ways().includes(picked) ? picked : "start"; };
-    return { parts: [title("Your first run", "a run", "A run is one life of the AI: what it remembers and what it does. You can make more later."),
-      say("Nothing starts yet. You press Start on the next page."),
-      field("first_run-name", "Name", input("first_run", "name", offered.name), words.name),
-      field("first_run-opening", "First words the AI reads", el("textarea", { value: opening, oninput: (e) => type("first_run", "opening", e.target.value) }), words.opening),
-      el("p", { class: "note enter-hint", text: "Enter finishes. Shift+Enter starts a new line." }),
-      field("first_run-pause_minutes", "Longest rest, in minutes", input("first_run", "pause_minutes", offered.pause_minutes, { type: "number", min: "1", max: "60", class: "short" }), words.pause),
-      wanted ? tick("first_run", "machine", "Give this run its own computer", true, null, false, false, true) : null,
-      field("first_run-communication", "Communication", el("select", { onchange: (e) => type("first_run", "communication", e.target.value) },
-        ways().map((id) => el("option", { value: id, text: COMMUNICATION[id], selected: id === way() }))), "After the first message: the AI does not know that you can write to it until you do."),
-      tidying(),
-      ready ? null : say("The installation is not finished yet. Your choices are kept; finish when it is done.", "problem"),
-      S.state.opening_error ? el("div", { class: "fault", role: "alert" }, say(S.state.opening_error), say("Press Finish setup to try again.")) : null],
-      buttons: [back(), submit(ready ? "Finish setup" : "Save and watch the installation")],
-      act: async () => {
-        const text = value("first_run", "opening", s.suggested || "");
-        if (!await keep("first_run", { name: String(value("first_run", "name", offered.name)).trim(),
-          opening: text === s.suggested ? null : text, pause_minutes: Number(value("first_run", "pause_minutes", offered.pause_minutes)),
-          machine: machine(), communication: way() })) return;
-        const missed = shownSteps().find((x) => !x.done && x.id !== "review");
-        if (missed) go(missed.id);
-        else if (S.state.work.state === "done") await send("/api/setup/begin", {});
-        else go("review");
-      } };
-  },
-};
+// ---- the page with everything that is set for this PC
+const GOOD = { fits: "good", slower: "slow", "too big": "slow", unknown: "" };
+const advice = (fits) => fits ? el("span", { class: `advice ${GOOD[fits.level] || ""}`, text: fits.text }) : null;
+const loads = (left) => left ? `${size(left)} to download` : "is on this PC already";
+function thisPc() {
+  const { processor, memory, graphics } = S.state.pc, card = (graphics || []).map((c) => `${c.name}, ${gb(Math.round(c.memory_gb))}`).join("; ");
+  return row("pc", "This PC", null, [el("span", { text: graphics === null ? "Graphics card not known" : card || "No graphics card" }),
+    el("span", { class: "note", text: [known(memory?.usable_gb) ? `${gb(Math.round(memory.installed_gb ?? memory.usable_gb))} memory` : "", processor?.name].filter(Boolean).join(", ") })],
+    button("look", "Check again", () => send("/api/setup/look", {}), "quiet"));
+}
+// The one for this PC. When none of them fits there is none to recommend, and that is said.
+const recommended = (o) => !!o && o.id === step("model").proposed && o.fits?.level !== "too big";
+const noneFits = () => { const all = step("model").options || []; return all.length > 0 && all.every((o) => o.fits?.level === "too big"); };
+function model() {
+  const s = step("model"), options = s.options || [], chosen = options.find((o) => o.id === s.values?.part), file = s.values?.file, taken = chosen && s.own?.[chosen.id];
+  if (ownServer()) return row("model", "AI model", null, el("span", { text: "Your own engine brings its model" }), button("model-ours", "Use one of the program's", () => take("model", { part: s.proposed })));
+  const name = file ? file.split("\\").at(-1) : chosen ? named(chosen) : "";
+  const set = [el("span", null, name, recommended(chosen) && !file ? el("span", { class: "tag", text: "Recommended" }) : null), chosen ? exact(chosen) : null,
+    el("span", { class: "note", text: file ? `Your own file. It stays where it is, and is tested once.` : taken ? `Taken from ${taken}. ${chosen.bytes_left ? `${size(chosen.bytes_left)} of it are still to download.` : ""}` : loads(chosen?.bytes_left) }), advice(s.fits),
+    noneFits() && !file ? el("span", { class: "note", text: "None of the program's models fits this PC. You can go on anyway, or use a smaller model of your own." }) : null];
+  const use = () => take("model", { path: String(value("mine", "path", "")).trim() });
+  const mine = S.open === "mine" ? el("div", { "data-enter": "model-use" },
+    field("mine-path", "Your model: a file or its folder", input("mine", "path", file || taken || "", { placeholder: "D:\\Models\\my-model.gguf" }),
+      "A file ending in .gguf or .strata, or the folder it lies in. What belongs to it is found beside it and is not downloaded again."),
+    el("div", { class: "inline" }, pick("mine", "path", "file", use), pick("mine", "path", "folder", use), button("model-use", "Use this", use, "primary"))) : null;
+  const others = S.open === "model" ? el("div", { role: "radiogroup", "aria-label": "AI model" }, options.map((o) => choice("model", o.id, file ? "" : chosen?.id, named(o), loads(o.bytes_left),
+    [recommended(o) ? el("span", { class: "tag", text: "Recommended" }) : null, exact(o), advice(o.fits)], false, (v) => take("model", { part: v }, true)))) : null;
+  const eyes = file ? el("details", { class: "small-open" }, el("summary", { id: "eyes-open", text: s.values.vision ? "It can see pictures" : "It cannot see pictures" }),
+    el("div", { "data-enter": "vision-use" }, field("model-vision", "Its file for pictures", input("model", "vision", ""), "A second file that some models have. Empty: none."),
+      button("vision-use", "Use this", () => take("model", { path: file, vision: String(value("model", "vision", "")).trim() })))) : null;
+  return row("model", "AI model", "The model is the AI itself: a very large file. A bigger one is usually smarter and needs a stronger PC.", set,
+    [changer("have", "mine", "Use my own model"), changer("model-change", "model")], [mine, others, eyes, S.open === "mine" || S.open === "model" ? fault("model") : null, problems("model")]);
+}
+function drive() {
+  const s = step("places"), taken = s.values?.folder || s.proposed || "", opened = S.open === "places";
+  const use = () => take("places", { folder: String(value("places", "folder", taken)).trim() });
+  return row("places", "Drive", "Where the large files go: the model and the AI's own computer.", [el("span", { text: `${taken.slice(0, 2)} ${known(s.free_gb) ? `(${gb(Math.floor(s.free_gb))} free)` : ""}` }),
+    el("span", { class: "note", text: `${s.need_gb ? `Needs ${gb(s.need_gb)}. ` : ""}In ${taken}` })], changer("places-change", "places"),
+    [opened ? el("div", { "data-enter": "places-use" }, field("places-folder", "Folder", input("places", "folder", taken), "A drive inside your PC, not a USB stick or a network drive. Only plain English letters."),
+      el("div", { class: "inline" }, pick("places", "folder", "folder", use), button("places-use", "Use this folder", use, "primary")), fault("places")) : null, problems("places")]);
+}
+function computer() {
+  const s = step("machine"), wanted = !!s.values?.wanted, firewall = s.values?.firewall !== false;
+  if (s.none) return null;
+  const box = el("input", { type: "checkbox", role: "switch", id: "machine-wanted", checked: wanted, disabled: !!s.reason && !wanted, "aria-labelledby": "row-machine-name",
+    onchange: (e) => take("machine", { wanted: e.target.checked, firewall }) });
+  return row("machine", "Own computer", "A computer inside your PC, closed off from your files. The AI uses a browser and runs programs there.",
+    el("span", { class: "note", text: wanted ? "The AI works in a computer of its own, apart from your files. It can use the internet by itself." : s.reason ? "" : "Without it the AI can remember things and write to you, but has no browser and runs no programs." }), box,
+    [s.reason ? el("p", { class: "problem", text: `${s.reason} Until then it can be left out and added later.` }) : null, notes("machine"), fault("machine")]);
+}
+// What hardly anybody changes: the engine, how it is set, and the extra wall around the AI's computer.
+function advanced() {
+  const s = step("engine"), r = step("resources"), m = step("machine"), way = engineWay(), context = r.values?.context || r.proposed?.context, threads = value("resources", "threads", r.proposed?.threads);
+  const speed = (more) => take("resources", { threads: Number(threads), context, ...more }, true);
+  return el("details", { class: "advanced", open: S.open === "engine" }, el("summary", { id: "advanced-open", text: "Advanced" }),
+    s.none ? null : el("fieldset", null, el("legend", { text: "Engine" }), say("The program that runs the model. It is picked for the model and your graphics card."), engine(s, way), problems("engine"), notes("engine"), fault("engine")),
+    r.none || ownServer() ? null : el("fieldset", null, el("legend", { text: "Speed and memory" }), say(r.card, "note"),
+      field("resources-context", "Context size", el("select", { onchange: (e) => speed({ context: Number(e.target.value) }) }, (r.contexts || []).map((n) => el("option", { value: String(n), text: n.toLocaleString("en-US"), selected: n === context }))),
+        "How much the AI can keep in view at once, counted in tokens (small pieces of words). Bigger needs more memory."),
+      r.own_threads ? null : field("resources-threads", `Processor threads (at most ${r.threads_most ?? "not known"})`, input("resources", "threads", r.proposed?.threads, { type: "number", min: "1", max: r.threads_most, class: "short", onchange: () => speed() }),
+        "How many parts of your processor work on the AI at the same time."), problems("resources"), notes("resources"), fault("resources")),
+    m.none || !m.values?.wanted ? null : tick("machine", "firewall", "Extra protection around its computer (recommended)", true,
+      "Firewall rules: Windows blocks network traffic the AI's computer should never send. It is already closed off; this is a second wall.", (on) => take("machine", { wanted: true, firewall: on }, true)));
+}
+// (the model first, then what runs it, then its computer; loaded in another order: small ones show early what cannot be done)
+const ORDER = ["The AI model", "The model", "The engine", "NVIDIA", "Virtual computer", "Memory search"];
+const order = (i) => { const at = ORDER.findIndex((words) => loaded(i).startsWith(words)); return at < 0 ? ORDER.length : at; };
+function downloads() {
+  const { items, bytes_left, bytes_spare, changes } = S.state.review, coming = items.filter((i) => i.bytes_left !== 0).sort((a, b) => order(a) - order(b)), here = items.filter((i) => i.bytes_left === 0);
+  const link = (l) => /^https?:\/\//.test(l?.url || "") ? el("a", { href: l.url, target: "_blank", rel: "noopener noreferrer", text: l.name }) : el("span", { text: l?.name || "not known" });
+  const licence = (l) => l?.also ? [link(l), " and ", link(l.also)] : link(l);
+  const windows = changes.find((t) => t.startsWith("Windows may ask")), rest = changes.filter((t) => t !== windows);
+  return [el("h2", { text: coming.length ? `Downloads: ${size(bytes_left)}` : "Nothing has to be downloaded" }),
+    coming.length ? el("ul", { class: "items" }, coming.map((i) => el("li", null, el("span", { text: loaded(i) }), el("span", { class: "note" }, `${i.maker}. Licence: `, licence(i.licence)),
+      el("span", { class: "size", text: size(i.bytes_left ?? i.bytes) })))) : null,
+    here.length ? say(`On this PC already: ${here.map((i) => loaded(i).replace(/^The /, "the ")).join(", ")}.`, "note") : null,
+    bytes_spare ? say(`${size(bytes_spare)} of it are only packages. They are deleted again when everything is ready.`, "note") : null,
+    say(windows, "note"),
+    el("details", null, el("summary", { id: "exact-open", text: "Details" }),
+      items.length ? el("ul", { class: "items exact" }, items.map((i) => el("li", null, el("span", { text: i.title.replace(/^Model /, "") }), el("span", { class: "size", text: size(i.bytes) }),
+        el("span", { class: "note", text: `Version ${String(i.version).replace(/^([0-9a-f]{8})[0-9a-f]{32}$/, "$1")}. ${i.bytes_left === 0 ? "On this PC already" : `From ${i.from}`}, in ${i.to}` }), i.note ? el("span", { class: "note", text: i.note }) : null))) : null,
+      list(rest))];
+}
+const agreed = () => step("welcome").none || step("welcome").values.agreed;
+function terms() {
+  const links = TEXTS.map(([name, words]) => button(`text-${name}`, words, () => read(name, words), "linkish"));
+  return el("div", { class: "terms" }, agreed() ? null : el("div", { class: "agree-line" },
+    el("input", { type: "checkbox", id: "agreed", checked: S.tick, "aria-describedby": "terms-links", onchange: (e) => { S.tick = e.target.checked; S.fault = null; render(true); } }),
+    el("label", { for: "agreed", text: "I have read the terms and the licences, and I agree" })), el("div", { id: "terms-links", class: "links" }, links), fault("terms"));
+}
+// What the button does, in its own words.
+function deed() {
+  const left = S.state.review.bytes_left, load = left ? `Download ${size(left)} and ` : "", words = S.state.adding ? "repair" : "install";
+  return load ? load + words : words[0].toUpperCase() + words.slice(1);
+}
+const install = () => send("/api/setup/install", { key: S.state.review.key, ...(S.tick ? { agreed: true } : {}) }, "main");
+async function begin() {
+  const wrong = $("screen").querySelector(".row .problem, .advanced .problem, .blocked");
+  if (wrong && S.state.review.problems?.length) {
+    const inside = wrong.closest("details");
+    if (inside) inside.open = true;
+    S.fault = { at: "main", text: "Something above has to be changed first.", next: "" };
+    render(true);
+    $("screen").querySelector(".row .problem, .advanced .problem, .blocked")?.scrollIntoView({ block: "center" });
+    return;
+  }
+  if (!agreed() && !S.tick) {
+    S.fault = { at: "terms", text: "Tick the box to agree first.", next: "" };
+    render(true);
+    $("agreed").focus();
+    return;
+  }
+  if (await install()) { S.look = false; render(true); }
+}
+function choices() {
+  const { adding, review, lacks = [], known: chosen } = S.state, blocked = step("welcome").blocked;
+  if (adding) return { parts: [title("Repair"), say("Your runs wait meanwhile. They keep what they have."),
+    S.state.opening_error ? el("div", { class: "fault", role: "alert" }, say(S.state.opening_error), say("Press Back to your runs to try again.")) : null,
+    lacks.length ? [say("This is missing:"), list(lacks)] : chosen ? say("Nothing is missing.") : null, missing(),
+    chosen && !["model", "mine"].includes(S.open) ? null : model(), computer(), advanced(), downloads(), list(review.problems, "problem"), fault("main")],
+    buttons: [leave(), submit(deed(), { deliberate: "yes" })], act: begin };
+  return { parts: [title(`Set up ${S.state.product.name}`),
+    say("It puts an AI on your own PC. The AI can make mistakes, and it can use the internet by itself, through your connection."),
+    blocked?.length ? el("div", { class: "problem blocked", role: "alert" }, say("Setup cannot go on yet. Windows would block:"), list(blocked)) : null, problems("welcome"), notes("welcome"),
+    S.look && !review.agreed ? say("The list below is another one now. Look at it, then press the button.", "changed") : null,
+    el("h2", { text: noneFits() ? "For this PC" : "Recommended for this PC" }), thisPc(), model(), drive(), computer(), advanced(), downloads(), terms(), fault("main")],
+    buttons: [submit(deed(), { deliberate: "yes" })],
+    after: say("Nothing is downloaded before you press the button. You can close the window afterwards: it goes on, and you are told when it is ready.", "note"), act: begin };
+}
 
-// ---- download and install
+// ---- after a failure
 const download = (i) => `${i.title} (${i.files.join(", ")}), ${size(i.bytes)} from ${i.from}, made by ${i.maker}`;
 // Nothing is loaded without a yes to exactly what is shown: what was not agreed to yet is named at the button.
 const unagreed = () => S.state.review.items.filter((i) => !i.agreed && i.bytes_left !== 0);
@@ -549,152 +500,141 @@ function again(kind, onward) {
       if (JSON.stringify(unagreed().map(download).sort()) === JSON.stringify(loads)) await onward(); else render(true);
     } };
 }
-const install = () => send("/api/setup/install", { key: S.state.review.key });
-// Another engine takes another model: both are chosen anew and shown in the list before anything is loaded.
-async function otherEngine() {
-  if (await send("/api/setup/step", { step: "engine", values: { part: step("engine").otherwise } })) go("model");
+// ---- the work
+function time(seconds) {
+  if (!known(seconds)) return "";
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 1) return "less than a minute left";
+  if (minutes < 60) return `about ${minutes} minute${minutes === 1 ? "" : "s"} left`;
+  const half = Math.round(minutes / 30) / 2;
+  return `about ${half} hour${half === 1 ? "" : "s"} left`;
 }
-// The same speed settings sent again make the program try the engine anew at the next install.
-async function engineAgain() {
-  const s = step("resources");
-  const values = { threads: Number(s.values?.threads ?? s.proposed?.threads), context: Number(s.values?.context ?? s.proposed?.context) };
-  if (await send("/api/setup/step", { step: "resources", values })) await install();
+const tasks = () => el("details", null, el("summary", { id: "tasks-open", text: "All steps" }), el("ul", { class: "tasks" }, S.state.work.tasks.map((t) => el("li", { class: t.state },
+  el("span", { class: "sign", "aria-hidden": "true", text: { done: "\u2713", working: "\u25b6", skipped: "\u2013", open: "\u25cb" }[t.state] || "\u25cb" }),
+  el("span", { text: `${t.title}${{ done: " (done)", working: " (now)", skipped: " (skipped)", open: "" }[t.state] || ""}` })))));
+// What a failure can be answered with besides "Try again". The words in setup_work.py (SAY) name these buttons.
+const WAYS = {
+  machine: [["Continue without a computer", () => instead("machine", { wanted: false, firewall: false })]],
+  engine: [["Use a smaller context", smaller], ["Choose another model", otherModel]],
+  "own-model": [["Choose another model", otherModel]],
+  "own-pack": [["Choose another model", otherModel]],
+  strata: [["Use another engine", otherEngine]],
+  "engine-card": [["Use another engine", otherEngine]],
+  folder: [["Choose another folder", otherFolder]],
+};
+// Another choice, and on with it at once if nothing new comes with it; else the page with the new list comes first.
+async function instead(id, values) {
+  if (!await take(id, values)) return;
+  if (S.state.review.agreed && !S.state.review.problems?.length) await install();
+  else { S.look = true; render(true); }
 }
-// The loaded packages nobody needs once all is installed.
-function tidying() {
-  const spare = S.state.review.spare_bytes;
-  return spare ? [say(`The downloaded packages are not needed any more. They take ${size(spare)}.`, "note"),
-    button("tidy", "Delete the downloaded packages", () => send("/api/setup/tidy", {}))] : [];
+function smaller() {
+  const r = step("resources"), now = r.values?.context || r.proposed?.context, less = (r.contexts || []).filter((n) => n < now).at(-1);
+  if (less) return instead("resources", { threads: Number(r.values?.threads ?? r.proposed?.threads), context: less });
+  return otherModel();
 }
-const onwards = (words, cls) => button("onward", words, () => move(1), cls);
-function installing() {
-  const { review, work } = S.state;
-  const tasks = () => el("ul", { class: "tasks" }, work.tasks.map((t) => el("li", { class: t.state },
-    el("span", { class: "sign", "aria-hidden": "true", text: { done: "\u2713", working: "\u25b6", skipped: "\u2013", open: "\u25cb" }[t.state] || "\u25cb" }),
-    el("span", { text: `${t.title}${{ done: " (done)", working: " (now)", skipped: " (skipped)", open: "" }[t.state] || ""}` }))));
-  const amounts = () => [el("p", { id: "left" }), el("progress", { id: "left-bar", max: "1", "aria-label": "Downloaded so far" }),
-    el("p", { id: "now" }), el("progress", { id: "now-bar", max: "1", "aria-label": "This file" }), tasks()];
-  const adding = S.state.adding;
-  if (work.state === "done" && adding) return { parts: [title(S.state.missing?.length ? "Something is still missing" : "Everything is in place"), missing(), limits(),
-    say("New runs can use what you added. Runs made before stay as they are."), tidying()],
-    buttons: [back(), submit("Back to your runs")], act: () => send("/api/setup/back", {}) };
-  if (work.state === "done") return { parts: [title("Everything is installed"), say("A few short questions are left."), limits(), tidying()],
-    buttons: [back(), submit("Continue")],
-    act: async () => go(S.state.step && S.state.step !== "review" ? S.state.step : "first_run") };
+function change(what) { S.look = true; S.open = what; render(true); $(`row-${what}`)?.scrollIntoView({ block: "center" }); }
+function otherModel() { change("model"); }
+function otherFolder() { change("places"); }
+function otherEngine() {
+  const s = step("engine"), next = s.taken?.startsWith("strata") ? s.otherwise : s.taken === "llama-vulkan" ? "llama-cpu" : "llama-vulkan";
+  return instead("engine", { part: next });
+}
+function working() {
+  const { review, work, adding } = S.state;
+  if (S.state.opening) return { parts: [title("Ready"), say(S.state.opening), say("Please wait. The next page opens by itself.", "note")], buttons: [] };
+  if (S.state.opening_error) return { parts: [title("Almost ready"), el("div", { class: "fault", role: "alert" }, say(S.state.opening_error)), fault("main")],
+    buttons: [work.state === "done" ? submit("Try again") : submit("Continue")], act: work.state === "done" ? () => send("/api/setup/begin", {}, "main") : install };
+  if (work.state === "done" && adding) return { parts: [title(S.state.missing?.length || S.state.lacks?.length ? "Something is still missing" : "Everything is in place"), list(S.state.lacks), missing(), fault("main")],
+    buttons: [submit("Back to your runs")], act: () => send("/api/setup/back", {}, "main") };
+  if (work.state === "done") return { parts: [title("Everything is installed"), limits(), fault("main")], buttons: [submit("Continue")], act: () => send("/api/setup/begin", {}, "main") };
   if (work.state === "waiting" && work.wait?.for === "admin") {
-    const answer = (approve) => send("/api/setup/admin", { key: work.wait.key, approve });
-    return { parts: [title("Windows needs your OK", "this", "Some steps need an administrator. Windows asks once, in its own window."),
-      say("This is what will be done:"), list(work.wait.plan),
-      say("Press the button, then choose Yes in the Windows window.")],
-      buttons: [back(), work.wait.optional ? button("skip", "Skip this", () => answer(false), "quiet") : null, submit("Ask Windows now", { deliberate: "yes" })],
-      act: () => answer(true) };
+    const answer = (approve) => send("/api/setup/admin", { key: work.wait.key, approve }, "main");
+    return { parts: [title("Windows has a question for you"), say("Some steps need an administrator. Windows asks once, in its own window. This is what will be done:"), list(work.wait.plan),
+      say("Press the button, then choose Yes in the Windows window."), work.wait.optional ? say("It is only an extra protection. Without it everything works as well.", "note") : null, fault("main")],
+      buttons: [work.wait.optional ? button("skip", "Skip", () => answer(false), "quiet") : null, submit("Ask Windows now", { deliberate: "yes" })], act: () => answer(true) };
   }
-  if (work.state === "waiting" && work.wait) return { parts: [title("Restart your PC"), say(work.wait.text)],
-    buttons: [back(), adding ? leave() : onwards("Answer more questions first")], act: async () => {} };
-  const more = work.state === "failed" ? again(work.error?.kind, work.error?.kind === "engine-card" ? engineAgain : install) : null;
-  if (more) return { parts: [title("Something went wrong"),
-    el("div", { class: "fault", role: "alert" }, say(work.error?.text || "The installation stopped."), say(work.error?.next || "Press Try again.")),
-    say("What is already downloaded is kept.", "note"),
-    work.error?.details ? el("details", null, el("summary", { id: "details-open", text: "What exactly was said" }),
-      el("p", { class: "said", text: work.error.details })) : null,
-    more.parts, tasks()],
-    buttons: [back(), leave(), work.error?.kind === "strata" ? button("other-engine", "Use llama.cpp instead", otherEngine) : null, more.button], act: more.act };
-  if (work.state === "stopped" || work.state === "waiting") return { parts: [title("Paused"), say("What is already downloaded is kept."), ...amounts()],
-    buttons: [back(), leave(), submit("Go on")], act: install };
-  if (work.state === "working") return { parts: [title("Installing"), say(adding ? "This can take a long time. Your runs wait until it is finished." : "This can take a long time. You can answer the next questions meanwhile."), ...amounts()],
-    buttons: [button("pause", "Pause", () => send("/api/setup/pause", {}), "quiet"), adding ? null : submit("Answer more questions")], act: async () => { if (!adding) move(1); } };
-  if (review.agreed) return { parts: [title(adding ? "Check and repair" : "Go on installing"),
-    say(adding ? "You agreed to all of this before. Only what is missing is put back." : "You agreed to this before. What is already downloaded is kept."), ...amounts()],
-    buttons: [back(), leave(), submit("Go on", { deliberate: "yes" })], act: install };
-  const link = (licence) => licence?.also ? [oneLink(licence), " and ", oneLink(licence.also)] : oneLink(licence);
-  const oneLink = (licence) => /^https?:\/\//.test(licence?.url || "")
-    ? el("a", { href: licence.url, target: "_blank", rel: "noopener noreferrer", text: licence.name }) : el("span", { text: licence?.name || "not known" });
-  return { parts: [title("Check, then install", "a licence", "A licence is the maker's rules for using their software."),
-    say("Nothing is downloaded until you press the button."),
-    el("p", { class: "verdict", text: `To download: ${size(review.bytes_left)}. Space needed: ${size(review.space_needed)}.` }),
-    el("ul", { class: "items" }, review.items.map((i) => el("li", null,
-      el("div", null, el("span", { text: i.title }), el("span", { text: size(i.bytes) })),
-      el("div", { class: "note" }, `Made by ${i.maker}. Version ${String(i.version).replace(/^([0-9a-f]{8})[0-9a-f]{32}$/, "$1")}. Licence: `, link(i.licence), "."),
-      el("div", { class: "note", text: `From ${i.from} to ${i.to}${i.bytes_left === 0 ? " (already here)" : ""}` }),
-      i.note ? el("div", { class: "note", text: i.note }) : null))),
-    review.changes?.length ? [el("h2", { text: "Also done on your PC" }), list(review.changes)] : null,
-    review.problems?.length ? el("div", { class: "problem", role: "alert" }, review.problems.map((t) => say(t)), say("Go back and change what is named, then come here again.")) : null],
-    buttons: [back(), leave(), submit("Download and install", { off: !!review.problems?.length, deliberate: "yes" })],
-    act: install };
+  if (work.state === "waiting" && work.wait) return { parts: [title("Restart your PC"), say(work.wait.text)], buttons: [leave()], act: async () => {} };
+  if (work.state === "failed") {
+    const kind = work.error?.kind, more = again(kind, install), ways = (WAYS[kind] || []).map(([words, act], at) => button(`way-out-${at}`, words, act));
+    return { parts: [title("Something went wrong"), el("div", { class: "fault", role: "alert" }, say(work.error?.text || "The installation stopped."), say(work.error?.next || "Press Try again.")),
+      work.error?.details ? el("details", null, el("summary", { id: "details-open", text: "Details" }), el("p", { class: "said", text: work.error.details })) : null,
+      more.parts, tasks(), fault("main")], buttons: [leave(), button("settings", "Change settings", () => { S.look = true; render(true); }, "quiet"), ways, more.button], act: more.act };
+  }
+  const bar = [el("progress", { id: "bar", max: "1", "aria-label": "Downloaded so far" }), el("p", { id: "amount", class: "amount" }), el("p", { id: "slow", class: "note" }), el("p", { id: "now", class: "note" }), tasks(), fault("main")];
+  if (work.state === "working") return { parts: [title(adding ? "Repairing" : "Installing"),
+    say(adding ? "Your runs wait until it is finished." : "You can close this window and go on using the PC. It stays awake, and you are told when everything is ready."), ...bar],
+    buttons: [button("pause", "Pause", () => send("/api/setup/pause", {}, "main"))], act: async () => {} };
+  return { parts: [title("Paused"), say("What is already downloaded is kept."), ...bar],
+    buttons: [leave(), button("settings", "Change settings", () => { S.look = true; render(true); }, "quiet"), submit("Resume", { deliberate: "yes" })], act: install };
 }
-// The figures that change every moment are written into the screen as it stands.
+// The figures that change every moment are written into the page as it stands.
 function figures() {
-  const { review, work } = S.state, total = review.items.reduce((n, i) => n + (i.bytes || 0), 0), left = review.bytes_left;
-  if ($("left")) {
-    const done = work.tasks.filter((t) => t.state === "done" || t.state === "skipped").length;
-    $("left").textContent = `Still to download: ${size(left)} of ${size(total)}.${work.tasks.length ? ` Parts done: ${done} of ${work.tasks.length}.` : ""}`;
-    $("left-bar").value = total ? (total - (left || 0)) / total : 0;
-    const now = work.state === "working" ? work.now : null;
-    const does = { download: "Downloading", check: "Checking", unpack: "Unpacking", work: "Working" }[now?.stage] || "Working";
-    $("now").hidden = $("now-bar").hidden = !now;
-    if (now) {
-      $("now").textContent = `${now.text || does}${now.file ? `: ${now.file}` : ""}${now.total ? ` (${size(now.done)} of ${size(now.total)})` : ""}`;
-      if (now.total) $("now-bar").value = now.done / now.total; else $("now-bar").removeAttribute("value");
-    }
+  const { work, review } = S.state, going = work.state === "working", load = going ? work.now?.load : null;
+  if ($("bar")) {
+    if (load?.total) $("bar").value = load.done / load.total; else if (going) $("bar").removeAttribute("value"); else $("bar").value = 0;
+    $("bar").hidden = !going;
+    $("amount").textContent = load ? [`${size(load.done)} of ${size(load.total)}`, load.speed ? `${speed(load.speed)} a second` : "", time(load.seconds_left)].filter(Boolean).join(", ")
+      : going ? "" : review.bytes_left ? `Still to download: ${size(review.bytes_left)}.` : "Everything is downloaded.";
+    $("slow").textContent = load?.slow ? "Your connection is slow right now. It goes on by itself, and a new connection is tried." : "";
+    const task = work.tasks.find((t) => t.state === "working");
+    $("now").textContent = going ? `Now: ${task?.title || work.now?.text || "starting"}` : "";
   }
-  const away = S.at !== "review" && ["working", "waiting", "stopped", "failed"].includes(work.state);
-  $("status").hidden = !away && !S.lost;
-  $("status-show").hidden = S.lost;
-  $("status-text").textContent = S.lost ? "The program does not answer. Wait a moment; if this stays, close the window and open the program again."
-    : work.state === "working" ? `Installing in the background. Still to download: ${size(left)}.`
-    : work.state === "waiting" ? "The installation is waiting for you." : work.state === "failed" ? "The installation stopped with a fault."
-    : "The installation is paused.";
+  $("status").hidden = !S.lost;
 }
+const speed = (bytes) => bytes >= 2 ** 20 ? `${(bytes / 2 ** 20).toFixed(bytes >= 10 * 2 ** 20 ? 0 : 1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
 
 // ---- drawing
+// Which of the two is shown: the work, once there is a yes to it, or the page with the choices.
+function atWork() {
+  const { work, review, opening, opening_error } = S.state;
+  if (opening || (opening_error && !S.state.adding) || ["working", "waiting"].includes(work.state)) return true;
+  if (S.look) return false;
+  return ["stopped", "failed"].includes(work.state) || (work.state === "done" && (S.state.adding || agreed())) || (!S.state.adding && review.agreed && agreed());
+}
 function render(force) {
   const state = S.state;
-  if (!state) { $("status").hidden = !S.lost; $("status-show").hidden = true; $("status-text").textContent = "Waiting for the program..."; return; }
-  if (!(state.steps.some((s) => s.id === S.at) || (state.adding && S.at === "again")) || (S.at === "model" && ownServer())) S.at = state.step || "first_run";
-  const steps = shownSteps(), at = steps.findIndex((s) => s.id === S.at);
+  if (S.lost || !state) {
+    $("status").hidden = !S.lost;
+    $("status-text").textContent = state ? "The program does not answer. Wait a moment. If this stays, quit it with its icon beside the clock and open it again." : "Waiting for the program...";
+  }
+  if (!state) return;
   $("product").textContent = state.product.name;
-  document.title = `${state.product.name} setup`;
-  $("step-count").textContent = `Step ${at + 1} of ${steps.length}: ${TITLES[S.at] || S.at}`;
-  $("step-bar").value = (at + 1) / steps.length;
-  const { now, ...work } = state.work, { bytes_left, ...review } = state.review;
-  const drawn = JSON.stringify([S.at, step(S.at), S.at === "review" || S.at === "first_run" ? [review, work] : null, state.missing, state.opening, state.opening_error, S.fault, S.busy]);
-  if (force || drawn !== S.drawn) { S.drawn = drawn; draw(); }
+  const { now, ...work } = state.work, { bytes_left, ...review } = state.review, at = atWork() ? "work" : "choices";
+  const drawn = JSON.stringify([at, at === "work" ? [work, review.items.map((i) => i.agreed)] : [state.steps, review, bytes_left], state.missing, state.lacks, state.opening, state.opening_error, S.fault, S.open, S.tick, S.look]);
+  if (force || drawn !== S.drawn) { S.drawn = drawn; draw(at); }
   figures();
 }
-function draw() {
-  const screen = $("screen"), held = screen.contains(document.activeElement) ? document.activeElement : null;
-  const id = held?.id, from = held?.selectionStart, to = held?.selectionEnd;
-  const open = [...screen.querySelectorAll("details[open] > summary")].map((s) => s.id);
-  const s = step(S.at);
-  if (S.state.opening) {
-    screen.replaceChildren(title("Almost done"), say(S.state.opening), say("Please wait. The next page opens by itself.", "note"));
+function draw(at) {
+  const screen = $("screen"), held = screen.contains(document.activeElement) ? document.activeElement : null, before = S.at;
+  const id = held?.id, reading = held?.tagName === "H1", from = held?.selectionStart, to = held?.selectionEnd;
+  const opened = [...screen.querySelectorAll("details[open] > summary")].map((s) => s.id);
+  const made = at === "work" ? working() : choices(), head = made.parts[0].textContent;
+  const form = el("form", { novalidate: true, onsubmit: (e) => { e.preventDefault(); made.act?.(); } },
+    made.parts, made.buttons.flat(2).some(Boolean) ? el("div", { class: "buttons" }, made.buttons) : null, made.after);
+  screen.replaceChildren(form);
+  document.title = `${head} - ${S.state.product.name}`;
+  for (const summary of form.querySelectorAll("summary")) if (opened.includes(summary.id)) summary.parentElement.open = true;
+  for (const p of form.querySelectorAll("[data-field]")) document.getElementById(p.dataset.field)?.setAttribute("aria-invalid", "true");
+  S.at = head;
+  if (before && before !== head) {                                          // (another page: read from its top, also aloud)
+    scrollTo(0, 0);
+    screen.querySelector("h1")?.focus({ preventScroll: true });
     return;
   }
-  const made = SCREENS[S.at](s);
-  const problems = (s.problems || []).map((p) => el("p", { class: "problem", role: "alert", "data-field": p.field, text: p.text }));
-  const form = el("form", { novalidate: true, onsubmit: (e) => { e.preventDefault(); if (!S.busy) made.act(); } },
-    made.parts.flat(), (s.notes || []).map((t) => say(t, "note")), problems,
-    S.fault ? el("div", { class: "fault", role: "alert" }, say(S.fault.text), say(S.fault.next)) : null,
-    el("div", { class: "buttons" }, made.buttons));
-  screen.replaceChildren(form);
-  for (const summary of form.querySelectorAll("summary")) if (open.includes(summary.id)) summary.parentElement.open = true;
-  for (const p of s.problems || []) form.querySelector(`#${CSS.escape(`${s.id}-${p.field}`)}`)?.setAttribute("aria-invalid", "true");
+  if (reading) screen.querySelector("h1")?.focus({ preventScroll: true });
   if (!id) return;
   const again = document.getElementById(id);
-  // (a button that was pressed is off while its request runs: the focus waits on the heading)
+  // (what was pressed is no longer there: the reader goes on from the heading)
   if (!again || again.disabled) { screen.querySelector("h1")?.focus({ preventScroll: true }); return; }
   again.focus({ preventScroll: true });
   if (typeof from === "number") try { again.setSelectionRange(from, to); } catch { /* a number field */ }
 }
 
-// ---- "Help": the how-to at the section of the step that is shown
-const HELP_AT = { welcome: "1-get-it-running", pc: "what-your-pc-needs", places: "what-your-pc-needs", engine: "6-a-different-model",
-  model: "6-a-different-model", machine: "4-its-own-computer", resources: "1-get-it-running", review: "1-get-it-running",
-  preferences: "1-get-it-running", remote: "5-phone-or-another-computer", first_run: "1-get-it-running", again: "8-something-is-not-working" };
+// ---- "Help": the how-to, at the question that belongs to what is shown
 function help() {
-  const failed = S.at === "review" && S.state?.work.state === "failed";
   $("help-box").showModal();
-  window.Help?.show($("help-text"), failed ? "8-something-is-not-working" : HELP_AT[S.at]);
+  window.Help?.show($("help-text"), S.state?.work.state === "failed" ? "it-does-not-start-or-setup-stopped" : S.open === "mine" || S.open === "model" ? "how-do-i-use-another-model" : null);
 }
 
 // ---- the long texts, shown here without leaving the page
@@ -705,52 +645,43 @@ async function read(name, words) {
   $("reader-title").focus();
   try {
     const { text } = await api(`/api/setup/text?name=${name}`);
-    const blocks = [];
-    for (const part of String(text).replace(/\r/g, "").split(/\n\s*\n/)) {
-      let now = null;
-      for (const line of part.split("\n")) {
-        const head = /^#+\s+(.*)/.exec(line), item = /^\s*[-*]\s+(.*)/.exec(line);
-        if (head) { blocks.push(el("h3", { text: head[1] })); now = null; }
-        else if (item) { now = el("li", { text: item[1] }); if (blocks.at(-1)?.tagName === "UL") blocks.at(-1).append(now); else blocks.push(el("ul", null, now)); }
-        else if (now) now.textContent += ` ${line.trim()}`;
-        else blocks.push(now = el("p", { text: line.trim() }));
-      }
-    }
-    $("reader-text").replaceChildren(...blocks);
+    // (the licence is a plain text, set in lines and paragraphs)
+    const plain = () => text.replace(/\r/g, "").split(/\n\s*\n/).map((part) => el("p", { text: part.trim().replace(/\s+/g, " ") }));
+    $("reader-text").replaceChildren(...(name === "licence" ? plain() : window.Help.text(text)));
   } catch (e) {
     $("reader-text").replaceChildren(el("p", { class: "problem", text: `${e.message} Close this and open it again.` }));
   }
 }
 
-// Enter presses the screen's main button, also from a box of several lines (Shift+Enter starts a new line;
-// a touch keyboard has no Shift+Enter, so there the button confirms). A key held down presses once. What
-// downloads or asks Windows is pressed only with the button itself or from a field.
+// Enter presses the button that belongs to a field. What downloads or asks Windows is pressed only with its own button, and
+// the second of two quick clicks presses nothing.
 function enter(e) {
   if (e.key === "Escape") return Tip.hide();
-  if (e.key !== "Enter" || e.shiftKey || e.isComposing || e.keyCode === 229 || $("reader").open || $("help-box").open) return;
-  const box = e.target, lines = box.matches?.("textarea");
-  if (lines && (box.dataset.lines || e.altKey || matchMedia("(pointer: coarse)").matches)) return;
-  if (box.matches?.("button, a, summary")) { if (e.repeat) e.preventDefault(); return; }
+  if (e.key !== "Enter" || e.isComposing || e.keyCode === 229 || $("reader").open || $("help-box").open) return;
+  const box = e.target;
+  if (!box.matches?.("input, select")) { if (e.repeat && box.matches?.("button, a, summary")) e.preventDefault(); return; }
   e.preventDefault();
   if (e.repeat) return;
-  if (box.dataset?.enter === "test" && step("engine").test?.state !== "good") return $("test").click();
-  const main = $("screen").querySelector("button[type=submit]");
-  if (main && !main.disabled && !(main.dataset.deliberate && !box.matches?.(FIELDS))) main.click();
+  const near = box.closest("[data-enter]"), main = $("next");
+  if (near) return $(near.dataset.enter)?.click();
+  if (box.type === "checkbox") return box.click();
+  if (main && !main.dataset.deliberate) main.click();
 }
 
 addEventListener("keydown", enter, true);
-addEventListener("click", (e) => {                                     // (the second of two quick clicks presses nothing)
+addEventListener("click", (e) => {
   if (e.detail > 1 && e.target.closest?.("button")) { e.preventDefault(); e.stopPropagation(); }
   else if (Tip.from && !Tip.from.contains(e.target) && !$("tip").contains(e.target)) Tip.hide();
 }, true);
 addEventListener("scroll", () => Tip.hide(), true);
-$("status-show").onclick = () => go("review");
 $("help-open").onclick = help;
-window.chrome?.webview?.addEventListener("message", (e) => {
-  if (e.data?.kind !== "folder" || !S.pick) return;
-  const [id, key] = S.pick;
+view()?.addEventListener("message", (e) => {
+  if (!["folder", "file"].includes(e.data?.kind) || !S.pick) return;
+  const { id, key, then } = S.pick;
   S.pick = null;
-  if (e.data.path) type(id, key, e.data.path, true);
+  if (!e.data.path) return;
+  type(id, key, e.data.path, true);
+  then?.();
 });
 render();
 follow();

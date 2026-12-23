@@ -40,7 +40,8 @@ one manifest (MANIFEST.json, written last, so a checkpoint without one is not fi
                   context's system part, its messages, the tool list), as the harness builds it
                   and as the chat template renders it, with its hash.
 
-A life that a harness holds (its lock), or that changes while the copy is made, is refused.
+A life that a harness holds (its lock), or that changes while the copy is made, is refused. Only the
+owner's page also takes one of a run at work, while its loop holds still (harness/save_hold.py).
 The life's own files are only read. A failed cleanup reports the private folder involved.
 
 `check` puts the checkpoint into a throwaway life in a temporary folder and checks it: every
@@ -60,6 +61,7 @@ disk back (vm\\restore.ps1 -Name <snapshot>, with the machine stopped), which th
 from __future__ import annotations
 
 import argparse
+import contextlib
 import gc
 import hashlib
 import json
@@ -185,6 +187,11 @@ def _output(life: Path, to: Path | None) -> Path:
     return out
 
 
+
+
+WRITTEN_ONCE = "data/mailbox/files/"
+
+
 def left_out_why(rel: str, is_dir: bool) -> str | None:
     """Exclude only generated paths, never suffixes shared by ordinary documents."""
     rel = os.path.normcase(rel).replace(os.sep, "/")
@@ -193,6 +200,7 @@ def left_out_why(rel: str, is_dir: bool) -> str | None:
             "data/checkpoints": "the checkpoints themselves",
             "data/model-state": "the saved model state: after a restore the context is read afresh",
             "data/backups": "the daily copies of life.db (harness/backup.py), copies themselves",
+            "data/mailbox/uploads": "files the owner has begun to send, with no message yet",
             "data/vectors": "the search vectors' file, rebuilt from life.db at the harness's start",
         }.get(rel)
     if re.fullmatch(
@@ -215,14 +223,17 @@ def _sha(path: Path) -> str:
     return h.hexdigest()
 
 
-def _walk(life: Path) -> tuple[list[str], list[dict]]:
-    """Walk strictly. A failed enumeration or an unsafe file aborts the capture."""
+def _walk(life: Path, *, passing: bool = False) -> tuple[list[str], list[dict]]:
+    """Walk strictly. A failed enumeration or an unsafe file aborts the capture. `passing`: of a run
+    at work, whose own records come and go: one that is gone again is passed over."""
     keep, out = [], []
 
     def visit(folder: Path) -> None:
         for path in sorted(folder.iterdir()):
             _component(path.name)
             info = _ordinary(path)
+            if info is None and passing:
+                continue
             if info is None:
                 raise CheckpointError(f"Disappeared during capture: {path}")
             rel = path.relative_to(life).as_posix()
@@ -243,6 +254,16 @@ def _walk(life: Path) -> tuple[list[str], list[dict]]:
         if base in DATABASES and base not in kept:
             raise CheckpointError(f"Missing database for {entry['path']}")
     return sorted(keep), out
+
+
+def size_now(life: Path) -> int:
+    """What a checkpoint of the life as it is now would copy, in bytes. Only looks."""
+    files, _ = _walk(_local(life), passing=True)
+    found = 0
+    for rel in files:
+        with contextlib.suppress(FileNotFoundError):
+            found += (life / rel).stat().st_size
+    return found
 
 
 
@@ -623,7 +644,13 @@ class _CaptureOptions:
     say: Callable[[str], None] = print
 
 
-def _capture_source(life: Path, vm: Path, disk: str) -> Settings:
+    still: Callable[[], bool] | None = None
+    copied: Callable[[], None] = lambda: None
+
+    disk_held: bool | None = None
+
+
+def _capture_source(life: Path, vm: Path, disk: str, still=None) -> Settings:
     if not _child(life, LIFE_FILE).is_file():
         raise CheckpointError(f"there is no life in {life} (no {LIFE_FILE})")
     s0 = _paths(life)
@@ -635,7 +662,7 @@ def _capture_source(life: Path, vm: Path, disk: str) -> Settings:
             f"the one this command runs from, {DEFAULT_VM}); the model's machine's own folder "
             "holds none"
         )
-    if lock_held(s0.lock_path):
+    if still is None and lock_held(s0.lock_path):
         raise CheckpointError("a harness is running this life (its lock is held): stop it first")
     return s0
 
@@ -654,7 +681,7 @@ def take(
     capture = _CaptureOptions(**options)
     began_mono, began = time.monotonic(), capture.clock()
     life = _local(life)
-    s0 = _capture_source(life, capture.vm, disk)
+    s0 = _capture_source(life, capture.vm, disk, capture.still)
     to = _output(life, to)
     scratch = _scratch(str(life), None)
     seen = _marks(s0)
@@ -665,27 +692,51 @@ def take(
         db_copy.parent.mkdir(parents=True)
         if not s0.db_path.is_file():
             raise CheckpointError(f"there is no {s0.db_path} (a life never started)")
-        _copy_sqlite(s0.db_path, db_copy)
+        still = capture.still
+        copy_db = _copy_sqlite if still is None else _copy_open
+        copy_db(s0.db_path, db_copy)
         s = life_settings_from_copy(life, db_copy)
         if s.world == "vm" and disk == "none":
             capture.say(
                 "note: no snapshot of the model's machine's disk is recorded (--no-disk): this "
                 "checkpoint is not whole"
             )
-        files, left_out = _walk(life)
-        listed = []
-        for rel in files:
-            if Path(rel) != Path("data/life.db"):
-                _copy_one(life, work, rel)
-            listed.append({"path": rel, "bytes": (work / rel).stat().st_size,
-                           "sha256": _sha(work / rel)})
-        if why := life_changed(life, s, seen):
+        files, left_out = _walk(life, passing=still is not None)
+        later = [rel for rel in files if still and rel.startswith(WRITTEN_ONCE)]
+
+        def copy(names) -> None:
+            for rel in names:
+                try:
+                    _copy_one(life, work, rel, copy_db)
+                except FileNotFoundError:
+                    if still is None:
+                        raise
+
+        copy(rel for rel in files if rel != "data/life.db" and rel not in later)
+
+        def changed() -> Optional[str]:
+            return None if still else life_changed(life, s, seen)
+
+        if why := changed():
             raise CheckpointError(f"{why}: no checkpoint published")
+        if still and not still():
+            raise CheckpointError("the run went on while the copy was made")
+        capture.copied()
+        copy(later)
+        if still:
+            _check_copies(work)
+        listed = [
+            {"path": rel, "bytes": (work / rel).stat().st_size, "sha256": _sha(work / rel)}
+            for rel in files
+            if (work / rel).is_file()
+        ]
         counted = counts(work, db_copy)
         disk_rec = _disk(
             s, disk, capture.snapshot_name, capture.vm, capture.run, counted, capture.clock
         )
-        if why := life_changed(life, s, seen):
+        if disk_rec["snapshot"] and capture.disk_held is not None:
+            disk_rec["held"] = capture.disk_held
+        if why := changed():
             raise CheckpointError(
                 f"{why}: no checkpoint published"
                 + (
@@ -714,7 +765,7 @@ def take(
 
         if with_model_state:
             _capture_state(life, work, made, scratch)
-            if why := life_changed(life, s, seen):
+            if why := changed():
                 raise CheckpointError(f"{why}: no checkpoint published")
         else:
             made["first_request"] = _in_throwaway(
@@ -751,14 +802,43 @@ def _paths(life: Path) -> Settings:
     return life_settings_from_copy(life, absent)
 
 
-def _copy_one(life: Path, work: Path, rel: str) -> None:
+def _copy_one(life: Path, work: Path, rel: str, copy_db) -> None:
     src = _child(life, rel)
     dest = _child(work, rel)
     dest.parent.mkdir(parents=True, exist_ok=True)
     if Path(rel) in DATABASES:
-        _copy_sqlite(src, dest)
+        copy_db(src, dest)
     else:
         shutil.copy2(src, dest)
+
+
+def _copy_open(src: Path, dest: Path) -> None:
+    """A database that the harness has open: SQLite's own online copy, one moment of it. The run
+    holds still for this, so the copy is checked only afterwards (`take`)."""
+    try:
+        source = sqlite3.connect(f"{src.as_uri()}?mode=ro", uri=True, timeout=10)
+        try:
+            out = sqlite3.connect(dest)
+            try:
+                source.backup(out)
+                out.execute("PRAGMA journal_mode=DELETE")
+            finally:
+                out.close()
+        finally:
+            source.close()
+    except sqlite3.Error as e:
+        raise CheckpointError(f"{src} could not be copied: {e}") from None
+
+
+def _check_copies(work: Path) -> None:
+    for name in DATABASES:
+        if (work / name).is_file():
+            db = sqlite3.connect(f"{(work / name).as_uri()}?mode=ro", uri=True)
+            try:
+                if integrity(db) != ["ok"]:
+                    raise CheckpointError(f"the copy of {name} is damaged")
+            finally:
+                db.close()
 
 
 def _copy_sqlite(src: Path, dest: Path) -> None:

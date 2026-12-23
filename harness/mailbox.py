@@ -4,7 +4,8 @@ data_dir/mailbox, out of the model's reach:
   in/          the owner's messages to the model. Only the owner's command puts files here
                (`send_mail`); the loop takes them in at a wake (`take_mail`),
                records each as a message from the owner, then files it in
-               in/delivered/ (`file_delivered`).
+               in/delivered/ (`file_delivered`). While one waits there, the owner can
+               change it, take it back (in/withdrawn/) or ask for it to be delivered now.
   out/         the model's messages to the owner, put there by the model's send_mail tool
                (`post_from_him`) and read by the owner's command (`his_mail`).
 
@@ -13,22 +14,25 @@ disk (`Settings.make_dirs`), so nothing the model writes, anywhere, can arrive t
 as a message from the owner."""
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import os
+import re
 import secrets
 import shutil
 import sqlite3
 import struct
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional, Sequence
+from typing import Callable, Optional, Sequence
 
 from . import archive as A
+from . import mail_files
 from .archive import Archive, Item
 from .config import Settings
 from .store import Store
@@ -47,6 +51,16 @@ class MailError(Exception):
 
 class PublicationUnconfirmed(Exception):
     """A message may already be in the inbox. Never report this as a refusal."""
+
+
+class NotWaiting(Exception):
+    """A message that can no longer be changed or taken back. `reason`: "delivered",
+    "taken_back", "changed" (since it was looked at) or "busy" (nothing was tried)."""
+
+    def __init__(self, reason: str, raw: bytes | None = None):
+        super().__init__(reason)
+        self.reason = reason
+        self.raw = raw
 
 
 _WARNINGS: ContextVar[list[str] | None] = ContextVar("mail_warnings", default=None)
@@ -81,29 +95,29 @@ def _hidden_name(name: str) -> str:
     return f".{name}.{os.getpid()}.{secrets.token_hex(6)}.tmp"
 
 
+def _replace(source: Path, path: Path, move=None) -> None:
+    """Tried again for a moment while something else holds the file."""
+    for attempt in range(RENAME_TRIES):
+        try:
+            return (move or os.replace)(source, path)
+        except PermissionError:
+            if attempt == RENAME_TRIES - 1:
+                raise
+            time.sleep(RENAME_PAUSE)
+
+
 def _put(folder: Path, name: str, text: str, exclusive: bool = False) -> Path:
     """Write a message under a hidden name, then rename it into place, so no
-    reader ever sees half of one. The rename is tried again for a moment while
-    something else holds the file; if it still fails, nothing is left behind.
+    reader ever sees half of one. If the rename fails, nothing is left behind.
     `exclusive`: never over a file already there (FileExistsError)."""
     hidden = folder / _hidden_name(name)
     hidden.write_bytes(text.encode("utf-8"))
     path = folder / name
-    for attempt in range(RENAME_TRIES):
-        try:
-            if exclusive:
-                os.rename(hidden, path)
-            else:
-                os.replace(hidden, path)
-            return path
-        except PermissionError:
-            if attempt == RENAME_TRIES - 1:
-                hidden.unlink(missing_ok=True)
-                raise
-            time.sleep(RENAME_PAUSE)
-        except OSError:
-            hidden.unlink(missing_ok=True)
-            raise
+    try:
+        _replace(hidden, path, os.rename if exclusive else None)
+    except OSError:
+        hidden.unlink(missing_ok=True)
+        raise
     return path
 
 
@@ -199,8 +213,19 @@ def check_pictures(s: Settings, pictures: Sequence[Path]) -> list[tuple[bytes, s
 LIMIT_FROM_SETTINGS = -1
 
 
+def _check_text(s: Settings, text: str, pictures: bool, max_chars: Optional[int]) -> None:
+    if not text.strip() and not pictures:
+        raise MailError("The message is empty. Nothing was sent.")
+    limit = s.read_cap_chars if max_chars == LIMIT_FROM_SETTINGS else max_chars
+    if limit is not None and len(text) > limit:
+        raise MailError(f"The message is {len(text):,} characters; at most {limit:,} "
+                        f"can be sent at once. Nothing was sent.")
+
+
 def send_mail(s: Settings, text: str, now: Optional[float] = None,
-              pictures: Sequence[Path] = (), max_chars: Optional[int] = LIMIT_FROM_SETTINGS) -> Path:
+              pictures: Sequence[Path] = (), max_chars: Optional[int] = LIMIT_FROM_SETTINGS,
+              at_once: bool = False, named: Callable[[str], None] = lambda name: None,
+              files: Optional[mail_files.Batch] = None) -> Path:
     """Put a message from the owner in the model's inbox (the owner's command).
     Delivery depends on the door and its settings. Pictures: up to
     MAX_PICTURES PNG or JPEG files, copied into the inbox with it, in a folder
@@ -208,18 +233,23 @@ def send_mail(s: Settings, text: str, now: Optional[float] = None,
     message itself, so the loop never sees a message without its pictures. A
     message with pictures may have no text. `max_chars`: the longest text taken,
     by default `read_cap_chars` (what the model's read tool shows at once; the window
-    holds to the same); None takes any length (a trial's own long test mail)."""
+    holds to the same); None takes any length (a trial's own long test mail). `at_once`:
+    asked for with "Send now" (`asked_now`). `named` is told its name before it is there.
+    `files`: any others that go with it (mail_files.Batch.settle done), put on the model's machine
+    before it is delivered. The model is shown the pictures among them as well, where it can."""
     checked = check_pictures(s, pictures)
-    if not text.strip() and not checked:
-        raise MailError("The message is empty. Nothing was sent.")
-    limit = s.read_cap_chars if max_chars == LIMIT_FROM_SETTINGS else max_chars
-    if limit is not None and len(text) > limit:
-        raise MailError(f"The message is {len(text):,} characters; at most {limit:,} "
-                        f"can be sent at once. Nothing was sent.")
+    if files is not None:
+        checked = checked or _shown_too(s, files)
+        limit = s.read_cap_chars if max_chars == LIMIT_FROM_SETTINGS else max_chars
+        max_chars = limit and max(1, limit - mail_files.longest(files.entries()))
+    _check_text(s, text, bool(checked) or files is not None, max_chars)
     now = time.time() if now is None else now
     s.mail_in_dir.mkdir(parents=True, exist_ok=True)
     name, claim = _claim_name(s.mail_in_dir, now)
     try:
+        named(name)
+        if at_once:
+            _now_mark(s, name).touch()
         if checked:
             hidden = s.mail_in_dir / _hidden_name(name + PICTURES_SUFFIX)
             hidden.mkdir()
@@ -230,9 +260,14 @@ def send_mail(s: Settings, text: str, now: Optional[float] = None,
             except OSError:
                 shutil.rmtree(hidden, ignore_errors=True)
                 raise
+        if files is not None:
+            os.rename(files.folder, beside := _files_of(s, name))
         try:
             return _put(s.mail_in_dir, name, text, exclusive=True)
         except OSError as exc:
+            if files is not None and not (s.mail_in_dir / name).exists():
+                with suppress(OSError):
+                    os.rename(beside, files.folder)
             raise PublicationUnconfirmed(
                 f"Publication of {name} was not confirmed. It may already be in the inbox."
             ) from exc
@@ -241,6 +276,19 @@ def send_mail(s: Settings, text: str, now: Optional[float] = None,
             claim.unlink(missing_ok=True)
         except OSError:
             send_warning("The inbox claim could not be cleared.")
+
+
+def _shown_too(s: Settings, files: mail_files.Batch) -> list[tuple[bytes, str]]:
+    """The pictures among the files that the model can be shown with the message."""
+    shown = []
+    for path in files.pictures() if s.supports_images else ():
+        with suppress(MailError):
+            shown += check_pictures(s, [path])
+    return shown[:MAX_PICTURES]
+
+
+def _files_of(s: Settings, name: str) -> Path:
+    return s.mail_in_dir / f"{name}{mail_files.SUFFIX}"
 
 
 def _claim_name(inbox: Path, now: float) -> tuple[str, Path]:
@@ -267,11 +315,215 @@ def _claim_name(inbox: Path, now: float) -> tuple[str, Path]:
                 raise
             continue
         if (inbox / name).exists() or (inbox / "delivered" / name).exists() \
-                or (inbox / f"{name}{PICTURES_SUFFIX}").exists():
+                or (inbox / WITHDRAWN / name).exists() \
+                or (inbox / f"{name}{PICTURES_SUFFIX}").exists() \
+                or (inbox / f"{name}{mail_files.SUFFIX}").exists():
             claim.unlink(missing_ok=True)
             continue
         return name, claim
     raise MailError("No free name for the message could be found in the inbox. Nothing was sent.")
+
+
+
+
+
+
+
+
+WITHDRAWN = "withdrawn"
+NOW_SUFFIX = ".now"
+LOCK_SECONDS = 5.0
+_WAITING_NAME = re.compile(r"[0-9]{8}T[0-9]{12}Z\.md")
+
+
+def revision(raw: bytes) -> str:
+    """The mark of a waiting message as it stands: another text, another mark."""
+    return hashlib.sha256(raw).hexdigest()[:16]
+
+
+def sent_at(name: str) -> float:
+    """When a message was sent, from its name."""
+    stamp = datetime.strptime(name, "%Y%m%dT%H%M%S%fZ.md")
+    return stamp.replace(tzinfo=timezone.utc).timestamp()
+
+
+def _now_mark(s: Settings, name: str) -> Path:
+    return s.mail_in_dir / f".{name}{NOW_SUFFIX}"
+
+
+@contextmanager
+def _not_taken_in(s: Settings):
+    """While the block runs no message is taken in. Gives the names already taken in."""
+    try:
+        db = sqlite3.connect(f"{s.db_path.resolve().as_uri()}?mode=rw", uri=True,
+                             timeout=LOCK_SECONDS, isolation_level=None)
+    except sqlite3.Error:
+        raise NotWaiting("busy") from None
+    with closing(db):
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT value FROM state WHERE key='mail_seen'").fetchone()
+        except sqlite3.Error:
+            raise NotWaiting("busy") from None
+        try:
+            yield set(json.loads(row[0])) if row else set()
+        finally:
+            db.execute("ROLLBACK")
+
+
+@contextmanager
+def _waiting(s: Settings, name: str, mark: str):
+    """The bytes of a message that waits and still is as `mark` (its `revision`) says."""
+    if not _WAITING_NAME.fullmatch(name):
+        raise MailError("That is not a message in the inbox.")
+    path = s.mail_in_dir / name
+    with _not_taken_in(s) as seen:
+        if name in seen or not path.is_file():
+            known = name in seen or (s.mail_in_dir / "delivered" / name).exists()
+            if not known and not (s.mail_in_dir / WITHDRAWN / name).exists():
+                raise MailError("That message is not in the inbox.")
+            raise NotWaiting("delivered" if known else "taken_back")
+        raw = path.read_bytes()
+        if revision(raw) != mark:
+            raise NotWaiting("changed", raw)
+        yield raw
+
+
+def change_mail(s: Settings, name: str, mark: str, text: str) -> str:
+    """Another text for a message that waits. Returns its new revision."""
+    with _waiting(s, name, mark):
+        folder = s.mail_in_dir / f"{name}{PICTURES_SUFFIX}"
+        files = mail_files.of_message(s.mail_in_dir / name)
+        limit = LIMIT_FROM_SETTINGS
+        if files is not None:
+            rows = [] if files.spoiled() else files.entries()
+            limit = max(1, s.read_cap_chars - mail_files.longest(rows))
+        _check_text(s, text, folder.is_dir() or files is not None, limit)
+        _put(s.mail_in_dir, name, text)
+    return revision(text.encode("utf-8"))
+
+
+def landing_mark(s: Settings, name: str) -> Path:
+    """There while the files of a message are put in their place on the model's machine
+    (file_carrier.landing)."""
+    return s.mail_in_dir / f".{name}.landing"
+
+
+def withdraw_mail(s: Settings, name: str, mark: str) -> tuple[str, int, Optional[str]]:
+    """Take a message that waits back out of the inbox, with its pictures: (its text, how many, the
+    batch its files are now in again). Not once its files are on the model's machine, or may be:
+    from the plan on, a break can have come before the answer."""
+    with _waiting(s, name, mark) as raw:
+        kept = s.mail_in_dir / WITHDRAWN
+        kept.mkdir(exist_ok=True)
+        pictures = len(mail_pictures(s, s.mail_in_dir / name))
+        files = mail_files.of_message(s.mail_in_dir / name)
+        _replace(s.mail_in_dir / name, kept / name)
+        landed = files is not None and not files.spoiled() and any(
+            (files.folder / said).exists() for said in (mail_files.LANDED, mail_files.PLAN)
+        )
+        if landed or landing_mark(s, name).exists():
+            _replace(kept / name, s.mail_in_dir / name)
+            raise NotWaiting("landed")
+        with suppress(OSError):
+            os.replace(s.mail_in_dir / f"{name}{PICTURES_SUFFIX}", kept / f"{name}{PICTURES_SUFFIX}")
+        with suppress(OSError):
+            _now_mark(s, name).unlink(missing_ok=True)
+    batch = None if files is None else _files_back(s, files)
+    return raw.decode("utf-8", "replace"), pictures, batch
+
+
+def _files_back(s: Settings, files: mail_files.Batch) -> Optional[str]:
+    """The files of a message taken back, ready for another one. The thread that was sending them
+    to the machine lets go of them within a moment. None: they could not be kept, or nobody can say
+    any more what they were."""
+    if files.spoiled():
+        shutil.rmtree(files.folder, ignore_errors=True)
+        return None
+    batch = secrets.token_hex(16)
+    place = mail_files.Uploads(s).root / batch
+    place.parent.mkdir(parents=True, exist_ok=True)
+    for _ in range(50):
+        with suppress(OSError):
+            os.rename(files.folder, place)
+            mail_files.Batch(place).unsettle()
+            return batch
+        time.sleep(RENAME_PAUSE)
+    shutil.rmtree(files.folder, ignore_errors=True)
+    return None
+
+
+def deliver_now(s: Settings, name: str, mark: str) -> None:
+    """"Send now" for a message that waits: the loop looks for this mark (`asked_now`)."""
+    with _waiting(s, name, mark):
+        _now_mark(s, name).touch()
+
+
+def is_asked_now(s: Settings, name: str) -> bool:
+    return _now_mark(s, name).exists()
+
+
+def asked_now(s: Settings, store: Store) -> bool:
+    """Whether a message that can be delivered is to be delivered now."""
+    if next(s.mail_in_dir.glob(f".*.md{NOW_SUFFIX}"), None) is None:
+        return False
+    return any(is_asked_now(s, p.name) for p in new_mail(s, store))
+
+
+
+
+
+
+_MESSAGE_ID = re.compile(r"[0-9a-f]{32}")
+
+
+def _ids_path(s: Settings) -> Path:
+    return s.mail_in_dir.parent / "message-ids.jsonl"
+
+
+def message_ids(s: Settings) -> dict[str, str]:
+    """The file in the inbox of each message that a page named: {file: message_id}."""
+    try:
+        lines = _ids_path(s).read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        return {}
+    found = {}
+    for line in lines:
+        with suppress(ValueError, KeyError, TypeError):
+            row = json.loads(line)
+            found[row["file"]] = row["message_id"]
+    return found
+
+
+def name_message(s: Settings, name: str, message_id: str) -> None:
+    path = _ids_path(s)
+    with open(path, "a+b") as f:
+
+        if f.seek(0, os.SEEK_END):
+            f.seek(-1, os.SEEK_END)
+            if f.read(1) != b"\n":
+                f.write(b"\n")
+        f.write(json.dumps({"message_id": message_id, "file": name}).encode() + b"\n")
+
+
+def place_of(s: Settings, name: str) -> str | None:
+    """Where a message is now: "waiting" (or just taken in), "delivered", "taken_back" or
+    nowhere (None: it never got there)."""
+    if (s.mail_in_dir / name).is_file():
+        return "waiting"
+    if (s.mail_in_dir / "delivered" / name).exists():
+        return "delivered"
+    return "taken_back" if (s.mail_in_dir / WITHDRAWN / name).exists() else None
+
+
+def sent_as(s: Settings, message_id: str) -> tuple[str, str] | None:
+    """(its file, `place_of` it) of the message that a page named so, if it was sent."""
+    if type(message_id) is not str or not _MESSAGE_ID.fullmatch(message_id):
+        raise MailError("Invalid message identifier. Nothing was sent.")
+    for name, known in reversed(message_ids(s).items()):
+        if known == message_id and (place := place_of(s, name)) is not None:
+            return name, place
+    return None
 
 
 @dataclass(frozen=True)
@@ -334,22 +586,69 @@ def inbox_files(s: Settings) -> list[Path]:
                   if p.is_file() and p.suffix == ".md" and not p.name.startswith("."))
 
 
-def new_mail(s: Settings, store: Store) -> list[Path]:
+def waiting_mail(s: Settings, store: Store) -> list[Path]:
     """The messages in the model's inbox not yet taken in."""
     seen = set(store.get("mail_seen", []))
     return [p for p in inbox_files(s) if p.name not in seen]
+
+
+def new_mail(s: Settings, store: Store) -> list[Path]:
+    """Of these, the ones that can be delivered now. A message with files comes once they are on
+    the model's machine, and those sent after it wait for it, unless its files cannot go in."""
+    found, stuck = [], None
+    for p in waiting_mail(s, store):
+        files = mail_files.of_message(p)
+        if files is None or files.landed() is not None:
+            found.append(p)
+            continue
+        if stuck is None:
+            stuck = (mail_files.read_json(files_state(s)) or {}).get("problems", {})
+        if p.name in stuck:
+            continue
+
+        if s.post_program and files.staged() is not None:
+            found.append(p)
+        else:
+            break
+    return found
+
+
+def files_state(s: Settings) -> Path:
+    """What the thread that brings files to the model's machine says of its work (file_carrier)."""
+    return s.mail_in_dir.parent / "carrying.json"
+
+
+def with_files(p: Path, text: str) -> tuple[str, dict]:
+    """The text of a message as the model reads it, with a line for each file that came with it, and
+    for its record: these files, and how much of the text is the owner's own."""
+    files = mail_files.of_message(p)
+    landed = files and files.landed()
+    if not landed:
+        return text, {}
+    whole, typed = mail_files.with_lines(text, mail_files.lines(landed))
+    return whole, {"files": landed, "typed": typed}
+
+
+REST_WAITS = "mail_rest_waits"
 
 
 def take_mail(s: Settings, store: Store, archive: Archive, ctx: int,
               pictures: Optional[list] = None) -> list[Item]:
     """Take in the new messages: each becomes an archive item from the owner, and each
     picture with it an item of its own (added to `pictures`, if given, to be
-    shown after the text). Call inside the transaction that shows them to the model."""
-    files = new_mail(s, store)
+    shown after the text). Call inside the transaction that shows them to the model.
+    After "Send now" for one of several, those sent before it come with it, and those sent
+    after it wait until the model has begun a reply (REST_WAITS)."""
+    files = waiting = new_mail(s, store)
+    if asked := [n for n, p in enumerate(files, 1) if is_asked_now(s, p.name)]:
+        files = files[: asked[-1]]
+    if (rest := len(files) < len(waiting)) or store.get(REST_WAITS):
+        store.set(REST_WAITS, rest)
     items = []
     for p in files:
-        text = p.read_text(encoding="utf-8", errors="replace")
-        item_id = archive.append(A.MAIL_IN, A.OWNER, text, context_no=ctx, meta={"file": p.name})
+        text, came_with = with_files(p, p.read_text(encoding="utf-8", errors="replace"))
+        item_id = archive.append(A.MAIL_IN, A.OWNER, text, context_no=ctx,
+                                 meta={"file": p.name, **came_with})
         items.append(archive.get(item_id))
         kept = _keep_pictures(s, archive, p, item_id, ctx)
         if pictures is not None:
@@ -396,6 +695,75 @@ def unread_ids(db: sqlite3.Connection) -> set[int]:
     return {u["item"] for u in json.loads(row[0])} if row else set()
 
 
+
+
+TOLD = "mail_told"
+
+
+
+def note_arrived(store: Store, items: Sequence[int], told: bool) -> None:
+    """Messages just taken in. Call inside that transaction."""
+    if items:
+        store.set(TOLD, store.get(TOLD, {}) | {str(i): told for i in items})
+
+
+def note_told(store: Store) -> None:
+    """The model is given a line that counts every message. Inside the transaction that makes it."""
+    waiting = store.get(TOLD, {})
+    if not all(waiting.values()):
+        store.set(TOLD, dict.fromkeys(waiting, True))
+
+
+def note_reply_begun(store: Store) -> None:
+    """The model has begun a reply to a request with what it was given."""
+    waiting = store.get(TOLD, {})
+    if any(waiting.values()):
+        store.set(TOLD, {i: told for i, told in waiting.items() if not told})
+    if store.get(REST_WAITS):
+        store.set(REST_WAITS, False)
+
+
+FETCHED = "mail_fetched"
+
+FETCHED_CHARS = 200
+
+
+def _words(text: str) -> str:
+    """A text without the marks of shown output (one in front of each line) and its line breaks."""
+    lines = (line[2:] if line[:2] in ("> ", "| ") else line for line in text.splitlines())
+    return " ".join(" ".join(lines).split())
+
+
+def note_fetched(store: Store, item: int, text: str) -> None:
+    """The harness is about to hand a message the model has not read to its machine."""
+    if text.strip() and item in {u["item"] for u in unread(store)}:
+        with store.tx():
+            store.set(FETCHED, {**store.get(FETCHED, {}), str(item): _words(text)[:FETCHED_CHARS]})
+
+
+def note_shown(store: Store, text: str) -> None:
+    """A result put before the model. Call inside the transaction that puts it there."""
+    if not (fetched := store.get(FETCHED, {})):
+        return
+    text = _words(text)
+    left = {item: beginning for item, beginning in fetched.items() if beginning not in text}
+    if left != fetched:
+        store.set(FETCHED, left)
+
+
+def not_read(store) -> set[int]:
+    """The messages whose text the model has not had before it, for the owner."""
+    return {u["item"] for u in unread(store)} | {int(i) for i in store.get(FETCHED, {})}
+
+
+def state_of(item: int, *, shown: bool, unread: set[int], not_begun: dict) -> str:
+    """"sent", "seen" or "read" (for the owner). `shown`: the text itself is put before the model;
+    `unread`: `not_read`; `not_begun`: what TOLD holds."""
+    if str(item) in not_begun and (shown or item in unread):
+        return "sent"
+    return "seen" if item in unread else "read"
+
+
 def file_delivered(s: Settings, store: Store) -> None:
     """Move delivered messages (their delivery committed) into the inbox's
     `delivered` folder, so the list of names kept to tell them apart stays
@@ -408,17 +776,20 @@ def file_delivered(s: Settings, store: Store) -> None:
     done.mkdir(exist_ok=True)
     left = []
     for name in seen:
-        folder = s.mail_in_dir / f"{name}{PICTURES_SUFFIX}"
+        folders = [f for ending in (PICTURES_SUFFIX, mail_files.SUFFIX)
+                   if (f := s.mail_in_dir / f"{name}{ending}").is_dir()]
+        with suppress(OSError):
+            _now_mark(s, name).unlink(missing_ok=True)
         try:
             try:
                 os.replace(s.mail_in_dir / name, done / name)
             except FileNotFoundError:
 
-                if not folder.is_dir():
+                if not folders:
                     continue
                 if not (done / name).is_file():
                     raise
-            if folder.is_dir():
+            for folder in folders:
                 os.replace(folder, done / folder.name)
         except OSError:
             left.append(name)
@@ -466,7 +837,7 @@ def post_unposted(s: Settings, store: Store, archive: Archive) -> list[int]:
         try:
             if item is not None and not (s.mail_out_dir /
                                          f"{utc_stamp(m['ts'])}_{m['item']}.md").exists():
-                post_from_him(s, item.text, m["item"], m["ts"])
+                post_from_him(s, item.text[:item.meta.get("typed")], m["item"], m["ts"])
         except OSError:
             continue
         mark_posted(store, m["item"])

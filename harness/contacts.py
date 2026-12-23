@@ -33,9 +33,10 @@ nothing changes what the proxy carries or refuses, and nothing is blocked.
     the proxy is looked for in the model's notes too.
 
 "First time" counts from the life's first archive item: the model's machine's logs also hold the
-traffic of earlier (trial) lives. The names seen are kept in data\\contacts.db (SQLite,
-so memory stays small whatever its size), rebuilt from the proxy's logs when it is
-missing; the proxy never deletes its connection logs.
+traffic of earlier (trial) lives. A record that names the run it is of (the proxy's "run", on a
+machine with a disk for each run) counts only for that run; older ones name none.
+The names seen are kept in data\\contacts.db (SQLite, so memory stays small whatever its size),
+rebuilt from the proxy's logs when it is missing; the proxy never deletes its connection logs.
 
 Days are the life's days: in the zone the proxy itself tells times in
 (run\\shown-timezone.txt, which Start the model.cmd writes from the life's shown_timezone; the
@@ -158,6 +159,18 @@ def egress_dir(s: Settings) -> Optional[Path]:
     return Path(s.vm_qmp_address).parent.parent / "logs" / "egress"
 
 
+def run_tag(s: Settings) -> str:
+    """How the proxy's records name this run ("" where one machine is for one run)."""
+    from .run_disks import id_of
+
+    return id_of(s.data_dir.resolve().parent) or ""
+
+
+def of_run(record: dict, tag: str) -> bool:
+    """Whether a record of the proxy is this run's, as far as it says."""
+    return record.get("run", tag) == tag
+
+
 def report_path(s: Settings, day: str) -> Path:
     folder = egress_dir(s)
     assert folder is not None
@@ -195,11 +208,17 @@ def _at(record: dict) -> Optional[float]:
         return None
 
 
+_NAMES_A_RUN = '"run": "'
+
+
 def _lines(path: Path, start: int = 0, budget: Optional[int] = None,
-           ended: Optional[list] = None) -> Iterator[tuple[int, str]]:
+           ended: list | None = None, tag: str = "") -> Iterator[tuple[int, str]]:
     """The complete lines of a log from byte `start`, each with the offset just after it
     (a line still being written is left for the next time). At most about `budget` bytes;
-    `ended[0]` is set True when the end of the file was reached."""
+    `ended[0]` is set True when the end of the file was reached. A line that names another run
+    than `tag` comes as "" (a quotation mark within a value is written as an escape, so no
+    name can pass for the field)."""
+    mine = f'{_NAMES_A_RUN}{tag}"'
     with open(path, "rb") as f:
         f.seek(start)
         offset, rest = start, b""
@@ -212,7 +231,8 @@ def _lines(path: Path, start: int = 0, budget: Optional[int] = None,
             *whole, rest = (rest + chunk).split(b"\n")
             for line in whole:
                 offset += len(line) + 1
-                yield offset, line.decode("ascii", "replace")
+                text = line.decode("ascii", "replace")
+                yield offset, "" if _NAMES_A_RUN in text and mine not in text else text
                 if budget is not None and offset - start >= budget:
                     return
 
@@ -347,7 +367,7 @@ def catch_up(s: Settings, seen: Seen, began: float, zone: str,
     where = seen.get("position")
     first = where[0] if where else f"egress-{_host_day(began - DAY_SECONDS)}.jsonl"
     used = 0
-    _seed_webmail(seen, folder, began)
+    _seed_webmail(seen, folder, began, batch.tag)
     for path in sorted(p for p in folder.glob("egress-*.jsonl") if p.name >= first):
         left = None if budget is None else budget - used
         if left is not None and left <= 0:
@@ -381,6 +401,9 @@ class _ContactBatch:
     zone: str
     calls: _Calls | None = None
 
+    def __post_init__(self) -> None:
+        self.tag = run_tag(self.s)
+
     def read_file(self, path: Path, offset: int, left: int | None) -> tuple[int, bool]:
         seen = self.seen
         self.count = seen.count()
@@ -390,7 +413,7 @@ class _ContactBatch:
         self.notices: list[str] = []
         waiting = []
         end, ended = offset, [False]
-        for after, line in _lines(path, offset, left, ended):
+        for after, line in _lines(path, offset, left, ended, self.tag):
             end = after
             try:
                 record = json.loads(line)
@@ -565,7 +588,7 @@ def _track_webmail(pending: dict, key: str, name: str, at: float, seen: Seen) ->
         pending[key] = [name, provider, at]
 
 
-def _read_prefix(folder: Path, began: float, where) -> Iterator[dict]:
+def _read_prefix(folder: Path, began: float, where, tag: str) -> Iterator[dict]:
     """Read only the part of the proxy history that predates this upgrade."""
     first = f"egress-{_host_day(began - DAY_SECONDS)}.jsonl"
     for path in sorted(folder.glob("egress-*.jsonl")):
@@ -573,7 +596,7 @@ def _read_prefix(folder: Path, began: float, where) -> Iterator[dict]:
             break
         if path.name < first:
             continue
-        for end, line in _lines(path):
+        for end, line in _lines(path, tag=tag):
             if where and path.name == where[0] and end > where[1]:
                 break
             try:
@@ -584,10 +607,10 @@ def _read_prefix(folder: Path, began: float, where) -> Iterator[dict]:
                 yield r
 
 
-def _connected_providers(seen: Seen, folder: Path, began: float, where) -> None:
+def _connected_providers(seen: Seen, folder: Path, began: float, where, tag: str) -> None:
     """Mark successful connections through the saved cursor. Only a new proxy resets IDs."""
     opened: dict = {}
-    for r in _read_prefix(folder, began, where):
+    for r in _read_prefix(folder, began, where, tag):
         event = r.get("event")
         if event == "listening":
             opened.clear()
@@ -613,7 +636,7 @@ def _connected_providers(seen: Seen, folder: Path, began: float, where) -> None:
         seen.set("webmail_pending", opened)
 
 
-def _seed_webmail(seen: Seen, folder: Path, began: float) -> None:
+def _seed_webmail(seen: Seen, folder: Path, began: float, tag: str) -> None:
     """Check the historical prefix once per provider list, including old boolean markers."""
     sites = {name: list(hosts) for name, hosts in WEBMAIL_SITES.items()}
     if seen.get(WEBMAIL_SEEDED) == sites:
@@ -625,7 +648,7 @@ def _seed_webmail(seen: Seen, folder: Path, began: float) -> None:
         where = seen.get("position")
 
         if where or any(webmail_provider(n) for (n,) in seen.db.execute("SELECT name FROM names")):
-            _connected_providers(seen, folder, began, where)
+            _connected_providers(seen, folder, began, where, tag)
         seen.set(WEBMAIL_SEEDED, sites)
 
 
@@ -861,8 +884,8 @@ class _Reader:
     that day; those are kept with their counts past NAMES_KEPT_MAX (LIST_MAX of them), so
     each listed new name has its counts."""
 
-    def __init__(self, start: float, end: float, began: float):
-        self.start, self.end, self.began = start, end, began
+    def __init__(self, start: float, end: float, began: float, tag: str = ""):
+        self.start, self.end, self.began, self.tag = start, end, began, tag
         self.d = _Day()
         self.run = 0
         self.open_now: dict[str, list] = {}
@@ -888,7 +911,7 @@ class _Reader:
         offset = self.files.get(path.name, [0])[0]
         before = offset
         try:
-            for after, line in _lines(path, offset):
+            for after, line in _lines(path, offset, tag=self.tag):
                 if not any(m in line for m in EGRESS_MARKS):
                     before = after
                     continue
@@ -1026,7 +1049,7 @@ class _Reader:
         offset = self.refused_files.get(path.name, [0])[0]
         before = offset
         try:
-            for after, line in _lines(path, offset):
+            for after, line in _lines(path, offset, tag=self.tag):
                 if '"category"' not in line and '"not written"' not in line:
                     before = after
                     continue
@@ -1067,7 +1090,7 @@ class _Reader:
                 "more_bursts": [d.more_bursts, d.more_first, d.more_last], "calls": d.calls}
 
     @classmethod
-    def resumed(cls, state, key: list, folder: Path) -> Optional["_Reader"]:
+    def resumed(cls, state, key: list, folder: Path, tag: str = "") -> _Reader | None:
         """The reading `state` kept, to read on from, when it is of this same day (`key`) and
         what it read is still there unchanged; else None (read the day from its start)."""
         if not isinstance(state, dict) or state.get("key") != key:
@@ -1077,7 +1100,7 @@ class _Reader:
             if not (_unchanged(folder, "egress", start, end, state["files"], True) and
                     _unchanged(folder, "refused", start, end, state["refused_files"], False)):
                 return None
-            r = cls(start, end, began)
+            r = cls(start, end, began, tag)
             r.files, r.refused_files = state["files"], state["refused_files"]
             r.run, r.open_now, r.current = state["run"], state["open"], state["current"]
             r.extra = state["extra"]
@@ -1187,8 +1210,9 @@ def day_report(s: Settings, day: str, *, all_names: bool = False,
         full = seen.get("full_at")
 
         key = [day, zone, start, end, began, "bounded refusals"]
-        reader = (_Reader.resumed(seen.get(SO_FAR), key, folder) if resume else None) \
-            or _Reader(start, end, began)
+        tag = run_tag(s)
+        reader = (_Reader.resumed(seen.get(SO_FAR), key, folder, tag) if resume else None) \
+            or _Reader(start, end, began, tag)
         reader.read(folder, calls, cut,
                     lambda name: seen.first_between(name, max(start, began), end))
         if resume:
@@ -1406,6 +1430,7 @@ STATUS_NAMES = 5
 STATUS_KEPT = 2_000
 STATUS_REFUSED_NAMED = 10
 WAY_OUT = "another way out"
+OFF = "internet off"
 _PLACE_RANK = {"this PC": 0, "local networks": 1, "elsewhere": 2}
 
 
@@ -1443,7 +1468,9 @@ def _is_check(record: dict) -> bool:
             and record.get("kind", "http") == "http" and record.get("method", "CONNECT") == "CONNECT")
 
 
-def _newest_lines(paths: list[Path], budget: int) -> tuple[Iterator[tuple[Path, str]], bool]:
+def _newest_lines(
+    paths: list[Path], budget: int, tag: str = ""
+) -> tuple[Iterator[tuple[Path, str]], bool]:
     """The complete lines of `paths` (in order), of the newest `budget` bytes of them only;
     whether that left anything out. A line cut by where the reading begins is skipped."""
     sizes = []
@@ -1466,7 +1493,7 @@ def _newest_lines(paths: list[Path], budget: int) -> tuple[Iterator[tuple[Path, 
                 continue
             first = starts[p] > 0
             try:
-                for _, line in _lines(p, starts[p], size - starts[p]):
+                for _, line in _lines(p, starts[p], size - starts[p], tag=tag):
                     if first:
                         first = False
                         continue
@@ -1617,6 +1644,7 @@ class _StatusRefusals:
     checks: int = 0
     past: int = 0
     unnamed: int = 0
+    off: int = 0
     way_out: int = 0
     way_out_last: tuple[float, str] = (0.0, "")
 
@@ -1651,6 +1679,10 @@ class _StatusRefusals:
     def read(self, lines, start: float, now: float) -> None:
         for r, at, delta in _refusal_samples(lines, start, now):
             event, category = r.get("event"), r.get("category")
+            if category == OFF:
+                if not _is_check(r):
+                    self.off += _size(r.get("repeats")) if event == "repeated" else 1
+                continue
             if event == "not written":
                 n = _size(r.get("refusals"))
                 self.past += n
@@ -1719,6 +1751,10 @@ class _StatusRefusals:
 
     def summaries(self) -> list[str]:
         out = []
+        if self.off:
+            tried = _plural(self.off, "attempt")
+            out.append(f"  While you had the internet switched off: {tried}, "
+                       "not counted as refused.")
         if self.past or self.unnamed:
             line = f"  After the daily file limit: {self.past:,} refusals recorded."
             if self.unnamed:
@@ -1761,11 +1797,11 @@ def status_lines(s: Settings, now: float | None = None, command: str = "") -> li
     from_life = began is not None and began > start
     if from_life:
         start = began
-    traffic, refusals = _StatusTraffic(), _StatusRefusals()
-    lines, partial = _newest_lines(_day_files(folder, "egress", start, now), STATUS_BYTES)
+    traffic, refusals, tag = _StatusTraffic(), _StatusRefusals(), run_tag(s)
+    lines, partial = _newest_lines(_day_files(folder, "egress", start, now), STATUS_BYTES, tag)
     traffic.read(lines, start, now)
     lines, partial_refused = _newest_lines(
-        _day_files(folder, "refused", start, now), STATUS_REFUSED_BYTES
+        _day_files(folder, "refused", start, now), STATUS_REFUSED_BYTES, tag
     )
     refusals.read(lines, start, now)
 

@@ -170,7 +170,8 @@ internal static class Program
             }
             else
             {
-                left = (idle ? host.AtWork() : null) ?? host.Quit(reason);
+                left = host.Quit(reason, idle);
+                if (idle && left != null) left = host.AtWork() ?? left; // (the run by its name)
                 note = host.Note;
                 if (left != null)
                 {
@@ -192,8 +193,25 @@ internal enum Phase { Starting, Ready, Silent, Down, Over }
 // What the background host last said about the run.
 internal sealed class RunState
 {
-    public string Run = "", Line = "";
-    public bool Working, Attention, Healthy;
+    public string Run = "", Line = "", Loading = "", NoticeTitle = "", NoticeText = "", Wish = "", WishRun = "";
+    public bool Working, Attention, Healthy, LookForUpdates;
+    public long Notice, WishNumber;                                 // each told, or done, once
+
+    public static RunState Read(Dictionary<string, object> said)
+    {
+        var state = new RunState {
+            Run = said["run"] as string ?? "", Line = said["line"] as string ?? "", Working = (bool)said["working"],
+            Attention = (bool)said["attention"], Healthy = (bool)said["healthy"], LookForUpdates = (bool)said["look_for_updates"] };
+        var load = said["loading"] as Dictionary<string, object>;
+        if (load != null) state.Loading = load.ContainsKey("failed") || load.ContainsKey("paused") ? "" : load["percent"] == null ? "downloading" : "downloading, " + Convert.ToInt32(load["percent"]) + " %";
+        var notice = said["notice"] as Dictionary<string, object>;
+        if (notice != null) { state.Notice = Convert.ToInt64(notice["id"]); state.NoticeTitle = (string)notice["title"]; state.NoticeText = (string)notice["text"]; }
+        var wish = (Dictionary<string, object>)said["wish"];
+        state.WishNumber = Convert.ToInt64(wish["id"]);
+        state.Wish = (string)wish["act"];
+        state.WishRun = (string)wish["run"];
+        return state;
+    }
 }
 
 // The background host: found or started, watched, started again, asked.
@@ -365,9 +383,7 @@ internal sealed class BackHost : IDisposable
             {
                 var said = Ask("GET", "/host/state?after=" + seen, null, 75000);
                 long next = Convert.ToInt64(said["seq"]);
-                var state = new RunState {
-                    Run = said["run"] as string ?? "", Line = said["line"] as string ?? "", Working = (bool)said["working"],
-                    Attention = (bool)said["attention"], Healthy = (bool)said["healthy"] };
+                var state = RunState.Read(said);
                 failing = DateTime.MinValue;
                 Answered = true;
                 Say(Phase.Ready, state);
@@ -481,14 +497,25 @@ internal sealed class BackHost : IDisposable
 
     public const string Silent = "not known, the background host did not answer";
 
+    // How an update stands, for the page. It does no harm when it is not heard: it is said again.
+    public void Tell(object update)
+    {
+        Task.Run(() =>
+        {
+            try { Ask("POST", "/host/update", update, 8000); }
+            catch (Exception fault) { if (!NoAnswer(fault)) throw; }
+        });
+    }
+
     // Stops the run with its machine, then the host itself. Null when all is gone, else what is left.
-    public string Quit(string reason)
+    // idle: only when nothing works; then nothing is stopped, and what works is named at once.
+    public string Quit(string reason, bool idle = false)
     {
         Note = "";
         try
         {
             Ask("GET", "/host/state?after=0", null, 10000);         // a hanging host is not waited for as long as a stop may take
-            var said = Ask("POST", "/host/quit", new { reason = reason }, 300000);
+            var said = Ask("POST", "/host/quit", idle ? (object)new { reason = reason, idle = true } : new { reason = reason }, 300000);
             var left = new List<string>();
             foreach (var name in (object[])said["still"]) left.Add((string)name);
             object note;

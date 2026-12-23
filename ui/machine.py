@@ -40,10 +40,6 @@ DISK = "disk/machine.qcow2"
 _STARTED = ("archive_present", "startup_recorded")
 
 UNREAD = "The saved processors and memory could not be read."
-DIFFERENT = (
-    "The run's settings file names other processors or memory than the ones fixed at the first "
-    "start. The run cannot start like this."
-)
 OTHER_RUN = "Another run used this disk last. This run cannot start while that machine still runs."
 NOT_MATCHED = "The machine, its disk or its scripts are not confirmed as the ones of this run."
 BEGINNING = (
@@ -131,20 +127,13 @@ def _record(life) -> dict | None:
     return {} if life.db.one("SELECT 1 FROM contexts LIMIT 1") else None
 
 
-def _saved(life) -> tuple[bool, MachineProfile | None, list[str]]:
-    """Whether the first start has fixed the settings, the resources, and what is wrong."""
+def _saved(life) -> tuple[bool, MachineProfile | None]:
+    """Whether the run has begun, and the resources its next start asks for."""
     value = _settings_file(life.folder / LIFE_FILE, direct=False).get("machine_profile")
     record = _record(life)
-    if record is None:
-        return False, None if value is None else MachineProfile.from_table(value), []
-    lock = record.get(SETTINGS_LOCK)
-    if not lock:
-        return True, None, []
-    locked = None
-    if lock.keys() & {"machine_cpus", "machine_memory_mb"}:
-        locked = MachineProfile(lock["machine_cpus"], lock["machine_memory_mb"])
-    same = value == (None if locked is None else asdict(locked))
-    return True, locked, [] if same else [DIFFERENT]
+    if record is not None and not record.get(SETTINGS_LOCK):
+        return True, None
+    return record is not None, None if value is None else MachineProfile.from_table(value)
 
 
 def _disk(life) -> dict:
@@ -200,7 +189,7 @@ def look(server, request) -> dict:
     out = {"resources": None, "standard": None, "read": True, "fixed": False, "revision": None}
     out |= {"disk": disk, "host": None, "problems": []}
     try:
-        out["fixed"], profile, out["problems"] = _saved(life)
+        out["fixed"], profile = _saved(life)
         out["resources"] = asdict(profile) if profile else None
     except Exception:
         out["read"], out["problems"] = False, [UNREAD]

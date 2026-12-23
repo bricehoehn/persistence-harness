@@ -30,8 +30,10 @@ from .config import (
     CONTEXT_BOUND,
     CONTEXT_SETTINGS,
     EARLIER_DEFAULTS,
+    LONGEST_PAUSE,
     OLD_DOOR_KEYS,
     RETIRED_RECALL_KEYS,
+    TAKEN_UP,
     Settings,
     door_of_old,
     from_record,
@@ -341,6 +343,11 @@ def _load_opening(s: Settings) -> None:
 
 
 SETTINGS_LOCK = "settings_lock"
+
+
+FREE = frozenset((LONGEST_PAUSE, "machine_cpus", "machine_memory_mb"))
+
+_LOCKED_WHERE_ON = ("context_size_hidden", "contexts_unsaid")
 _EXPERIMENT = (
     "lock_settings",
     "model",
@@ -436,7 +443,6 @@ def _strata_digest(path: Path | None, pin: str) -> str | None:
 def _locked_values(s: Settings) -> dict:
     """Keep limits readable. Fingerprint free text, paths and arbitrary engine options."""
     from . import describe
-    from .naming import second
 
     values = context_limits.snapshot(s)
     values["version"] = 2 if s.tool_policy.rules else 1
@@ -447,7 +453,7 @@ def _locked_values(s: Settings) -> dict:
         values["machine_cpus"] = s.machine_profile.cpus
         values["machine_memory_mb"] = s.machine_profile.memory_mb
 
-    template = describe.TEMPLATE_2 if second(s) else describe.TEMPLATE
+    template = describe.template_of(s)
     values["description_template"] = _file_digest(template, "description_template")
 
     values["strata_config"] = _strata_digest(s.strata_config, s.strata_sha256)
@@ -455,7 +461,7 @@ def _locked_values(s: Settings) -> dict:
         values["opening_sha256"] = s.opening_sha256
     if s.engine_sha256:
         values["engine_sha256"] = s.engine_sha256
-    for key in _EXPERIMENT:
+    for key in (*_EXPERIMENT, *(key for key in _LOCKED_WHERE_ON if getattr(s, key))):
         value = getattr(s, key)
         if isinstance(value, float) and not math.isfinite(value):
             raise LifeError(f"Cannot lock setting {key}.")
@@ -520,7 +526,7 @@ def _settings_lock(s: Settings, began: dict | None) -> dict:
     changed = [
         key
         for key, value in current.items()
-        if type(value) is not type(saved[key]) or value != saved[key]
+        if key not in FREE and (type(value) is not type(saved[key]) or value != saved[key])
     ]
     if changed:
         raise LifeError("Settings changed since the first start: " + ", ".join(changed))
@@ -613,14 +619,29 @@ def settings_in_force(s: Settings, store: Any) -> dict:
     open_no = store.get("context_no")
     record = store.get(f"{CONTEXT_SETTINGS}{open_no}") if open_no is not None else None
     record = record if isinstance(record, dict) else {}
+    if open_no is not None and LONGEST_PAUSE not in record:
+
+        lock = (store.get(BEGUN_WITH) or {}).get(SETTINGS_LOCK) or {}
+        record = {**{k: lock[k] for k in (LONGEST_PAUSE,) if k in lock}, **record}
     upcoming = {}
-    for key in CONTEXT_BOUND:
+    for key in TAKEN_UP:
         upcoming[key] = wanted.get(key, getattr(s, key))
         if open_no is None:
             setattr(s, key, upcoming[key])
         elif key in record:
             setattr(s, key, record[key])
     return upcoming
+
+
+def longest_pause_now(s: Settings) -> int | None:
+    """What life.toml says of it at this moment. None: it could not be read, or is no such value,
+    and then what was in force stays."""
+    try:
+        with (Path(s.data_dir).parent / LIFE_FILE).open("rb") as file:
+            value = tomllib.load(file).get(LONGEST_PAUSE)
+    except (OSError, ValueError):
+        return None
+    return value if type(value) is int and value > 0 else None
 
 
 def record_context_settings(s: Settings, store: Any) -> None:
@@ -634,12 +655,16 @@ def record_context_settings(s: Settings, store: Any) -> None:
     key = f"{CONTEXT_SETTINGS}{open_no}"
     record = store.get(key)
     record = record if isinstance(record, dict) else {}
-    missing = {k: getattr(s, k) for k in CONTEXT_BOUND if k not in record}
+    missing = {k: getattr(s, k) for k in TAKEN_UP if k not in record}
     if missing:
 
 
         baseline = store.get(BEGUN_WITH) or {}
-        changed = [k for k, v in missing.items() if v != baseline.get(k, EARLIER_DEFAULTS[k])]
+        changed = [
+            k
+            for k, v in missing.items()
+            if k in CONTEXT_BOUND and v != baseline.get(k, EARLIER_DEFAULTS[k])
+        ]
         if changed and sys.stderr is not None:
             with contextlib.suppress(OSError, ValueError):
                 sys.stderr.write(
@@ -688,7 +713,7 @@ _SHOWN = [
         [
             (
                 "lock_settings",
-                "freeze model, sampling, opening, communication, context and pause at first start",
+                "freeze model, sampling, opening, communication and context at first start",
             ),
         ],
     ),

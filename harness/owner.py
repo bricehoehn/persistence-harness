@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Callable, NoReturn, Optional, Sequence
 
 from . import archive as A
-from . import backup, contacts, health, mailbox, own_engine, pressure, stopfacts
+from . import backup, checkpoint_load, contacts, health, mailbox, own_engine, pressure, stopfacts
 from .archive import Archive
 from .config import Settings, StopDefaults
 from .control import (ALERT_FILE, GENTLE_STOP_SECONDS, Control, for_terminal, owner_log,
@@ -143,8 +143,9 @@ def messages_disabled(s: Settings, began: dict) -> bool:
 
 def send_mail(s: Settings, text: str, now: Optional[float] = None, *,
               pictures: Sequence[Path] = (),
-              max_chars: Optional[int] = mailbox.LIMIT_FROM_SETTINGS) -> Path:
-    """Put a message from the owner in the model's inbox, and write it to the owner log.
+              max_chars: Optional[int] = mailbox.LIMIT_FROM_SETTINGS, **how) -> Path:
+    """Put a message from the owner in the model's inbox, and write it to the owner log. `how`:
+    `at_once` and `named` of mailbox.send_mail.
     `pictures`: up to 4 PNG or JPEG files of at most 10 MB each, shown to the model
     after the message (refused, with a plain line, when the life's server runs
     without the vision file)."""
@@ -154,8 +155,10 @@ def send_mail(s: Settings, text: str, now: Optional[float] = None, *,
         raise OwnerError("Message settings could not be checked. Nothing was sent.") from error
     if messages_disabled(s, began):
         raise OwnerError(MESSAGES_DISABLED)
+    if checkpoint_load.pending(s.data_dir.parent):
+        raise OwnerError("A checkpoint is being loaded. Send the message after it.")
     try:
-        path = mailbox.send_mail(s, text, now, pictures=pictures, max_chars=max_chars)
+        path = mailbox.send_mail(s, text, now, pictures=pictures, max_chars=max_chars, **how)
     except mailbox.MailError as e:
         raise OwnerError(str(e)) from None
     except OSError as e:
@@ -172,6 +175,12 @@ def send_mail(s: Settings, text: str, now: Optional[float] = None, *,
     except Exception:
         mailbox.send_warning("The owner log entry could not be confirmed.")
     return path
+
+
+def log_message(s: Settings, action: str, name: str, **detail) -> None:
+    """What the owner did to a message that waited, in the owner's log. Never undone for it."""
+    with contextlib.suppress(Exception):
+        owner_log(s.owner_log_path, action, file=name, **detail)
 
 
 def waiting_for_him(s: Settings) -> int:
@@ -787,7 +796,7 @@ def indexing_lines(s: Settings, store: Store, running: bool) -> list[str]:
                 f"{last}); {pending:,} items not indexed yet (the host log samples errors)"
             ]
         again = state.get("works_again_ts")
-        return [f"Indexing of new archive items for search: works again"
+        return ["Indexing of new archive items for search: works again"
                 + (f" since {fmt_ts(float(again), tz)}" if again else "")
                 + f", after {errors:,} errors {run} (the last{when}: {last})"]
     except Exception as e:
@@ -813,8 +822,8 @@ def left_running_lines(s: Settings, facts: "stopfacts.Facts", running: bool) -> 
             return []
         machine = facts.machine.value
         internet = facts.internet.value
-        if machine == "running" and internet == "open":
-            by_design = stopfacts.CONTROLS["gentle"][2]
+        if machine == "running" and internet in stopfacts.LEFT_ON:
+            by_design = stopfacts.left_on("gentle", internet)
             line = (
                 f"By design, {by_design}: the model's machine keeps running on its own while "
                 "the harness is stopped."
@@ -823,7 +832,7 @@ def left_running_lines(s: Settings, facts: "stopfacts.Facts", running: bool) -> 
             line = "The model's machine is still running."
         elif machine == "suspended":
             line = "The model's machine is suspended and can wake by itself."
-        elif internet in ("open", "down"):
+        elif internet in (*stopfacts.LEFT_ON, "down"):
             line = "The internet proxy is still running."
         else:
             return []

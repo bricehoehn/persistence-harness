@@ -7,7 +7,10 @@ must check the checkpoint again and independently verify any external disk snaps
 The receipt is never changed: a new name is kept in a file beside it. A checkpoint is deleted
 only one at a time, by its name and size, and only while the host can say that no other run
 needs it. It is first set aside whole under a name no listing takes, so a deletion cut off
-half way leaves nothing that looks usable.
+half way leaves nothing that looks usable. For a run with a machine the other half of a checkpoint
+is a snapshot inside the disk of its machine. It is deleted before the folder that names it.
+
+Loading a checkpoint takes the run itself back (checkpoint_load).
 """
 
 import hashlib
@@ -22,11 +25,19 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
-from . import backup_return, checkpoint_state, returned_settings, startguard
+from . import (
+    backup_return,
+    checkpoint_load,
+    checkpoint_state,
+    returned_settings,
+    run_disks,
+    save_hold,
+    startguard,
+)
 from .config import Settings
 from .control import owner_log
 from .life_folder import (
@@ -58,6 +69,7 @@ _LOCK = ".checkpoint.lock"
 _ASIDE = ".capture-removing-"
 _PLAN = ".capture-plan.json"
 _LABEL = "label.json"
+_LOOSE = ".capture-loose.json"
 
 
 _CARRIED = {
@@ -101,6 +113,8 @@ _LEFT_BEHIND = {
     "data/live-reply.jsonl",
     "data/owner-log.jsonl",
     "data/stop-window.txt",
+    *(f"data/{name}" for name in save_hold.FILES),
+    checkpoint_load.WENT_BACK,
     "data/control/window-id",
     "data/control/window-id.tmp",
     "data/control/window.lock",
@@ -112,10 +126,30 @@ _LEFT_BEHIND = {
 _LEFT_NAMES = re.compile(
     r"data/(?:[0-9a-f]{24}-emergency-stop-window\.txt|recall-shadow-[1-9][0-9]?\.f16)"
 )
+
+
+_GOES_BACK = {
+    "data/ALERT.txt.new",
+    "data/beat.txt",
+    "data/indexing.json",
+    "data/indexing.json.tmp",
+    "data/live-reply.jsonl",
+    "data/live.json",
+    "data/live.json.tmp",
+    checkpoint_load.WENT_BACK,
+}
+_OWN_SNAPSHOT = re.compile("checkpoint-[0-9a-f]{32}")
 _REMOVED_ENTRIES = 200_000
 EVERY_DAYS = (0, 1, 3, 7, 14, 30)
-KEEP = (0, 3, 5, 10, 20)
+KEEP = (0, 3, 5, 7, 10, 20)
+KEEP_FIRST = 7
 QUIET_SECONDS = 600
+_NOT_STILL = (
+    "The run did not hold still to the end, so nothing was saved: it was stopped, or its files take "
+    "longer than a minute to copy. Save it while it is stopped."
+)
+_ALWAYS_FREE = 5 * 2**30
+_SIZE_STANDS = 60.0
 ROOM = 10 * 2**30
 
 
@@ -143,8 +177,16 @@ class CheckpointNeeded(CheckpointUnavailable):
     """Another run needs the checkpoint, or the host cannot tell."""
 
 
+class LoadNotFinished(CheckpointUnavailable):
+    """The run is past the turning point. It cannot start until the rest is done."""
+
+
 class RemovalUnfinished(CheckpointUnavailable):
     """The checkpoint is out of every list, but some of its files are still there."""
+
+
+class CalledOff(CheckpointConflict):
+    """The owner called it off before anything was changed."""
 
 
 class PublishedBranchError(CheckpointUnavailable):
@@ -168,6 +210,10 @@ def _private():
     except Exception:
 
         raise CheckpointUnavailable("Checkpoint storage or verification failed.") from None
+
+
+def _gb(size: int) -> str:
+    return f"{size / 1e9:.1f} GB"
 
 
 def _name(value: str) -> None:
@@ -220,17 +266,36 @@ class Plan:
     every_days: int = 0
     keep: int = 0
     revision: int = 0
+    clears: bool = False
 
     def __post_init__(self):
         if (
             type(self.every_days) is not int
             or type(self.keep) is not int
             or type(self.revision) is not int
+            or type(self.clears) is not bool
             or self.every_days not in EVERY_DAYS
             or self.keep not in KEEP
             or not 0 <= self.revision < 2**53
         ):
             raise CheckpointError("Invalid checkpoint schedule.")
+
+
+
+_UNREAD = (
+    CheckpointError,
+    AttributeError,
+    KeyError,
+    OSError,
+    RuntimeError,
+    TypeError,
+    ValueError,
+)
+
+@dataclass(frozen=True)
+class Loaded:
+    checkpoint: SavedCheckpoint
+    before: SavedCheckpoint | None
 
 
 @dataclass(frozen=True)
@@ -240,6 +305,7 @@ class VerifiedSnapshot:
     name: str
     scripts: Path
     verify: Callable[[Path, str], bool]
+    drop: Callable[[], None] | None = None
 
     def check(self, life: Path) -> None:
         if (
@@ -311,6 +377,10 @@ def _logged(log: Path, checkpoint_id: str) -> bool:
 
 def _held(path: Path) -> bool:
     return bool(_identity(path, optional=True) and lock_held(path))
+
+
+def _quiet(*_said) -> None:
+    pass
 
 
 def _no_command(*_args, **_kwargs):
@@ -408,6 +478,8 @@ class OwnerCheckpoints:
     """An existing dedicated local directory and a run chosen by the host, never the client."""
 
     _profiles: Callable[[], list[dict]] | None = None
+    _drop_while_on = None
+    _saving = None
 
     def __init__(
         self,
@@ -449,6 +521,8 @@ class OwnerCheckpoints:
             self._world_id = _identity(life / "world", directory=True, optional=True)
             self._lock = directory / _LOCK
             self._contents = {}
+            self._next = None
+            self._went_back = False
             self._entries()
 
 
@@ -513,6 +587,8 @@ class OwnerCheckpoints:
     def _source(self) -> None:
         if not self.is_bound_to(self._life):
             raise CheckpointConflict("The selected run or checkpoint folder has changed.")
+        if checkpoint_load.pending(self._life):
+            raise CheckpointConflict("A checkpoint is being loaded.")
         locks = ("harness.lock", "control/supervising.lock", "control/window.lock")
         if any(_held(self._life / "data" / name) for name in locks):
             raise CheckpointConflict("The run is active.")
@@ -655,6 +731,12 @@ class OwnerCheckpoints:
                 if not _logged(self._owner_log, checkpoint_id):
                     self._log_deletion(left, checkpoint_id)
                 _only_ordinary(left)
+            except Exception:
+                raise RemovalUnfinished(
+                    "The checkpoint is deleted, but some of its files are still there."
+                ) from None
+            self._drop_snapshot_of(left)
+            try:
                 if _identity(left, directory=True) != identity:
                     raise CheckpointUnavailable("The checkpoint folder changed.")
                 _delete(left)
@@ -662,6 +744,147 @@ class OwnerCheckpoints:
                 raise RemovalUnfinished(
                     "The checkpoint is deleted, but some of its files are still there."
                 ) from None
+
+    def finish_removals(self) -> None:
+        """What a break, or a machine that was on, left of deletions the owner confirmed."""
+        for checkpoint_id in self.unfinished():
+            with suppress(RemovalUnfinished):
+                self.remove(checkpoint_id, "", None, needed=None)
+        if (loose := self._loose()) and self._disk:
+            with self._changing():
+                named = self._named_snapshots()
+                self._drop([one for one in loose if one not in named])
+                (self._root / _LOOSE).unlink()
+
+    def waits(self) -> bool:
+        """Whether there is something for `finish_removals`."""
+        return bool(self.unfinished() or self._loose())
+
+
+
+    @property
+    def _disk(self):
+        """The run's machine, where snapshots can be gone back to and deleted."""
+        found = self._snapshot if self._world == "vm" else None
+        return found if getattr(found, "goes_back", False) else None
+
+    def _snapshot_name(self, folder: Path) -> str | None:
+        """What this checkpoint says of its other half. An error when that cannot be read."""
+        name = self._manifest(folder / "checkpoint")[0]["disk"]["snapshot"]
+        if name is not None and type(name) is not str:
+            raise ValueError
+        return name
+
+    def _named_snapshots(self, *, but: Path | None = None) -> set[str]:
+        folders = [*self._entries().values(), *self._aside().values()]
+        return {self._snapshot_name(folder) for folder in folders if folder != but} - {None}
+
+    def _drop_snapshot_of(self, aside: Path) -> None:
+        """Only one that nothing else names. When that is not known it stays, and is found again
+        as a left-over one (`leftovers`)."""
+        if self._disk is None:
+            return
+        try:
+            name = self._snapshot_name(aside)
+            if name is None or name in self._named_snapshots(but=aside):
+                return
+        except _UNREAD:
+            return
+        try:
+            self._drop([name])
+        except CheckpointError:
+            raise RemovalUnfinished(
+                "The checkpoint is deleted. Its copy inside the computer's disk goes by itself as "
+                "soon as the computer of this run is off."
+            ) from None
+
+    def deletes_while_on(self, drop: Callable[[str], None]) -> None:
+        self._drop_while_on = drop
+
+    def _drop(self, names: list[str]) -> None:
+        """With the machine off by qemu-img, and while it is on by the machine itself: a run that is
+        never switched off would fill the drive otherwise."""
+        try:
+            self._disk.drop(names)
+        except CheckpointError:
+            if self._drop_while_on is None or not self._disk.is_its_own():
+                raise
+            there = self._disk.snapshots() or {}
+            with suppress(Exception):
+                for name in names:
+                    if name in there:
+                        self._drop_while_on(name)
+            left = self._disk.snapshots()
+            if left is None or left.keys() & set(names):
+                raise
+
+    def disk_sizes(self) -> dict | None:
+        """What deleting each checkpoint gives back inside the disk file of the run's computer, and
+        what all of them hold on to there. The file on this PC does not get smaller."""
+        there = self._disk.snapshots() if self._disk else None
+        if there is None:
+            return None
+        alone, total = self._disk.held_by() or ({}, None)
+        return {"there": there, "alone": alone, "total": total}
+
+    def disk_half(self, checkpoint_id: str, sizes: dict | None) -> dict | None:
+        """For one listed checkpoint. `sizes`: disk_sizes()."""
+        if self._world != "vm":
+            return None
+        try:
+            name = self._snapshot_name(self._chosen(checkpoint_id))
+        except _UNREAD:
+            return {"there": False, "own_bytes": None}
+        if sizes is None:
+            return {"there": None, "own_bytes": None}
+        return {"there": name in sizes["there"], "own_bytes": sizes["alone"].get(name)}
+
+    def leftovers(self, sizes: dict | None) -> list[dict]:
+        """Snapshots made for checkpoints that are gone: 1.0.0 deleted only the folder. None is
+        named while a checkpoint cannot be read, whose it could be."""
+        if sizes is None:
+            return []
+        try:
+            with _private():
+                named = self._named_snapshots()
+        except (CheckpointError, *_UNREAD):
+            return []
+        loose = [
+            one
+            for name, one in sizes["there"].items()
+            if _OWN_SNAPSHOT.fullmatch(name) and name not in named
+        ]
+        names = self._deleted_names({one.name for one in loose}) if loose else {}
+        return [
+            {
+                "snapshot": one.name,
+                "made_ts": one.made_ts,
+                "name": names.get(one.name),
+                "own_bytes": sizes["alone"].get(one.name),
+            }
+            for one in sorted(loose, key=lambda one: one.made_ts)
+        ]
+
+    def _deleted_names(self, snapshots: set[str]) -> dict[str, str]:
+        found = {}
+        with suppress(OSError, RuntimeError, ValueError):
+            if _identity(self._owner_log, optional=True):
+                with self._owner_log.open(encoding="utf-8", errors="replace") as lines:
+                    for line in lines:
+                        if '"action": "checkpoint_deleted"' in line:
+                            said = json.loads(line)
+                            if said.get("snapshot") in snapshots:
+                                found[said["snapshot"]] = said.get("name")
+        return found
+
+    def remove_leftovers(self, snapshots: list[str]) -> None:
+        """Those the owner confirmed, all of them left-over ones still."""
+        with self._changing():
+            loose = {one["snapshot"] for one in self.leftovers(self.disk_sizes())}
+            if not snapshots or not set(snapshots) <= loose:
+                raise CheckpointConflict("These are not left-over copies any more.")
+            owner_log(self._owner_log, "checkpoint_leftovers_deleted", snapshots=snapshots)
+            self._drop(snapshots)
 
     @property
     def _owner_log(self) -> Path:
@@ -677,8 +900,8 @@ class OwnerCheckpoints:
             said["name"] = None
         said["bytes"] = self._about(folder).get("bytes")
         try:
-            said["snapshot"] = self._manifest(folder / "checkpoint")[0]["disk"]["snapshot"]
-        except (AttributeError, KeyError, OSError, RuntimeError, TypeError, ValueError):
+            said["snapshot"] = self._snapshot_name(folder)
+        except _UNREAD:
             said["snapshot"] = "not known: the checkpoint's own record cannot be read"
         _identity(self._owner_log, optional=True)
         owner_log(self._owner_log, "checkpoint_deleted", **said)
@@ -705,7 +928,9 @@ class OwnerCheckpoints:
             return Plan()
 
     def set_plan(self, every_days: int, keep: int, revision: int) -> Plan:
-        wanted = Plan(every_days, keep, revision)
+
+        limit = keep or (KEEP_FIRST if every_days else 0)
+        wanted = Plan(every_days, limit, revision, clears=True)
         with self._changing():
             if self.plan().revision != revision:
                 raise CheckpointConflict("The schedule was changed in another window.")
@@ -715,7 +940,7 @@ class OwnerCheckpoints:
 
     def over(self, limit: int) -> list[SavedCheckpoint]:
         """Automatic checkpoints beyond the number to keep, the oldest first, at most `limit`.
-        They are only named here: each still has to be confirmed and deleted."""
+        They are only named here."""
         keep = self.plan().keep
         if not keep:
             return []
@@ -724,8 +949,9 @@ class OwnerCheckpoints:
             automatic = [f for f in folders if self._label(f).get("automatic")]
             return [self._receipt(f) for f in reversed(automatic[keep:])][:limit]
 
-    def due(self, now: float) -> bool:
-        """Whether the schedule asks for a save: something new, and the run left alone."""
+    def due(self, now: float, *, at_work: bool = False) -> bool:
+        """Whether the schedule asks for a save: something new, and the run at work (it is then
+        saved while it holds still) or left alone."""
         every = self.plan().every_days
         if not every:
             return False
@@ -740,11 +966,14 @@ class OwnerCheckpoints:
             if info.st_size:
                 changed = max(changed, info.st_mtime)
         made = int(newest.name[:20]) / 1_000_000 if newest else 0.0
-        return changed > made and now - made >= every * 86400 and now - changed >= QUIET_SECONDS
+        alone = at_work or now - changed >= QUIET_SECONDS
+        return changed > made and now - made >= every * 86400 and alone
 
-    def save_due(self, now: float) -> SavedCheckpoint | None:
-        """One automatic save if it is due and the run is stopped. Nothing is stopped for it."""
-        if not self.due(now) or self.status() != "ready":
+    def save_due(self, now: float, running=None) -> SavedCheckpoint | None:
+        """One automatic save if it is due. Nothing is stopped for it: of a run at work it is made
+        by `running(name)`."""
+        at_work = running is not None and self.status() == "active"
+        if not self.due(now, at_work=at_work) or not (at_work or self.status() == "ready"):
             return None
         with _private():
             newest = next(iter(self._entries().values()), None)
@@ -752,7 +981,18 @@ class OwnerCheckpoints:
             if shutil.disk_usage(self._root).free < ROOM + 2 * last:
                 raise CheckpointUnavailable("Not enough free space for an automatic checkpoint.")
         day = time.strftime("%Y-%m-%d %H:%M", time.localtime(now))
-        return self.save(f"Automatic {day}", automatic=True)
+        name = f"Automatic {day}"
+        return running(name) if at_work else self.save(name, automatic=True)
+
+    def clear_over(self, needed) -> None:
+        """Delete the automatic checkpoints beyond the number to keep. One that the owner has given
+        a name is not automatic any more, and one that another run needs stays."""
+        if not self.plan().clears:
+            return
+        for row in self.over(PAGE_LIMIT):
+            size = self._about(self._chosen(row.checkpoint_id)).get("bytes")
+            with suppress(CheckpointNeeded, RemovalUnfinished):
+                self.remove(row.checkpoint_id, row.name, size, needed=needed)
 
     def _about(self, folder: Path) -> dict:
         """What the manifest counted at capture, read once for each checkpoint and never the
@@ -785,7 +1025,28 @@ class OwnerCheckpoints:
         }
         if any(type(n) is not int or n < 0 for n in about.values()):
             raise ValueError("Invalid manifest counts.")
+
+        about["disk_held"] = made["disk"].get("held")
         return about
+
+    def next_size(self) -> dict:
+        """What one more checkpoint would take on this PC now, and what is free there."""
+        with _private():
+            now = time.monotonic()
+            if self._next is None or now - self._next[0] > _SIZE_STANDS:
+                self._next = (now, self._backend.size_now(self._life))
+            return {"bytes": self._next[1], "free": shutil.disk_usage(self._root).free}
+
+    def enough_room(self) -> None:
+        """Before a save, and of a run at work before it holds still. Refuses in words to show."""
+        self._next = None
+        size = self.next_size()
+        if size["free"] < size["bytes"] + _ALWAYS_FREE:
+            raise CheckpointUnavailable(
+                f"There is not enough room on this PC: the checkpoint takes "
+                f"{_gb(size['bytes'])}, {_gb(size['free'])} are free, and "
+                f"{_gb(_ALWAYS_FREE)} stay free. Nothing was saved."
+            )
 
     def total(self) -> dict:
         """How many there are and what they take by their own records."""
@@ -824,24 +1085,19 @@ class OwnerCheckpoints:
             try:
                 with LifeLock(self._lock, wait=0):
                     self._source()
-                    entries = self._entries()
-                    if entries:
-                        self._receipt(next(iter(entries.values())))
-                    if len(entries) >= _MAX_ENTRIES - 1:
-                        raise CheckpointUnavailable("Checkpoint directory limit reached.")
+                    self._room_for_one()
+                    self.enough_room()
                     settings = self._baseline()
                     seen = self._backend._marks(settings)
                     reserve = self._snapshot(self._life) if self._world == "vm" else nullcontext()
-                    with (
-                        tempfile.TemporaryDirectory(dir=self._root, prefix=".capture-") as tmp,
-                        reserve as proof,
-                    ):
-                        stage = Path(tmp) / "save"
-                        stage.mkdir()
-                        if automatic:
-                            label = {"name": name, "automatic": True}
-                            self._backend._write_json(stage / _LABEL, label)
-                        published = self._save_reserved(stage, name, proof, settings, seen)
+                    with self._stage(name, automatic) as stage, reserve as proof:
+                        try:
+                            published = self._save_reserved(
+                                stage, name, proof, lambda: self._check_cut(settings, seen)
+                            )
+                        except BaseException:
+                            self._undo_snapshot(proof)
+                            raise
             except Exception:
                 if published is not None:
                     raise PublishedCheckpointError(published) from None
@@ -850,6 +1106,93 @@ class OwnerCheckpoints:
                 raise CheckpointUnavailable("Checkpoint publication was not confirmed.")
             return published
 
+    def _room_for_one(self) -> None:
+        entries = self._entries()
+        if entries:
+            self._receipt(next(iter(entries.values())))
+        if len(entries) >= _MAX_ENTRIES - 1:
+            raise CheckpointUnavailable("Checkpoint directory limit reached.")
+
+    @contextmanager
+    def _stage(self, name: str, automatic: bool):
+        with tempfile.TemporaryDirectory(dir=self._root, prefix=".capture-") as tmp:
+            stage = Path(tmp) / "save"
+            stage.mkdir()
+            if automatic:
+                self._backend._write_json(stage / _LABEL, {"name": name, "automatic": True})
+            yield stage
+
+    def save_running(self, name: str, *, still, snapshot=None, automatic=False) -> SavedCheckpoint:
+        """Of a run at work whose loop holds still now (save_hold.Stillness), and is let go as soon
+        as everything is copied. `snapshot(name)`: the machine makes one of its own disk."""
+        _name(name)
+        with _private():
+            if not self.is_bound_to(self._life) or checkpoint_load.pending(self._life):
+                raise CheckpointConflict("The selected run or checkpoint folder has changed.")
+            with LifeLock(self._lock, wait=0):
+                self._room_for_one()
+                proof, whole = None, None
+                if self._world == "vm":
+                    proof, whole = self._running_snapshot(snapshot, still)
+                try:
+                    with self._stage(name, automatic) as stage:
+                        return self._save_reserved(
+                            stage, name, proof, self._still_bound, still, whole
+                        )
+                except BaseException:
+                    if proof is not None:
+                        self._remember_loose(proof.name)
+                    if still.lost():
+                        raise CheckpointUnavailable(_NOT_STILL) from None
+                    raise
+
+    def _still_bound(self) -> None:
+        if not self.is_bound_to(self._life):
+            raise CheckpointConflict("The selected run or checkpoint folder has changed.")
+
+    def _running_snapshot(self, snapshot, still) -> tuple[VerifiedSnapshot, bool]:
+        """And whether the computer wrote nothing while it was made."""
+        machine = self._disk
+        if machine is None or snapshot is None or not machine.is_its_own():
+            raise CheckpointUnavailable("The computer of this run could not be found.")
+
+        def there(_life, name):
+            return name in (machine.snapshots() or ())
+
+        proof = VerifiedSnapshot("checkpoint-" + secrets.token_hex(16), machine.scripts, there)
+        try:
+            snapshot(proof.name)
+            whole = still.disk_copied()
+            if not there(None, proof.name):
+                raise CheckpointUnavailable(
+                    "The computer's disk could not be saved, so nothing was."
+                )
+        except BaseException as error:
+            self._remember_loose(proof.name)
+            if isinstance(error, save_hold.NotHeld):
+                raise CheckpointUnavailable(str(error)) from None
+            raise
+        return proof, whole
+
+
+
+    def _loose(self) -> list[str]:
+        try:
+            names = _small_json(self._root / _LOOSE) or []
+            return [one for one in names if _OWN_SNAPSHOT.fullmatch(one)]
+        except (OSError, RuntimeError, TypeError, ValueError):
+            return []
+
+    def _remember_loose(self, name: str) -> None:
+        with suppress(OSError):
+            self._backend._write_json(self._root / _LOOSE, [*self._loose()[-20:], name])
+
+    def _undo_snapshot(self, proof) -> None:
+        """No checkpoint came of it. If even that is not known, it stays (`leftovers`)."""
+        with suppress(Exception):
+            if proof.drop is not None and proof.name not in self._named_snapshots():
+                proof.drop()
+
     def _baseline(self) -> Settings:
 
 
@@ -857,13 +1200,15 @@ class OwnerCheckpoints:
             self._backend._child(self._life, rel)
         return Settings(data_dir=self._life / "data", world_dir=self._life / "world")
 
-    def _save_reserved(self, stage, name, proof, settings, seen) -> SavedCheckpoint:
+    def _save_reserved(
+        self, stage, name, proof, check_cut, still=None, whole=None
+    ) -> SavedCheckpoint:
         if self._world == "vm":
             if type(proof) is not VerifiedSnapshot:
                 raise CheckpointUnavailable("A verified stopped disk snapshot is required.")
             proof.check(self._life)
-            self._check_cut(settings, seen)
-        result = self._capture(stage, name, proof)
+            check_cut()
+        result = self._capture(stage, name, proof, still, whole)
         manifest = stage / "checkpoint" / self._backend.MANIFEST
         receipt = {
             "destination": self._destination,
@@ -873,7 +1218,8 @@ class OwnerCheckpoints:
         self._backend._write_json(stage / "receipt.json", receipt)
         if proof is not None:
             proof.check(self._life)
-        self._check_cut(settings, seen)
+        check_cut()
+        checkpoint_load.settle(stage)
         prefix = int(result.made_ts * 1_000_000)
         _publish(stage, self._root / f"{prefix:020d}-{result.checkpoint_id}")
         return result
@@ -888,6 +1234,204 @@ class OwnerCheckpoints:
         a saved point it goes on with that model as it is set up now. `profiles`: the settings of
         each model in the list."""
         self._profiles = profiles
+
+    def settings_go_through(self, saving: Callable) -> None:
+        """`saving(raw)`: the host's list of runs follows a change of the run's settings file made
+        inside this block."""
+        self._saving = saving
+
+
+
+    def load(self, checkpoint_id: str, name: str, *, say=_quiet, called_off=_quiet) -> Loaded:
+        """The run goes back to this checkpoint, whole, or stays as it is. `say(words, done, of)`:
+        what is being done. `called_off()` raises CalledOff when the owner wants to stop it."""
+        with _private():
+            self._source()
+            say("Checking the checkpoint")
+            chosen = self._loadable(checkpoint_id, name)
+            say("Saving the run as it is now")
+            before = self._save_the_present(chosen)
+            self._went_back = False
+            settings = self._baseline()
+            seen = self._backend._marks(settings)
+            try:
+                called_off()
+                with LifeLock(self._lock, wait=0):
+                    self._clear_unused()
+                    stage = Path(tempfile.mkdtemp(prefix=checkpoint_load.STAGE, dir=self._root))
+                    try:
+                        self._go_back(chosen, before, stage, settings, seen, say, called_off)
+                    finally:
+                        if not checkpoint_load.pending(self._life):
+                            self._clear_unused()
+            except Exception:
+                if not (self._went_back or checkpoint_load.pending(self._life)):
+                    self._not_loaded(before)
+                raise
+            return Loaded(chosen, before)
+
+    def _save_the_present(self, chosen: SavedCheckpoint) -> SavedCheckpoint:
+        try:
+            return self.save(f"Before loading {chosen.name}"[:NAME_LIMIT].strip())
+        except PublishedCheckpointError as error:
+            return error.checkpoint
+        except CheckpointError as error:
+            raise CheckpointUnavailable(
+                f"The run as it is now could not be saved first. {error} Nothing was changed. If "
+                "it has a computer, see that no computer of a run is on, then try again."
+            ) from None
+
+    def _not_loaded(self, before: SavedCheckpoint) -> None:
+        """Nothing was changed, so the checkpoint made for the way back is of no use."""
+        with suppress(CheckpointError):
+            size = self._about(self._chosen(before.checkpoint_id)).get("bytes")
+            self.remove(before.checkpoint_id, before.name, size, needed=lambda _key: False)
+
+    def _loadable(self, checkpoint_id: str, name: str) -> SavedCheckpoint:
+        """The checkpoint, when both its halves are there and of this run. Quick: the files
+        themselves are checked when they are laid ready."""
+        folder = self._chosen(checkpoint_id)
+        try:
+            saved = self._receipt(folder, verify=True)
+            snapshot = self._snapshot_name(folder)
+        except CheckpointIncompatible:
+            raise CheckpointIncompatible(
+                "This checkpoint was made by an earlier version that did not record what is needed "
+                "to check it. Nothing was changed."
+            ) from None
+        except _UNREAD:
+            raise CheckpointUnavailable(
+                "This checkpoint is damaged: its own record cannot be read or was changed. "
+                "Nothing was changed."
+            ) from None
+        if saved.name != name:
+            raise CheckpointConflict("This checkpoint was renamed in another window.")
+        if saved.world != self._world or (snapshot is None) != (self._world == "none"):
+            raise CheckpointIncompatible(
+                "This checkpoint does not fit this run. Nothing was changed."
+            )
+        if self._world == "vm":
+            self._other_half(snapshot)
+        return saved
+
+    def _other_half(self, snapshot: str) -> None:
+        if self._disk is None:
+            raise CheckpointUnavailable(
+                "The computer of this run is not set up here as it should be, so the checkpoint "
+                "cannot be loaded. Nothing was changed."
+            )
+        there = self._disk.snapshots()
+        if there is None:
+            raise CheckpointUnavailable(
+                "The disk of the run's computer could not be read. Nothing was changed."
+            )
+        if snapshot not in there:
+            raise CheckpointIncompatible(
+                "Half of this checkpoint is missing: the disk of the run's computer does not have "
+                "its copy any more. Nothing was changed."
+            )
+
+    def _go_back(self, chosen, before, stage, settings, seen, say, called_off) -> None:
+        source = self._chosen(chosen.checkpoint_id) / "checkpoint"
+        say("Laying the files of that moment ready")
+        made = self._lay_ready(source, chosen, stage)
+        called_off()
+        with self._beside(made["disk"]["snapshot"], say, called_off) as take_disk:
+            if self._receipt(source.parent, verify=True) != chosen:
+                raise CheckpointConflict("The selected checkpoint has changed.")
+            self._check_cut(settings, seen)
+            called_off()
+            say("Taking the run back")
+
+            with LifeLock(self._life / "data" / "harness.lock", wait=0):
+                mark = {
+                    "format": 1,
+                    "checkpoint_id": chosen.checkpoint_id,
+                    "before_id": before.checkpoint_id,
+                    "stage": str(stage),
+                    "disk": made["disk"]["snapshot"],
+                    "archive": made["archive"],
+                    "files": checkpoint_load.named(made["files"]),
+                }
+                checkpoint_load.write_mark(self._life, mark)
+                self._finish(take_disk)
+
+    def _lay_ready(self, source: Path, chosen: SavedCheckpoint, stage: Path) -> dict:
+        cp, run = self._backend, stage / "run"
+        try:
+            made = cp.read_manifest(source)
+            whole = (
+                made["life_folder"] == str(self._life)
+                and made["world"] == chosen.world
+                and made["made_ts"] == chosen.made_ts
+                and made["archive"]["highest_item"] == chosen.highest_item
+                and cp.check(source, scratch=stage)[0] is True
+                and not cp.put_back(source, run, made)
+            )
+        except (cp.CheckpointError, *_UNREAD):
+            whole = False
+        if not whole:
+            raise CheckpointUnavailable(
+                "This checkpoint is damaged or incomplete, or there is no room for its files. "
+                "Nothing was changed."
+            )
+        own_id = run_disks.RUN_ID
+        if self._world == "vm" and run_disks.id_of(run) != run_disks.id_of(self._life):
+            raise CheckpointIncompatible(f"{own_id} differs: this is another run's checkpoint.")
+        if life_settings(run, for_start=True).world != self._world:
+            raise CheckpointIncompatible("This checkpoint does not fit this run.")
+        if startguard.build_refusal(run):
+            raise CheckpointIncompatible(
+                "This checkpoint was made by a newer version of the program. Nothing was changed."
+            )
+        if checkpoint_load.misfit(self._life, run, cp.DATABASES):
+            raise CheckpointIncompatible("This checkpoint does not fit the run's archive.")
+        checkpoint_load.settle(stage)
+        return made
+
+    def _beside(self, snapshot: str | None, say, called_off):
+        if snapshot is None:
+            return nullcontext(lambda: True)
+        return self._disk.beside(self._life, snapshot, say, called_off)
+
+    @staticmethod
+    def _stays(rel: str) -> bool:
+        return rel not in _GOES_BACK and bool(rel in _LEFT_BEHIND or _LEFT_NAMES.fullmatch(rel))
+
+    def _finish(self, take_disk) -> dict:
+        loading = checkpoint_load.Loading(self._life, self._backend, self._stays, self._saving)
+        try:
+            mark = loading.finish(take_disk)
+            said = {"checkpoint": mark["checkpoint_id"], "before": mark["before_id"]}
+            owner_log(self._owner_log, "checkpoint_loaded", **said)
+            loading.done(mark)
+            self._went_back = True
+        except (checkpoint_load.LoadUnfinished, *_UNREAD) as error:
+            why = f" {error}" if isinstance(error, checkpoint_load.LoadUnfinished) else ""
+            raise LoadNotFinished(
+                "The checkpoint is being loaded, but that could not be finished yet." + why
+            ) from None
+        return mark
+
+    def finish_loading(self) -> bool:
+        """Whether a load that was broken off after its turning point was finished now. Before that
+        point nothing had changed, and only what was laid ready is cleared away."""
+        with _private():
+            _identity(self._lock, optional=True)
+            with LifeLock(self._lock, wait=0):
+                if not checkpoint_load.pending(self._life):
+                    self._clear_unused()
+                    return False
+                with LifeLock(self._life / "data" / "harness.lock", wait=0):
+                    here = self._disk
+                    self._finish(here.take_beside if here else lambda: self._world != "vm")
+                return True
+
+    def _clear_unused(self) -> None:
+        for left in self._root.glob(checkpoint_load.STAGE + "*"):
+            shutil.rmtree(left, ignore_errors=True)
+        if self._disk:
+            self._disk.clear_beside()
 
     def enable_siblings(self, directory: Path) -> None:
         """Only after host registry verification, before serving any requests."""
@@ -1002,7 +1546,7 @@ class OwnerCheckpoints:
             text = (source / LIFE_FILE).read_bytes().decode()
             return returned_settings.taken(text, self._profiles())
 
-    def _capture(self, stage: Path, name: str, proof: VerifiedSnapshot | None) -> SavedCheckpoint:
+    def _capture(self, stage: Path, name: str, proof, still, whole) -> SavedCheckpoint:
         cp = self._backend
         life = self._life
         captured = cp.take(
@@ -1013,6 +1557,8 @@ class OwnerCheckpoints:
             snapshot_name=proof.name if proof else None,
             run=_no_command,
             with_model_state=True,
+            **({"still": still.stands, "copied": still.release} if still else {}),
+            disk_held=whole,
         )
         if captured.parent != stage or not _identity(captured, directory=True):
             raise CheckpointUnavailable("Unexpected checkpoint storage.")

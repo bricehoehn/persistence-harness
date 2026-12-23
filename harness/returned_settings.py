@@ -11,12 +11,12 @@ import os
 import re
 import tomllib
 from dataclasses import fields
-from pathlib import PureWindowsPath
+from pathlib import Path, PureWindowsPath
 
 from . import context_limits, place
 from .config import Settings
 from .life_folder import _toml
-from .model_choices import _tuning
+from .model_choices import ModelChoiceError, _tuning, strata_sized
 from .run_draft import COMMUNICATION
 from .run_options import RunOptions
 
@@ -28,7 +28,10 @@ _LINE = re.compile(r"\s*([A-Za-z0-9_-]+)\s*=")
 _PLAIN = {
     "lock_settings",
     "max_sleep_seconds",
-    *COMMUNICATION["first_message"],
+    "context_size_hidden",
+    "contexts_unsaid",
+    "voluntary_handover",
+    *(name for way in COMMUNICATION.values() for name in way),
     "auto_context",
     "opening_sha256",
     "tool_policy",
@@ -85,13 +88,14 @@ def taken(text: str, profiles: list[dict], own: dict | None = None) -> tuple[str
     if not fits:
         name = PureWindowsPath(str(values.get("model_file") or _get(values, "model"))).name
         raise NotUsed(
-            f'This run works with the model "{name}", which is not set up on this PC. Add it with '
-            '"Add or repair" in Settings, then try again. Nothing was made.'
+            f'This run works with the model "{name}", which is not set up on this PC. Add it '
+            "under Run Management, Models, then try again. Nothing was made."
         )
 
     entry = min(
         fits, key=lambda one: (_engine_of(one) != _engine_of(values), len(_differing(values, one)))
     )
+    entry = _as_large(entry, values.get("context_tokens"))
     changed = _differing(values, entry)
     if changed and _get(entry, "strata_config"):
         raise NotUsed(
@@ -101,9 +105,22 @@ def taken(text: str, profiles: list[dict], own: dict | None = None) -> tuple[str
     plain = entry | (own or {"world": "none"})
     for name, value in values.items():
         as_here = name in plain and plain[name] == value
+        if name == "line_role" and name not in plain:
+            as_here = value == "program" and values.get("mail_delivery") == "shown"
         if not (as_here or name in STARTED_WITH or name in _PLAIN):
             raise _odd(name)
     return _with(text, values, entry, changed), entry, changed
+
+
+def _as_large(entry: dict, context) -> dict:
+    """A run of a Strata model may have chosen another size: then it has its own settings file."""
+    if not _get(entry, "strata_config") or context in (None, entry.get("context_tokens")):
+        return entry
+    try:
+        path, digest = strata_sized(Path(entry["strata_config"]), context)
+    except ModelChoiceError:
+        return entry
+    return entry | {"strata_config": str(path), "strata_sha256": digest}
 
 
 def _with(text: str, values: dict, entry: dict, changed: set[str]) -> str:

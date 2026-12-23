@@ -13,10 +13,12 @@ import signal
 import sqlite3
 import threading
 import time
+from pathlib import Path
 from typing import Callable, Optional, Protocol
 
 from . import archive as A
-from . import background, clear_stop, machine_start, mailbox, naming, wake
+from . import background, checkpoint_load, clear_stop, machine_start, mailbox, naming, save_hold, wake
+from .file_carrier import Carrier, clear_unnamed
 from .indexer import OUTSIDE_CALLS, STATE_FILE as INDEXING_FILE, Indexer
 from .archive import Archive
 from .config import Settings
@@ -25,6 +27,7 @@ from .control import (
     AlertSnapshot,
     clear_alerts,
     Control,
+    held_retry,
     host_log,
     write_alert,
 )
@@ -39,11 +42,11 @@ from .model_state import ModelState
 from .notes import UNREADABLE_NOTES, VIA_OUTSIDE, NotesFile
 from .search import Searcher
 from .store import Store
-from .tools import ToolBox
+from .tools import ToolBox, ToolResult
 from .usage import UsageLog
 from .world.files import FilesUnavailable, FilesUnreadable
 
-from .actions import CUT_CALLS_KEY, INTERRUPTED, Actions
+from .actions import CUT_CALLS_KEY, ENDED_UNSEEN, INTERRUPTED, Actions
 from .world import runs as machine_runs
 from .world.runs import START_ACT_SECONDS, STOP_ACT_SECONDS
 from .outages import CANNOT_RUN, OUTAGE, Outages
@@ -172,6 +175,8 @@ def _disk_held(harness) -> bool:
 class Harness(Turnover, Replies, Outages, Actions, Waiting, StateKeeping, Posting):
     """One life's loop. Its parts are in turnover, replies, outages, actions,
     waiting and state_keeping; what is here runs the steps and holds what they share."""
+
+    carrier: Optional[Carrier] = None
 
     def __init__(self, settings: Settings, store: Store, archive: Archive, searcher: Searcher,
                  notes: NotesFile, journal: Journal, usage: UsageLog, model: ModelClient,
@@ -364,6 +369,9 @@ class Harness(Turnover, Replies, Outages, Actions, Waiting, StateKeeping, Postin
             if self.watch_checks is not None:
                 self.watch_checks.start()
             self._post_service_start()
+            if self.carrier is not None:
+                clear_unnamed(self.s, self.db)
+                self.carrier.start()
             if self.indexer is not None:
 
                 self.indexer.disk_held = self.pressure.index_disk_held if self.pressure else None
@@ -537,6 +545,10 @@ class Harness(Turnover, Replies, Outages, Actions, Waiting, StateKeeping, Postin
         again = self.store.get("started_again")
 
 
+        went_back = self.s.data_dir / Path(checkpoint_load.WENT_BACK).name
+        loaded = not again and went_back.is_file()
+
+
         told = len(self.store.get("notices", []))
         held = self.store.get(PC_HOLD_KEY) if self.s.stop_length_exact else None
         began = (
@@ -560,7 +572,7 @@ class Harness(Turnover, Replies, Outages, Actions, Waiting, StateKeeping, Postin
         prior = self.store.get("machine_at_start")
         restarted = (
             self._machine_restarted(machine, prior, last, now)
-            if not again and shown_at is not None
+            if not again and not loaded and shown_at is not None
             else None
         )
 
@@ -572,6 +584,8 @@ class Harness(Turnover, Replies, Outages, Actions, Waiting, StateKeeping, Postin
                 self._notice(_restart_notice(again.get("ended_ts"), shown_at))
                 self.store.set("started_again", None)
                 self._system_item(STARTED_AGAIN)
+            elif loaded:
+                self._end_calls_of_before()
             elif self.store.get("alive"):
                 if self._held_note(shown_at):
                     pass
@@ -631,9 +645,11 @@ class Harness(Turnover, Replies, Outages, Actions, Waiting, StateKeeping, Postin
 
 
             self._stop_line = None
-            if self.s.stop_length_to_ready and not again and not self.s.stop_reasons \
+            if self.s.stop_length_to_ready and not again and not loaded and not self.s.stop_reasons \
                     and isinstance(began, (int, float)):
                 self._stop_line = self._stop_line_at(told, held, began, shown_at)
+        with contextlib.suppress(OSError):
+            held_retry(lambda: went_back.unlink(missing_ok=True))
 
         self._round_owed = bool(self.s.files_record)
 
@@ -642,6 +658,7 @@ class Harness(Turnover, Replies, Outages, Actions, Waiting, StateKeeping, Postin
 
 
         self._end_cut_runs("start")
+        background.start(self)
         self.model_state.tidy()
         posted = mailbox.post_unposted(self.s, self.store, self.archive)
         if posted:
@@ -667,6 +684,17 @@ class Harness(Turnover, Replies, Outages, Actions, Waiting, StateKeeping, Postin
         else:
             self._model_checked = True
             self.report(f"model checked: {json.dumps(stamp, ensure_ascii=False)}")
+
+    def _end_calls_of_before(self) -> None:
+        """After a checkpoint was loaded: what was still running at that moment does not run any more.
+        Its result says so, and nothing of why. Call inside a transaction."""
+        ended = ToolResult(ENDED_UNSEEN, is_error=True)
+        self.db.execute(
+            "UPDATE tool_runs SET status='interrupted', finished_ts=?, result=? "
+            "WHERE status='started'",
+            (self.clock(), json.dumps(vars(ended))),
+        )
+        self.store.set(CUT_CALLS_KEY, None)
 
     def _machine_start(self) -> machine_start.Qemu | None:
         """Read the recorded process for the restart line. A failed look never blocks startup."""
@@ -1007,6 +1035,8 @@ class Harness(Turnover, Replies, Outages, Actions, Waiting, StateKeeping, Postin
     def _prepare_shutdown(self, clean: bool) -> None:
         """Stop background work and write the stop records while the server is still up."""
         self._post_service_end()
+        if self.carrier is not None:
+            self.carrier.end()
         if self.indexer is not None:
             self.indexer.close(wait=0)
         if not self.store.failed:
@@ -1249,6 +1279,7 @@ class Harness(Turnover, Replies, Outages, Actions, Waiting, StateKeeping, Postin
             return "held"
         if self._storage_hold():
             return "stored"
+        save_hold.hold(self)
         self._short_stop_ended()
         if not self.store.get("unreachable_since") and not self.store.get("outage_since"):
             self.live.state("processing")

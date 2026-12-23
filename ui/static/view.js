@@ -68,4 +68,4 @@ async function look() {
 }
 
 document.addEventListener("visibilitychange", () => { if (!document.hidden) look(); });
-look();
+if (!globalThis.Whole?.missing) look();

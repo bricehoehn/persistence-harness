@@ -5,7 +5,9 @@ the model's thinking and leaves the model's machine running with its way out ope
     the model's thinking   running | stopping | stopped | unknown
     the model's machine    running | frozen | suspended | off | unknown   (none: no machine;
                    suspended: the guest suspended itself and can wake by itself)
-    the model's internet   open | down | cut | unknown          (none: a life with no machine;
+    the model's internet   open | switched off | down | cut | unknown   (none: a life with no
+                   machine; switched off: by the owner (internet_switch): the proxy runs and refuses
+                   everything. No fault, and not "cut": a stop still has to end the proxy;
                    down: the egress proxy runs, but its ssh tunnel to the model's machine is not up,
                    so nothing passes until the proxy has started it again)
 
@@ -37,8 +39,10 @@ STATUS_SECONDS = 1.0
 
 THINKING = ("running", "stopping", "stopped", "unknown")
 MACHINE = ("running", "frozen", "suspended", "off", "unknown", "none")
-INTERNET = ("open", "down", "cut", "unknown", "none")
-_ENDED = ("stopped", "frozen", "off", "cut", "none")
+SWITCHED_OFF = "switched off"
+INTERNET = ("open", SWITCHED_OFF, "down", "cut", "unknown", "none")
+
+_CALM = ("stopped", "frozen", "off", "cut", "none", SWITCHED_OFF)
 
 TUNNEL_LOOK_BYTES = 4 * 2**20
 TUNNEL_LOOK_CHUNK = 64 * 1024
@@ -286,12 +290,17 @@ def internet(vm: Optional["power.VmPaths"], *, thorough: bool = True) -> Fact:
 
 def _with_tunnel(vm: "power.VmPaths", fact: Fact,
                  look: Optional[Callable[[int], tuple]] = None) -> Fact:
-    """An "open" internet whose proxy's ssh tunnel to the model's machine is down (`tunnel_down`)
-    told as "down": nothing passes then, whatever the proxy on the PC does. Anything else as it
-    is. Never raises."""
+    """An "open" internet that the owner has switched off told as SWITCHED_OFF, and one whose
+    proxy's ssh tunnel to the model's machine is down (`tunnel_down`) as "down": nothing passes
+    then, whatever the proxy on the PC does. Anything else as it is. Never raises."""
     if fact.value != "open":
         return fact
     try:
+        from .internet_switch import switched_off
+
+        if switched_off(vm):
+            return Fact(fact.name, SWITCHED_OFF,
+                        f"by you: its proxy runs and refuses everything; {fact.detail}")
         why = tunnel_down(vm.root / "logs" / "egress", look)
     except Exception:
         return Fact(fact.name, "unknown", f"{fact.detail}, tunnel status not known")
@@ -406,7 +415,7 @@ def gather(s: Settings, *, thorough: bool = True, lock: Optional[bool] = None,
     if doubt := power.place_doubt(vm):
 
         found = (
-            Fact(f.name, "unknown", f"{doubt}; {f.detail}") if f.value in _ENDED else f
+            Fact(f.name, "unknown", f"{doubt}; {f.detail}") if f.value in _CALM else f
             for f in found
         )
     return Facts(*found, separate_shutdown=vm is not None and vm.scripts is None)
@@ -483,6 +492,16 @@ CONTROLS = {
 }
 
 
+_WITH_INTERNET = {"open": "with its way out to the internet open",
+                  SWITCHED_OFF: "with its internet switched off"}
+LEFT_ON = tuple(_WITH_INTERNET)
+
+
+def left_on(kind: str, internet_now: str) -> str:
+    """What this stop leaves on by design, with the internet as it is."""
+    return CONTROLS[kind][2].replace(_WITH_INTERNET["open"], _WITH_INTERNET[internet_now])
+
+
 def kept(kind: str, f: Facts) -> bool:
     """Whether the facts are what the control promises."""
     if f.thinking.value != "stopped":
@@ -511,6 +530,8 @@ def after_control(kind: str, f: Facts, *, failed: Sequence[str] = (),
         active.append("the model's machine (suspended: it can wake by itself)")
     if f.internet.value == "open":
         active.append("the model's way out to the internet (open)")
+    if f.internet.value == SWITCHED_OFF:
+        active.append("the proxy of the model's internet (switched off: it lets nothing out)")
     if f.internet.value == "down":
         active.append("the model's way out to the internet (down for now: its proxy runs and starts "
                       "its tunnel again by itself)")
@@ -531,7 +552,7 @@ def after_control(kind: str, f: Facts, *, failed: Sequence[str] = (),
         by_design
         and f.thinking.value == "stopped"
         and f.machine.value == "running"
-        and f.internet.value == "open"
+        and f.internet.value in LEFT_ON
     ):
-        line += f" By design, {by_design}" + f.shutdown_advice(status=False)
+        line += f" By design, {left_on(kind, f.internet.value)}" + f.shutdown_advice(status=False)
     return out + [line]

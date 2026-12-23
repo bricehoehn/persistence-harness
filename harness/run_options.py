@@ -72,11 +72,8 @@ def _context_fields(s: Settings):
     if not s.auto_context or s.handover != "staged":
         return set()
     context = set(CONTEXT_OPTIONS)
-    if (
-        s.inference != "managed"
-        or getattr(s, "strata_config", None) is not None
-        or PureWindowsPath(s.server_program).name not in ("llama-server", "llama-server.exe")
-    ):
+    llama = PureWindowsPath(s.server_program).name in ("llama-server", "llama-server.exe")
+    if s.inference != "managed" or not (llama or getattr(s, "strata_config", None)):
         context.remove("context_tokens")
     if s.external_inference:
         context.remove("notes_max_tokens")

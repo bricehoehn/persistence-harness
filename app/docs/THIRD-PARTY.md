@@ -89,6 +89,15 @@ terms. Setup shows each with its source and licence before anything is loaded.
 | Debian, with XFCE, Firefox ESR and other programs | 13.8.0 | various free licences: https://www.debian.org/legal/licenses/ |
 | Microsoft Visual C++ runtime, only if missing | newest 14.x | Microsoft: https://visualstudio.microsoft.com/license-terms/vs2022-cruntime/ |
 
+Only if you add a speech model for dictation:
+
+| Part | Version | Licence |
+|---|---|---|
+| transcribe.cpp (speech program), handy-computer | 0.6.0 | MIT: https://github.com/handy-computer/transcribe.cpp/blob/v0.6.0/LICENSE |
+| Cohere Transcribe 2.0, converted by handy-computer | revision c5ee570b | Apache-2.0 |
+| Cohere Transcribe 2.0 Nano, converted by handy-computer | revision e964315c | Apache-2.0 |
+| Whisper large-v3-turbo, OpenAI, converted by handy-computer | revision 18ada752 | MIT |
+
 ## You may also need
 
 Windows features (Windows Hypervisor Platform, OpenSSH Client) and your graphics

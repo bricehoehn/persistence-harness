@@ -65,7 +65,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional, Sequence
 
-from . import place
+from . import checkpoint_load, place
 from .naming import OLD_FOLDER, SAVED
 from .store import BUSY_TIMEOUT_SECONDS, Store
 
@@ -75,6 +75,10 @@ RECORD_KEY = "ran_with_build"
 PERMISSION_FILE = "start-older-build.json"
 USED_KEY = "start_older_build_used"
 START_MARK = "life-started"
+HALF_LOADED = (
+    "a checkpoint of this run was being loaded when that was broken off. Open the run in the "
+    "program: it finishes that first."
+)
 MEDIUM = 0x2000
 _LEVELS = {0x0: "untrusted", 0x1000: "low", 0x2000: "medium", 0x2100: "medium plus",
            0x3000: "high", 0x4000: "system", 0x5000: "protected process"}
@@ -479,8 +483,11 @@ def _setup_file(path: Path, parent: str) -> bool:
     name = path.name.lower()
     if parent in ("", "mailbox") and idle_backup_check(path):
         return True
+    if (parent, name) == ("mailbox", "message-ids.jsonl"):
+        return True
     if parent == "mailbox/in":
-        return name.endswith(".md") or (name.startswith(".") and name.endswith((".claim", ".tmp")))
+        beside = (".claim", ".tmp", ".now")
+        return name.endswith(".md") or (name.startswith(".") and name.endswith(beside))
     if parent:
 
         return (parent, name) in {("backups", "life.txt"), ("machine-files", "record.lock")}
@@ -505,7 +512,11 @@ def _setup_directory(folder: Path, parent: str) -> bool:
         return False
     if not parent and name == "control":
         return True
-    if parent == "mailbox/in" and name.endswith((".md.pictures", ".tmp")):
+    if parent == "mailbox/in" and name.endswith((".md.pictures", ".md.files", ".tmp")):
+        return True
+    if parent == "mailbox" and name == "uploads":
+        return True
+    if (parent, name) == ("mailbox/in", "withdrawn"):
         return True
     key = f"{parent}/{name}" if parent else name
     if key in {"mailbox", "mailbox/in", "machine-files", "backups"}:
@@ -886,6 +897,8 @@ def start_refused(folder: Path, *, rights: bool = True) -> str:
         refused = elevated_refusal()
         if refused:
             return refused
+    if checkpoint_load.pending(Path(folder)):
+        return "The model was not started: " + HALF_LOADED
     refused = build_refusal(folder)
     if refused:
         return refused

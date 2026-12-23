@@ -758,6 +758,20 @@ def _own_disk(s, vm):
     return ""
 
 
+def _internet(s, vm, say):
+    """The machine's switch follows this run's choice before anything of the machine starts."""
+    from . import internet_switch
+
+    try:
+        said = internet_switch.carry(vm.root, s.data_dir.parent)
+    except internet_switch.SwitchError as error:
+        say(str(error))
+        return False
+    if said:
+        say(said)
+    return True
+
+
 def _machine_start(s, vm, began, say):
     """The existing machine script and rollback, inside the same lock as authorization."""
     from . import power
@@ -775,6 +789,8 @@ def _machine_start(s, vm, began, say):
         problem = "Part of the machine may still be running from an earlier start."
     if problem := problem or _own_disk(s, vm):
         say(problem)
+        return False
+    if not _internet(s, vm, say):
         return False
     window = os.urandom(16).hex()
     ok, why = power.authorize_locked(s, vm, began, window)
@@ -810,6 +826,8 @@ def _prepare_reuse(s, vm, began, say):
         or power.stop_marks(s, vm) != (None, None)
     ):
         say("The last start of the machine could not be checked.")
+        return False
+    if not _internet(s, vm, say):
         return False
     (vm.run / "shown-timezone.txt").write_text(s.shown_timezone, encoding="ascii")
     for line in found_lines(s):

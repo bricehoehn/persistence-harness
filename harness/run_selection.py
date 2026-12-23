@@ -9,16 +9,17 @@ import hashlib
 import re
 import secrets
 import sqlite3
+import time
 import tomllib
 from collections.abc import Callable
 from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import backup_places, run_disks
+from . import backup_places, internet_switch, run_disks
 from .config import OLD_DOOR_KEYS, Settings, door_of_old
 from .fixture_targets import direct
-from .life_folder import LIFE_FILE, OPENING_FILE, _strata_digest
+from .life_folder import LIFE_FILE, OPENING_FILE, LifeError, _strata_digest
 from .machine_profile import MachineProfile
 from .model_choices import ModelChoiceError, ModelChoices
 from .owner_checkpoints import _held, _storage
@@ -26,13 +27,14 @@ from .prompt_library import TEXT_BYTES, PromptLibrary
 from .run_draft import (
     COMMUNICATION,
     PAGE_LIMIT,
+    PAUSE_RANGE,
     DraftError,
     DraftStore,
     DraftValues,
     RunDraft,
     _insert,
 )
-from .run_library import _identity, _route
+from .run_library import _identity, _route, check_store
 from .run_machine import RunMachine
 from .run_options import RunOptions
 from .run_prepare import (
@@ -46,6 +48,7 @@ from .run_prepare import (
     _settings_text,
 )
 from .tool_policy import ToolPolicy
+from .trash import overdue, stamped
 from .world.clean import defuse_special_tokens
 
 _KEY = re.compile("[0-9a-f]{32}")
@@ -93,6 +96,18 @@ class RegisteredRun:
 
 
 @dataclass(frozen=True)
+class Listed:
+    """A run for the owner's list: where it lies, and how it stands with the trash. `deleting`: it
+    is being deleted for good, which goes on until all of it is gone. `problem`: what holds it up."""
+
+    run: RegisteredRun
+    folder: Path
+    trashed_at: float | None = None
+    deleting: bool = False
+    problem: str = ""
+
+
+@dataclass(frozen=True)
 class DiscardTo:
     """Explicit confirmation to move the current managed run to Trash on switch."""
 
@@ -120,8 +135,6 @@ def _label(name: str, description: str = "") -> None:
         DraftValues(name, description)
     except DraftError:
         raise SelectionError("Invalid run name or description.") from None
-    if not name.isprintable():
-        raise SelectionError("Invalid run name.")
 
 
 def _upgrade(db):
@@ -312,6 +325,11 @@ def _inspect(folder: Path, *, stopped: bool, registration=None, machine=None):
     return signature, _digest(archive) if archive else None, profile, opening, binding, raw
 
 
+def _size(profile: dict) -> MachineProfile | None:
+    table = profile.get("machine_profile")
+    return None if table is None else MachineProfile.from_table(table)
+
+
 def _communication(profile: dict) -> str:
     """Project only the supported door from the exact, verified portable profile."""
     if any(type(profile[key]) is not bool for key in OLD_DOOR_KEYS if key in profile):
@@ -403,11 +421,13 @@ def _check_choice(db, current_id, version, target_id):
         raise SelectionConflict("The current run selection has changed.")
 
 
-def _managed(db, key, revision, *, trashed=False):
+def _managed(db, key, revision, *, trashed=False, first=False):
+    """`first`: also the first run, which only the application made itself and may take away."""
     if type(revision) is not int or not 1 <= revision < 2**53:
         raise SelectionError("Invalid run revision.")
     row = _metadata(db, key)
-    if row.revision != revision or row.trashed != trashed or row.kind not in _PREFIX:
+    movable = row.kind in _PREFIX or first
+    if row.revision != revision or row.trashed != trashed or not movable:
         raise SelectionConflict("This run cannot be moved.")
     return row
 
@@ -418,7 +438,19 @@ def _move(db, row):
         (not row.trashed, row.run_id, row.revision),
     ).rowcount:
         raise SelectionConflict("The run has changed.")
+    if row.trashed:
+        db.execute("DELETE FROM trash WHERE run_key=?", (row.run_id,))
+    else:
+        db.execute(
+            "INSERT OR REPLACE INTO trash VALUES (?,?,0,'',NULL)",
+            (row.run_id, stamped(db, time.time())),
+        )
     return _metadata(db, row.run_id)
+
+
+def _not_deleting(db, key) -> None:
+    if db.execute("SELECT 1 FROM trash WHERE run_key=? AND deleting=1", (key,)).fetchone():
+        raise SelectionConflict("This run is being deleted.")
 
 
 def _discard_source(db, current_id, discard):
@@ -439,6 +471,8 @@ def _place_for_copies(folder: Path, name: str) -> None:
 class RunSelection:
     """Supply initialize_as only when naming the initial run at first provisioning."""
 
+    _application = False
+    _look_at_chosen = True
     _machine: RunMachine | None = None
     _approved_first: str | None = None
     _registered_text: Callable | None = None
@@ -451,14 +485,18 @@ class RunSelection:
         *,
         approved_first=None,
         registered_text=None,
+        look_at_chosen=True,
         **runs,
     ):
         """For the installed application, whose runs may have its machine. `approved_first`: as in
         _Registration. `registered_text`(kind, run_id, raw): the settings that this run was
-        registered with, made again from the choices kept for it, or None (_mend)."""
+        registered with, made again from the choices kept for it, or None (_mend). `look_at_chosen`
+        False: also when the chosen run cannot be opened, to choose another one (choose_beside)."""
         service = cls.__new__(cls)
+        service._application = True
         service._machine, service._approved_first = machine, approved_first
         service._registered_text = registered_text
+        service._look_at_chosen = look_at_chosen
         service.__init__(directory, **runs)
         return service
 
@@ -511,12 +549,19 @@ class RunSelection:
                 "CREATE TABLE IF NOT EXISTS settings_saves "
                 "(run_key TEXT PRIMARY KEY, contents TEXT NOT NULL)"
             )
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS trash (run_key TEXT PRIMARY KEY, trashed_at REAL, "
+                "deleting INTEGER NOT NULL, problem TEXT NOT NULL, found_due REAL)"
+            )
             if initialize_as is None and self._registered_text is not None:
                 self._mend(db)
             (initial_id,) = db.execute("SELECT run_id FROM choices WHERE version=1").fetchone()
             selected = _current(db).run_id
-            self._resolve(db, initial_id, selected, stopped=False)
-            if selected != initial_id:
+
+
+            if not self._application:
+                self._resolve(db, initial_id, selected, stopped=False)
+            if self._look_at_chosen and (self._application or selected != initial_id):
                 self._resolve(db, selected, selected, stopped=False)
         if initialize_as is not None:
             _place_for_copies(initial, initialize_as)
@@ -576,8 +621,7 @@ class RunSelection:
                 self._binding = binding
             if self._binding != binding:
                 raise SelectionConflict("The registered storage roots have changed.")
-            for suffix in ("", "-journal", "-wal", "-shm"):
-                _identity(self._path.with_name(self._path.name + suffix), optional=True)
+            check_store(self._path)
             mode = "rwc" if create else "rw"
             with closing(sqlite3.connect(f"{self._path.as_uri()}?mode={mode}", uri=True)) as db, db:
                 if self._store_id is None:
@@ -737,6 +781,86 @@ class RunSelection:
             raise SelectionConflict("A registered archive has changed.")
         return folder, archive, profile, *details
 
+    def listed(self) -> list[Listed]:
+        """Every registered run, the newest first, also in the trash. No folder is looked at."""
+        with self._connect(read=True) as db:
+            current = _current(db).run_id
+            rows = db.execute(_RUN + " ORDER BY r.rowid DESC").fetchall()
+            left = {key: rest for key, *rest in db.execute("SELECT * FROM trash")}
+        found = []
+        for row in rows:
+            run = _registered(row, current)
+            since, deleting, problem, _ = left.get(run.run_id, (None, 0, "", None))
+            folder = self._place_of(run.run_id, run.kind)
+            found.append(Listed(run, folder, since, bool(deleting), problem))
+        return found
+
+    def changed(self, run_id: str) -> str:
+        """Why this run cannot be shown or started as it lies there, or nothing."""
+        try:
+            with self._connect(read=True) as db:
+                self._resolve(db, run_id, _current(db).run_id, stopped=False, pin=False)
+        except RunChanged:
+            return "Its settings were changed outside this program."
+        except SelectionError:
+            return "Its folder is missing, or its files are not as they were."
+        except LifeError as error:
+            return str(error)
+        return ""
+
+    def move(self, run_id: str, revision: int, trashed: bool, *, authorize) -> None:
+        """Into the trash or out of it, also a run that is not as it was registered: no file of it
+        is looked at or changed. Never the run that is open."""
+        with self._connect() as db:
+            if _current(db).run_id == _key(run_id):
+                raise SelectionConflict("The open run cannot be moved to the trash.")
+            row = _managed(db, run_id, revision, trashed=not trashed, first=self._application)
+            _not_deleting(db, run_id)
+            if authorize() is not True:
+                raise SelectionConflict("The run or authorization has changed.")
+            _move(db, row)
+
+    def overdue(self, now: float) -> set[str]:
+        """One look at the trash (trash.py): the runs that are to be deleted now."""
+        with self._connect() as db:
+            return set(overdue(db, "trash", "run_key", now))
+
+    def begin_deletion(self, run_id: str, revision: int, *, authorize) -> None:
+        """From here on it is deleted for good (run_removal). Never the run that is open."""
+        with self._connect() as db:
+            if _current(db).run_id == _key(run_id):
+                raise SelectionConflict("The open run cannot be deleted.")
+            row = _metadata(db, run_id)
+            _managed(db, run_id, revision, trashed=row.trashed, first=self._application)
+            _not_deleting(db, run_id)
+            if authorize() is not True:
+                raise SelectionConflict("The run or authorization has changed.")
+            if not row.trashed:
+                _move(db, row)
+
+            db.execute(
+                "INSERT INTO trash VALUES (?,NULL,1,'',NULL) "
+                "ON CONFLICT(run_key) DO UPDATE SET deleting=1, problem=''",
+                (run_id,),
+            )
+
+    def deletion_problem(self, run_id: str, words: str) -> None:
+        with self._connect() as db:
+            db.execute(
+                "UPDATE trash SET problem=? WHERE run_key=? AND deleting=1", (words, _key(run_id))
+            )
+
+    def forget(self, run_id: str) -> None:
+        """The last step of a deletion: nothing of the run is left."""
+        with self._connect() as db:
+            _key(run_id)
+            if not db.execute(
+                "SELECT 1 FROM trash WHERE run_key=? AND deleting=1", (run_id,)
+            ).fetchone():
+                raise SelectionConflict("This run is not being deleted.")
+            for table in ("trash", "settings_saves", "runs"):
+                db.execute(f"DELETE FROM {table} WHERE run_key=?", (run_id,))
+
     def folders(self) -> dict[str, tuple[str, Path]]:
         """Every registered run by its ID, also one in Trash: its name, and where it lies. Host
         only, and only for looking what is at work: no folder is checked here."""
@@ -749,6 +873,14 @@ class RunSelection:
         with self._connect() as db:
             return self._resolve(db, run_id, _current(db).run_id, stopped=False)[0]
 
+    def described(self, run_id: str):
+        """A verified run as the draft it could have been made of, also when its model is not in
+        the list any more: (values, opening's bytes or None, model's id and revision, options,
+        tool policy)."""
+        with self._connect(read=True) as db:
+            revision = _metadata(db, _key(run_id)).revision
+        return self._copy_source(run_id, revision, any_model=True)
+
     def _copy_source(
         self,
         run_id,
@@ -757,6 +889,7 @@ class RunSelection:
         models: ModelChoices | None = None,
         preparer: RunPreparer | None = None,
         copied: RunDraft | None = None,
+        any_model: bool = False,
     ):
         with self._connect(read=True) as db:
             row = _metadata(db, _key(run_id))
@@ -764,10 +897,10 @@ class RunSelection:
                 raise SelectionError("Invalid run revision.")
             if revision != row.revision:
                 raise SelectionConflict("The run label has changed.")
-            _, _, profile, raw, binding, original = self._resolve(
+            folder, _, profile, raw, binding, original = self._resolve(
                 db, run_id, _current(db).run_id, stopped=False, pin=False
             )
-            if binding[0] is not None:
+            if binding[0] is not None and not any_model:
                 if models is None:
                     raise SelectionIncompatible("The selected model catalog is unavailable.")
                 try:
@@ -790,6 +923,10 @@ class RunSelection:
                         pause,
                         _communication(profile),
                         machine=profile.get("world") == "vm",
+                        size=_size(profile),
+                        context_hidden=profile.get("context_size_hidden", False),
+                        end_early=profile.get("voluntary_handover", False),
+                        internet=profile.get("world") != "vm" or internet_switch.stands(folder),
                     ),
                     raw,
                     binding,
@@ -797,9 +934,7 @@ class RunSelection:
                     policy,
                 )
             except DraftError:
-                raise SelectionIncompatible(
-                    "The pause must be a whole number of minutes from 1 to 60."
-                ) from None
+                raise SelectionIncompatible(PAUSE_RANGE) from None
 
     def copy_settings(
         self,
@@ -859,7 +994,8 @@ class RunSelection:
         with self._connect() as db:
             current_id, version = current
             _check_choice(db, current_id, version, key)
-            row = _managed(db, key, revision, trashed=not trashed)
+            row = _managed(db, key, revision, trashed=not trashed, first=self._application)
+            _not_deleting(db, key)
 
             if not trashed:
                 row = _move(db, row)
@@ -872,6 +1008,27 @@ class RunSelection:
             ):
                 raise SelectionConflict("The run or authorization has changed.")
             return _move(db, row) if trashed else row
+
+    def choose_beside(self, target_id: str, *, authorize) -> None:
+        """Another run instead of the chosen one, only when that one cannot be opened, so that one
+        damaged run does not lock the others out. It stays in the list as it is, and nothing of it
+        is saved. `authorize`: the host attests that nothing of it works."""
+        with self._connect() as db:
+            chosen = _current(db)
+            _check_choice(db, chosen.run_id, chosen.version, target_id)
+            try:
+                self._resolve(db, chosen.run_id, chosen.run_id, stopped=False, pin=False)
+            except (SelectionError, LifeError, OSError, ValueError, RuntimeError):
+                pass
+            else:
+                raise SelectionConflict("The chosen run can be opened. Change over from there.")
+            self._resolve(db, target_id, chosen.run_id, stopped=True)
+            if authorize() is not True:
+                raise SelectionConflict("The run or authorization has changed.")
+            db.execute(
+                "INSERT INTO choices VALUES (?,?,?,NULL)",
+                (chosen.version + 1, target_id, chosen.run_id),
+            )
 
     def archive_and_select(
         self,

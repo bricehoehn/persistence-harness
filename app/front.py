@@ -2,8 +2,7 @@
 
 The page server changes its port and its key with each start and each run. A browser never sees
 either: the front admits a request, puts the page server's key in, passes the request on and
-streams the answer back. So the address, the owner's session and the view-only links outlast a
-change of run.
+streams the answer back. So the address and the owner's session outlast a change of run.
 
 A request goes on only if all of this holds:
   - the program that made the connection runs as this Windows user. A cookie of 127.0.0.1 goes to
@@ -14,12 +13,12 @@ A request goes on only if all of this holds:
   - what changes something carries the session's cookie and the key of the page. Both are checked
     before the body is read. They outlast a new start of the program, so that an open tab goes on,
     but not the end of the window's program, which alone keeps them (Host._take_keys).
-A GET without a session goes on with no key at all: the page server alone knows the view-only
-links, and answers whoever has none as it always did.
+A request without the session gets no further than this: view-only links are gone since 1.1.0.
 
 This entry is for this PC. The one for the owner's other devices (entry.py) is another Front with
-its own table and its own judgement of who asks; what is at_pc here is never in that table. Nothing
-here is needed by a stop that does not come through the page."""
+its own judgement of who asks. Whoever it lets in goes through the same table (Handler._find), so a
+route added here or in ui/access.py is there for them too. Nothing here is needed by a stop that
+does not come through the page."""
 
 import ctypes
 import hmac
@@ -58,7 +57,7 @@ from ui.server import (
 from ui.transition import PROGRESS, STOPS
 
 KEY_HEADER = "X-Host-Key"
-COOKIE, VIEW_COOKIE = "app_key", "app_view"
+COOKIE = "app_key"
 OWN = "/host/"
 TICKET, ENTER = "/host/ticket", "/host/enter"
 ALWAYS_ROOM = STOPS | PROGRESS | {"/host/stop-run", "/host/quit", "/api/app/quit"}
@@ -69,6 +68,8 @@ SMALL = 4096
 HEAD_SECONDS = 10.0
 BODY_SECONDS = 30.0
 SEND_SECONDS = 30.0
+FIRST_SECONDS = 12.0
+BESIDE = "beside"
 PAGE_SECONDS = 180.0
 CONNECT_SECONDS = 5.0
 TICKET_SECONDS = 60.0
@@ -82,7 +83,10 @@ WAITING = {
     "/static/waiting.js": "text/javascript; charset=utf-8",
     "/static/waiting.css": "text/css; charset=utf-8",
 }
-PASS_UP = ("Content-Type", "Accept", "Accept-Language", "User-Agent", "Range")
+PASS_UP = (
+    *("Content-Type", "Accept", "Accept-Language", "User-Agent", "Range"),
+    *("Sec-Fetch-Site", "Sec-Fetch-Mode", "Sec-Fetch-Dest"),
+)
 _NOT_BACK = {
     "set-cookie",
     "connection",
@@ -92,7 +96,6 @@ _NOT_BACK = {
     "date",
     "keep-alive",
 }
-_VIEW_KEY = re.compile("[A-Za-z0-9_-]{16,128}")
 JSON, HTML = "application/json; charset=utf-8", "text/html; charset=utf-8"
 NO_PAGE = "The page does not answer at the moment. A run that is working is not affected."
 USED_ENTRY = (
@@ -205,7 +208,8 @@ class Front(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = False
     request_queue_size = 64
-    routes = access.ROUTES
+
+    routes = access.ROUTES.keys() - {access.CREATE_ROUTE, access.VIEW_ROUTE}
     body_seconds = BODY_SECONDS
 
     def __init__(self, port: int, page: Callable, native: dict, words: Callable, handler=None):
@@ -213,7 +217,11 @@ class Front(ThreadingHTTPServer):
         self.setup = None
         self.away = None
 
-        self.at_pc: dict[str, Callable] = {}
+
+        self.hosted: dict[str, Callable] = {}
+        self.raw: dict[str, int] = {}
+        self.also_in_setup: frozenset[str] = frozenset()
+        self.late: Callable[[], bool] = lambda: False
         self.key = secrets.token_urlsafe(32)
         self.page_key = secrets.token_urlsafe(32)
         self.session = secrets.token_urlsafe(32)
@@ -301,6 +309,10 @@ class Front(ThreadingHTTPServer):
                 self._changing -= free
                 self._rest.notify_all()
 
+    def in_setup(self):
+        """What answers while no run's page does, or None."""
+        return self.setup
+
     def close_changes(self, closed: bool = True, seconds: float = 10.0) -> bool:
         """Nothing new is started from the page, and what was asked for before has been answered."""
         with self._rest:
@@ -334,7 +346,6 @@ def _machine_too(body: bytes | None) -> bool:
 
 class Handler(BaseHTTPRequestHandler):
     server: Front
-    pass_up = (*PASS_UP, "Sec-Fetch-Site", "Sec-Fetch-Mode", "Sec-Fetch-Dest")
     protocol_version = "HTTP/1.1"
     server_version, sys_version = "app", ""
 
@@ -419,9 +430,9 @@ class Handler(BaseHTTPRequestHandler):
         """Whether to say how the page stands while there is none."""
         return self._owner()
 
-    def _view_key(self) -> str:
-        """The key of a view-only access that came along."""
-        return self._cookie(VIEW_COOKIE)
+    def _asker(self):
+        """Which added device asks. None: this PC."""
+        return None
 
     def _may_change(self) -> bool:
         return (
@@ -475,10 +486,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._own(path)
         if path in howto.FILES or path in WAITING:
             return self._file if self.command == "GET" else None
-        if front.setup is not None:
-            return self._setup if path in front.setup.routes else None
-        if path in front.at_pc:
-            return self._at_pc
+        if (setup := front.in_setup()) is not None:
+            if path in front.hosted and path in front.also_in_setup:
+                return self._hosted
+            return self._setup if path in setup.routes else None
+        if path in front.hosted:
+            return self._hosted
         return self._page if front.knows(path) else None
 
     def _page_key_for(self, path: str) -> bool:
@@ -517,10 +530,7 @@ class Handler(BaseHTTPRequestHandler):
     def _enter(self) -> None:
         if not self.server.redeem((parse_qs(self._url.query).get("ticket") or [""])[0]):
             return self._words(HTTPStatus.FORBIDDEN, *USED_ENTRY)
-        return self._go_in(COOKIE, self.server.session)
-
-    def _go_in(self, cookie: str, key: str) -> None:
-        kept = f"{cookie}={key}; Path=/; HttpOnly; SameSite=Strict"
+        kept = f"{COOKIE}={self.server.session}; Path=/; HttpOnly; SameSite=Strict"
         self._answer(HTTPStatus.SEE_OTHER, b"", "text/plain", {"Location": "/", "Set-Cookie": kept})
 
     def _file(self) -> None:
@@ -534,15 +544,18 @@ class Handler(BaseHTTPRequestHandler):
             return self._answer(HTTPStatus.OK, file.read_bytes(), WAITING[path])
         return self._answer(*howto.answer(path))
 
-    def _at_pc(self) -> None:
-        """What only this PC may ask: of the program itself, of remote access and the devices."""
+    def _hosted(self) -> None:
+        """What the host answers: of the program itself, of remote access and the devices."""
         if not self._owner():
             return self._no_key()
-        given = None
-        if self.command == "POST" and (given := self._fields()) is None:
-            return None
-        path = self._url.path
-        status, said, *then = self.server.at_pc[path](self.command, path, given)
+        path, given = self._url.path, None
+        if self.command == "POST":
+            most = self.server.raw.get(path)
+            given = self._fields() if most is None else self._bytes(most)
+            if given is None:
+                return None
+        act = self.server.hosted[path]
+        status, said, *then = act(self.command, path, given, self._asker())
         try:
             self._json(said, status)
             self.wfile.flush()
@@ -552,7 +565,7 @@ class Handler(BaseHTTPRequestHandler):
         return None
 
     def _setup(self) -> None:
-        setup, front = self.server.setup, self.server
+        setup, front = self.server.in_setup(), self.server
         if not self._owner():
             return self._no_key()
         body = None
@@ -583,6 +596,13 @@ class Handler(BaseHTTPRequestHandler):
             return given
         self._refuse(HTTPStatus.BAD_REQUEST, "that request was not understood")
         return None
+
+    def _bytes(self, most: int) -> dict | None:
+        """What was sent as it is, with the fields of the address, or None when it was refused."""
+        if (data := self._body(most)) is None:
+            return None
+        fields = {name: values[-1] for name, values in parse_qs(self._url.query).items()}
+        return fields | {"bytes": data}
 
     def _body(self, limit: int) -> bytes | None:
         """All of it, or None when that was refused."""
@@ -633,11 +653,13 @@ class Handler(BaseHTTPRequestHandler):
 
 
 
-    def _waiting(self, body: bytes | None = None) -> None:
-        """The page server is starting, or cannot be opened. `body`: of what was to be passed on."""
+    def _waiting(self, body: bytes | None = None, words: str = "") -> None:
+        """The page server is starting, or cannot be opened. `body`: of what was to be passed on.
+        `words`: it is there, and does not answer."""
         if not self._expected():
             return self._no_key()
-        words, path, away = self.server.words() or NO_PAGE, self._url.path, self.server.away
+        late, path, away = bool(words), self._url.path, self.server.away
+        words = words or self.server.words() or NO_PAGE
         if away and self._owner():
             if self.command == "POST" and (said := away.ask(path, _machine_too(body))):
                 return self._json(said)
@@ -645,6 +667,7 @@ class Handler(BaseHTTPRequestHandler):
                 page = (STATIC / "waiting.html").read_text("utf-8")
                 page = page.replace("{{WORDS}}", html.escape(words))
                 page = page.replace("{{KEY}}", self.server.page_key)
+                page = page.replace("{{LATE}}", "yes" if late or self.server.late() else "")
                 return self._answer(HTTPStatus.SERVICE_UNAVAILABLE, page.encode(), HTML)
         if path == "/":
             return self._words(
@@ -653,14 +676,21 @@ class Handler(BaseHTTPRequestHandler):
         return self._refuse(HTTPStatus.SERVICE_UNAVAILABLE, words)
 
     def _page(self) -> None:
+        if not self._owner():
+            return self._no_key()
         if self.command == "GET":
             return self._pass_on(None)
         limit = OWNER_POST_LIMITS.get(self._url.path, MAX_BODY)
         if (body := self._body(limit)) is None:
             return None
         if self._url.path in STOPS | PROGRESS:
-            said = self.server.away and self._owner() and self.server.away.said(self._url.path)
-            return self._json(said) if said else self._pass_on(body)
+            away, path = self.server.away, self._url.path
+            if away and (said := away.said(path)):
+                return self._json(said)
+
+            if away and self._url.query == BESIDE and (said := away.ask(path, _machine_too(body))):
+                return self._json(said)
+            return self._pass_on(body)
         with self.server.change() as free:
             if not free:
                 return self._refuse(HTTPStatus.SERVICE_UNAVAILABLE, "The program is ending.")
@@ -682,7 +712,8 @@ class Handler(BaseHTTPRequestHandler):
                     if page is not before:
                         continue
                     return self._waiting(body)
-                up.sock.settimeout(PAGE_SECONDS)
+                first = (self.command, self._url.path) == ("GET", "/")
+                up.sock.settimeout(FIRST_SECONDS if first else PAGE_SECONDS)
                 try:
                     up.request(
                         self.command, self.path, body=body, headers=self._headers(page, body)
@@ -692,6 +723,8 @@ class Handler(BaseHTTPRequestHandler):
                     if (answer.getheader("Content-Type") or "").startswith("text/html"):
                         whole = answer.read().replace(page.token.encode(), front.page_key.encode())
                 except (OSError, http.client.HTTPException):
+                    if first:
+                        return self._waiting(words=NO_PAGE)
                     return self._refuse(HTTPStatus.SERVICE_UNAVAILABLE, NO_PAGE)
                 if again and answer.status == HTTPStatus.CONFLICT:
                     if self.command == "POST" and front.page() is page:
@@ -707,12 +740,9 @@ class Handler(BaseHTTPRequestHandler):
         return self._refuse(HTTPStatus.SERVICE_UNAVAILABLE, NO_PAGE)
 
     def _headers(self, page, body: bytes | None) -> dict[str, str]:
-        given = {name: self.headers[name] for name in self.pass_up if name in self.headers}
+        given = {name: self.headers[name] for name in PASS_UP if name in self.headers}
         given |= {"Host": f"{HOST}:{page.port}", "Connection": "close"}
-        if self._owner():
-            given["Cookie"] = f"{page.cookie_name}={page.token}"
-        elif _VIEW_KEY.fullmatch(key := self._view_key()):
-            given["Cookie"] = f"{page.cookie_name}_view={key}"
+        given["Cookie"] = f"{page.cookie_name}={page.token}"
         if body is not None:
             given |= {"Origin": page.origin, TOKEN_HEADER: page.token}
         return given
@@ -722,10 +752,6 @@ class Handler(BaseHTTPRequestHandler):
         return []
 
     def _back(self, answer, whole: bytes | None) -> None:
-        if answer.status == HTTPStatus.SEE_OTHER:
-            key = (parse_qs(self._url.query).get("v") or [""])[0]
-            if _VIEW_KEY.fullmatch(key):
-                return self._go_in(VIEW_COOKIE, key)
         self.close_connection = True
         self.connection.settimeout(SEND_SECONDS)
         self.send_response(answer.status)

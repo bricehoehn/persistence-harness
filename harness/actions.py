@@ -15,7 +15,7 @@ from .approvals import ApprovalChannel
 from .guard import count_clause
 from .journal import BY_TOOL
 from .life_folder import report_end
-from .naming import canonical, cut_line, shorter
+from .naming import UNSAID_LINES, canonical, cut_line, line_of, shorter, unsaid
 from .recall import WEB_LOOKUPS
 from .stops import EndedByHim, StopRequested
 from .text import clip
@@ -38,11 +38,14 @@ NOT_RUN_STOPPED = "[not run: the reply was stopped]"
 INTERRUPTED = ("[the harness stopped while this was running and has been restarted; "
                "whether it finished is not known]")
 
+ENDED_UNSEEN = "[this was still running and has ended; how it ended and its output are unknown]"
+
 
 CUT_CALLS_KEY = "cut_calls"
 NOT_RUN_CUT_OFF = "[not run: the reply was cut off where the room in the context ran out]"
 ONE_SLEEP = "[only the first pause in a reply is used]"
 SLEEP_AFTER_TURNOVER = "[the pause starts once this context has ended]"
+PAUSE_DEFERRED = (SLEEP_AFTER_TURNOVER, UNSAID_LINES["pause_after"])
 NOT_RUN_SAME_CALL = ("[not run: this exact call has returned the same result {n} times back to "
                      "back, with no other call and no wait between; {count}]")
 PICTURE = "[picture: screenshot of your machine]"
@@ -270,13 +273,13 @@ class Actions:
                 else ToolResult(NOT_RUN_AFTER_END)
             )
         elif calls.cut_off:
-            results[use["id"]] = ToolResult(NOT_RUN_CUT_OFF)
+            results[use["id"]] = ToolResult(line_of(self.s, "not_run_cut_off", NOT_RUN_CUT_OFF))
         elif calls.stopped and use["name"] == END:
             results[use["id"]] = ToolResult(NOT_RUN_STOPPED)
         elif first_end is not None and n in calls.valid:
             results[use["id"]] = (
                 ToolResult(
-                    END_FIRST_LAST if self._last_reply_due(ctx, by_size=False) else END_FIRST,
+                    self._end_first(last=self._last_reply_due(ctx, by_size=False)),
                     end_call="first",
                 )
                 if n == first_end
@@ -284,7 +287,12 @@ class Actions:
             )
             calls.answered.add(use["id"])
             self.store.set("same_call", None)
-        elif calls.staged and use["name"] == END_CONTEXT and (end_ctx is None or n <= end_ctx):
+        elif (
+            calls.staged
+            and use["name"] == END_CONTEXT
+            and (end_ctx is None or n <= end_ctx)
+            and (self.s.voluntary_handover or not unsaid(self.s))
+        ):
             results[use["id"]] = (
                 ToolResult(NOT_CARRIED_WITH_END)
                 if end_at is not None
@@ -344,7 +352,7 @@ class Actions:
                         u,
                         calls.results[u["id"]]
                         if u is not sleep_use
-                        else ToolResult(SLEEP_AFTER_TURNOVER),
+                        else ToolResult(line_of(self.s, "pause_after", SLEEP_AFTER_TURNOVER)),
                     )
                     for n, u in enumerate(calls.uses)
                     if n != calls.end_later and (u is not sleep_use or sleep_deferred)
@@ -368,6 +376,9 @@ class Actions:
             if res.is_error:
                 blocks[-1]["is_error"] = True
             self._deliver_pictures(res, shown, pictures, room, end_ctx is not None)
+        if end_ctx is None:
+            for block in blocks:
+                mailbox.note_shown(self.store, block.get("content", ""))
         return blocks, pictures
 
     def _record_result(
@@ -376,7 +387,7 @@ class Actions:
         ctx, end_at, end_ctx = calls.ctx, calls.end_at, calls.end_ctx
         if use is calls.sleep_use:
             self.store.set("pending_sleep", calls.pending_sleep)
-            res = ToolResult(SLEEP_AFTER_TURNOVER)
+            res = ToolResult(line_of(self.s, "pause_after", SLEEP_AFTER_TURNOVER))
         else:
             res = calls.results[use["id"]]
         if (
@@ -406,7 +417,7 @@ class Actions:
             probe[end_later] = {
                 "type": "tool_result",
                 "tool_use_id": use["id"],
-                "content": END_FIRST,
+                "content": self._end_first(),
             }
             res = self._end_first_answer(
                 ctx, probe + pictures + events + [{"type": "text", "text": t} for t in lines]
@@ -454,8 +465,9 @@ class Actions:
 
                 need = self.s.screenshot_tokens + self._tokens_in(line) + BLOCK_TOKENS
                 if room.left < need:
-                    pictures.append({"type": "text", "text": PICTURE_FOR_RESERVE})
-                    room.left -= self._tokens_in(PICTURE_FOR_RESERVE) + BLOCK_TOKENS
+                    none = PICTURE_FOR_ROOM if unsaid(self.s) else PICTURE_FOR_RESERVE
+                    pictures.append({"type": "text", "text": none})
+                    room.left -= self._tokens_in(none) + BLOCK_TOKENS
                     continue
                 room.left -= need
             kind = "image/jpeg" if path.lower().endswith((".jpg", ".jpeg")) else "image/png"
@@ -649,7 +661,10 @@ class Actions:
                 n = self._guard(ctx, "same_call", FACT_SAME_CALL.format(n=limit),
                                 counted=not ending, first_item=self.archive.last_id() + 1)
                 res = ToolResult(NOT_RUN_SAME_CALL.format(
-                    n=limit, count=count_clause(n, self.s.guard_reset_after, not ending)),
+                    n=limit,
+                    count=count_clause(
+                        n, self.s.guard_reset_after, not ending, unsaid(self.s)
+                    )),
                     is_error=True)
                 self._finish_run(ctx, use, res)
             return res
@@ -783,7 +798,13 @@ class Actions:
         if last:
 
             self.store.set("turnover_due", ctx)
-        return ToolResult(END_FIRST_LAST if last else END_FIRST, end_call="first")
+        return ToolResult(self._end_first(last), end_call="first")
+
+    def _end_first(self, last: bool = False) -> str:
+        """The answer to a first call of the end tool; `last`: the next reply has no tools."""
+        if last:
+            return line_of(self.s, "end_first_last", END_FIRST_LAST)
+        return line_of(self.s, "end_first", END_FIRST)
 
     def _finish_run(self, ctx: int, use: dict, res: ToolResult, status: str = "done") -> None:
         self.db.execute(

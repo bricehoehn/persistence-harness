@@ -11,7 +11,7 @@ from typing import Literal, Optional
 
 from . import archive as A
 from .archive import Archive
-from .naming import OLD_FOLDER, SAVED_LINES, folder_of
+from .naming import OLD_FOLDER, SAVED_LINES, UNSAID_LINES, folder_of
 from .text import shown_day
 from .world.files import (
     MAX_READ_BYTES,
@@ -81,6 +81,7 @@ class Journal:
 
         self.his_edits = his_edits
         self.dir = folder_of(renamed)
+        self.unsaid = False
         self.archive = archive
         self.db = archive.db
         self.log = log
@@ -220,6 +221,8 @@ class Journal:
                 else f"journal entry {copy.id}"
             )
             said = notice = f"the copy of {what} could not be verified at context end"
+            if self.unsaid:
+                notice = UNSAID_LINES["copy_unverified"]
         else:
             said = (
                 SAVED_LINES["copy_not_written"].format(n=n)
@@ -231,6 +234,9 @@ class Journal:
                 if self.renamed
                 else COPY_NOT_WRITTEN.format(entry=copy.id, folder=self.dir)
             )
+            if self.unsaid:
+                said = UNSAID_LINES["copy_not_written"]
+                notice = UNSAID_LINES["copy_not_put"].format(folder=self.dir)
         self.archive.append(A.SYSTEM, A.HARNESS, said, context_no=copy.context_no, searchable=False)
 
         store.set("notices", store.get("notices", []) + [notice])

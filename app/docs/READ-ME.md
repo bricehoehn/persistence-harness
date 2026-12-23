@@ -5,7 +5,7 @@ Using an AI helper? Give it [this page](FOR-AN-AI-HELPER.md).
 
 This program runs an AI model on your own PC. It gives the model a memory and, if
 you wish, a separate computer of its own inside your PC, with internet access.
-You see what it does, write with it and can stop it at any time.
+You see what it does, write to it and can stop it at any time.
 
 The model is an AI. It can be wrong, and it can act on the internet on its own.
 Please read TERMS.md and PRIVACY.md first.
@@ -13,11 +13,14 @@ Please read TERMS.md and PRIVACY.md first.
 ## What your PC needs
 
 - Windows 11.
-- 80 GB of free disk space.
-- For the built-in choice of model: 48 GB of memory and an NVIDIA graphics card
-  with 12 GB is recommended. With less it may be slow or not fit. You can use a
-  model file, engine program or model server of your own instead. Setup tests what
-  it can do, but these have not been tried by the author.
+- Up to 80 GB of free disk space with a model of the list. A small model of your own
+  needs far less.
+- Memory: the program itself uses about 0.8 GB. The model takes about as much as its
+  file is big, shared between the graphics card and the memory of the PC. If it has
+  its own computer, that takes the memory you give it, 1 to 16 GB.
+
+You can also use an engine program or a model server of your own. Setup tests what
+it can do, but these have not been tried by the author.
 
 ## Where to get it, and help
 

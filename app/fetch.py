@@ -30,9 +30,10 @@ import threading
 import time
 import zipfile
 import zlib
+from collections import deque
 from collections.abc import Callable
 from ctypes import wintypes
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import partial
 from http import HTTPStatus
 from pathlib import Path
@@ -41,11 +42,12 @@ from urllib.parse import urljoin, urlsplit
 
 import httpx
 
-from app import system
+from app import ours, system
 from harness.control import held_retry
 
 PARTS = Path(__file__).with_name("parts.json")
 IN_PLACE = "in-place.json"
+OTHER = "other"
 
 _VERSION = json.loads(PARTS.with_name("product.json").read_text("utf-8"))["version"]
 USER_AGENT = f"PersistenceHarness/{_VERSION} (application setup)"
@@ -53,6 +55,15 @@ CHUNK = 1 << 20
 MARGIN = 512 * CHUNK
 UNPINNED_LIMIT = 100 * CHUNK
 TRIES_WITHOUT_PROGRESS = 4
+PIECE = CHUNK // 4
+SILENT_SECONDS = 30.0
+
+SPEED_SECONDS = 10.0
+FIRST_LOOK, LAST_LOOK = 15.0, 600.0
+ENOUGH = 25 * CHUNK
+SLOW = 3 * CHUNK
+MUCH, BETTER = 3, 1.5
+NEARLY = 20.0
 REDIRECTS = 8
 SHARING_VIOLATION = 32
 
@@ -63,6 +74,8 @@ class Progress(NamedTuple):
     done: int
     total: int | None
     stage: str
+    speed: float | None = None
+    slow: bool = False
 
 
 class FetchError(Exception):
@@ -238,6 +251,45 @@ def _record(folder: Path) -> dict:
         raise FetchError("other-file", f"{IN_PLACE} in {folder} is damaged.") from None
 
 
+def noted(folder: Path) -> dict:
+    """Those of the record whose file can be used now. A drive may have been taken away, or the user
+    has deleted or changed his file: then the maker's is loaded, if he says yes to that."""
+    return {name: one for name, one in _record(folder).items() if _good(one)}
+
+
+def _good(entry: dict) -> bool:
+    if entry.get(OTHER):
+        return False
+    try:
+        return Path(entry["path"]).stat().st_size == entry["size"]
+    except OSError:
+        return False
+
+
+def is_other(spec: dict, path: Path, folder: Path) -> bool:
+    """Whether this very file of the user's was found to be another one than the maker's. It is not
+    taken a second time, until it changes again."""
+    one = _record(folder).get(spec["name"], {})
+    if not one.get(OTHER) or one["path"] != str(path):
+        return False
+    with contextlib.suppress(OSError):
+        at = path.stat()
+        return [at.st_size, at.st_mtime_ns] == [one["size"], one["mtime_ns"]]
+    return False
+
+
+@contextlib.contextmanager
+def _of_the_users(f, path: Path, spec: dict, folder: Path):
+    """Around the check of a file of the user's own. What is wrong with it is said as that, for it
+    is neither changed nor deleted, and it is written down."""
+    try:
+        yield
+    except FetchError as e:
+        if e.kind in ("hash", "size", "signature"):
+            _remember(folder, {spec["name"]: {**_entry(f, path, spec), OTHER: True}})
+        raise
+
+
 def _remember(folder: Path, changes: dict) -> None:
     """Add entries to the record; an entry of None is taken out."""
     path = Path(folder) / IN_PLACE
@@ -279,7 +331,8 @@ def _ready(folder: Path, spec: dict, tick: Callable[[int], None] = _unwatched):
             _check_open(f, path, spec, tick)
         elif _entry(f, path, spec) != used:
             try:
-                _check_open(f, path, spec, tick)
+                with _of_the_users(f, path, spec, folder):
+                    _check_open(f, path, spec, tick)
             except FetchError as e:
                 if e.kind == "cancelled":
                     raise
@@ -315,7 +368,7 @@ def _missing(spec: dict, folder: Path) -> int:
     final = Path(folder).joinpath(*safe_name(spec["name"]))
 
     have = _size(final.with_name(final.name + ".part"))
-    if final.is_file() or spec["name"] in _record(folder):
+    if final.is_file() or spec["name"] in noted(folder):
         return 0
     return max(spec["size"] - have, 0) if spec.get("size") else UNPINNED_LIMIT
 
@@ -368,6 +421,50 @@ def _never() -> bool:
     return False
 
 
+class Line:
+    """How fast the files come, over every connection of one work. A slow one is given up for a new
+    one, which goes on at the same byte: when it is far below what there was before, or when no
+    other was compared with it. One that is no better is left alone longer each time."""
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic):
+        self._clock, self._seen = clock, deque()
+        self.speed: float | None = None
+        self._best = self._before = 0.0
+        self._began, self._wait, self._goes_on = clock(), FIRST_LOOK, False
+
+    def opened(self, goes_on: bool) -> None:
+        """`goes_on`: the server was seen to go on in the middle, or says that it can."""
+        self._seen.clear()
+        self._began, self._goes_on, self.speed = self._clock(), goes_on, None
+
+    def got(self, done: int) -> None:
+        now = self._clock()
+        self._seen.append((now, done))
+        while now - self._seen[0][0] > SPEED_SECONDS and len(self._seen) > 1:
+            self._seen.popleft()
+        since, had = self._seen[0]
+        if now - since >= 1:
+            self.speed = (done - had) / (now - since)
+
+    @property
+    def slow(self) -> bool:
+        return self.speed is not None and (self.speed < SLOW or self.speed < self._best / MUCH)
+
+    def another(self, left: int) -> bool:
+        """Whether a new connection is worth it now. `left`: bytes of the file still to come."""
+        speed = self.speed
+        young = self._clock() - self._began < self._wait
+        if speed is None or young or not self._goes_on:
+            return False
+        self._best = max(self._best, speed)
+        if speed >= ENOUGH and speed >= self._best / MUCH or left < speed * NEARLY:
+            return False
+        better = not self._before or speed >= self._before * BETTER
+        self._wait = FIRST_LOOK if better else min(self._wait * 2, LAST_LOOK)
+        self._before = speed
+        return True
+
+
 @dataclass
 class Hooks:
     """What a caller may watch or decide while files are loaded or unpacked."""
@@ -377,6 +474,7 @@ class Hooks:
     usage: Callable = shutil.disk_usage
     sleep: Callable[[float], None] = time.sleep
     local_http: bool = False
+    line: Line = field(default_factory=Line)
 
 
 def _allowed(url: str, local_http: bool) -> str:
@@ -409,6 +507,10 @@ def _allowed(url: str, local_http: bool) -> str:
 
 class _Again(Exception):
     """This try failed but another one may succeed."""
+
+
+class _TooSlow(Exception):
+    """Nothing failed: another connection goes on from here."""
 
 
 @contextlib.contextmanager
@@ -455,7 +557,7 @@ def _start_at(r, part: Path, have: int, size: int | None) -> int:
 
 def _write(r, part: Path, have: int, limit: int, tick: Callable[[int], None]) -> int:
     with open(part, "ab" if have else "wb") as f:
-        for block in r.iter_raw(CHUNK):
+        for block in r.iter_raw(PIECE):
             have += len(block)
             if have > limit:
                 break
@@ -467,7 +569,7 @@ def _write(r, part: Path, have: int, limit: int, tick: Callable[[int], None]) ->
     return have
 
 
-def _stream(ask, part: Path, size: int | None, tick) -> None:
+def _stream(ask, part: Path, size: int | None, tick, line: Line) -> None:
     """Bring `part` to the whole file, going on from what it holds when the server can."""
     have = part.stat().st_size if part.is_file() else 0
     if size is None or have > size:
@@ -477,6 +579,9 @@ def _stream(ask, part: Path, size: int | None, tick) -> None:
         return
     with ask(have) as r:
         start = _start_at(r, part, have, size)
+        says = r.headers.get("accept-ranges", "").lower() == "bytes"
+
+        line.opened(r.status_code == HTTPStatus.PARTIAL_CONTENT or (says and not have))
         have = _write(r, part, start, size or UNPINNED_LIMIT, tick)
         length = r.headers.get("content-length")
         if (size is not None and have < size) or (
@@ -499,9 +604,11 @@ def _download(client, spec: dict, part: Path, tick, hooks: Hooks) -> None:
         url, before = urls[at % len(urls)], _size(part)
         try:
             ask = partial(_answer, client, url, local_http=hooks.local_http)
-            _stream(ask, part, spec.get("size"), tick("download"))
+            _stream(ask, part, spec.get("size"), tick("download"), hooks.line)
             _check(part, spec, tick("check"))
             return
+        except _TooSlow:
+            stalls = 0
         except (_Again, httpx.HTTPError) as e:
             stalls = 0 if _size(part) > before else stalls + 1
             if stalls >= TRIES_WITHOUT_PROGRESS * len(urls):
@@ -534,7 +641,14 @@ def _ticker(part_id: str, spec: dict, hooks: Hooks, stage: str):
                 "cancelled",
                 "Stopped on request. An unfinished download is kept and goes on from there.",
             )
-        hooks.progress(Progress(part_id, spec["name"], done, spec.get("size"), stage))
+        line, size = hooks.line, spec.get("size")
+        if stage != "download":
+            return hooks.progress(Progress(part_id, spec["name"], done, size, stage))
+        line.got(done)
+        hooks.progress(Progress(part_id, spec["name"], done, size, stage, line.speed, line.slow))
+        if line.another((size or done) - done):
+            raise _TooSlow
+        return None
 
     return tick
 
@@ -542,12 +656,11 @@ def _ticker(part_id: str, spec: dict, hooks: Hooks, stage: str):
 def _fetch_file(client, part_id: str, spec: dict, folder: Path, hooks: Hooks) -> Path:
     final = _inside(folder, spec["name"])
     size = spec.get("size")
-    used = not final.exists() and spec["name"] in _record(folder)
 
     def tick(stage):
         return _ticker(part_id, spec, hooks, stage)
 
-    if used:
+    if not final.exists() and spec["name"] in noted(folder):
         with _ready(folder, spec, tick("check")) as path:
             hooks.progress(Progress(part_id, spec["name"], path.stat().st_size, size, "done"))
             return path
@@ -566,8 +679,15 @@ def _fetch_file(client, part_id: str, spec: dict, folder: Path, hooks: Hooks) ->
                 ) from None
         else:
             part = final.with_name(final.name + ".part")
-            _download(client, spec, part, tick, hooks)
+            if not part.exists():
+                ours.comes(folder, part)
+            try:
+                _download(client, spec, part, tick, hooks)
+            finally:
+                if not part.exists():
+                    ours.delete(folder, ())
             held_retry(lambda: os.replace(part, final))
+            ours.came(folder, final, part)
     hooks.progress(Progress(part_id, spec["name"], final.stat().st_size, size, "done"))
     return final
 
@@ -585,7 +705,7 @@ def fetch_part(
 
         with httpx.Client(
             follow_redirects=False,
-            timeout=httpx.Timeout(60.0, connect=20.0),
+            timeout=httpx.Timeout(SILENT_SECONDS, connect=20.0),
             headers={"User-Agent": USER_AGENT, "Accept-Encoding": "identity"},
         ) as client:
             return [_fetch_file(client, part_id, spec, folder, hooks) for spec in part["files"]]
@@ -612,9 +732,38 @@ def verified(part_id: str, folder: Path, parts: dict | None = None, hooks: Hooks
         yield paths
 
 
+def lying(spec: dict, folder: Path) -> Path | None:
+    """The user's own copy of this file in the folder or right below it: under its own name, or
+    under another one with exactly its size. Whether it is the maker's, its hash says later."""
+    names = safe_name(spec["name"])
+    own, size = Path(folder).joinpath(*names), spec.get("size")
+    if own.is_file() and (not size or own.stat().st_size == size):
+        return own
+    if not size:
+        return None
+    same = [path for path, size in _around(Path(folder)) if size == spec["size"]]
+    named = [path for path in same if path.name.lower() == names[-1].lower()]
+    return next(iter(named or (same if spec["size"] > CHUNK else [])), None)
+
+
+def _around(folder: Path) -> list[tuple[Path, int]]:
+    """The files in it and in the folders right below, with their sizes. Links are left out."""
+    found, places = [], [folder]
+    for one in places:
+        with contextlib.suppress(OSError), os.scandir(one) as entries:
+            for entry in entries:
+                if entry.is_symlink() or entry.is_junction():
+                    continue
+                if entry.is_dir():
+                    if one == folder:
+                        places.append(Path(entry.path))
+                else:
+                    found.append((Path(entry.path), entry.stat().st_size))
+    return found
+
+
 def _sources(specs: list, source: Path) -> dict:
-    """name -> the user's file. `source` is one file, or a folder holding the files of a
-    part under their own names (the pieces of a split model must lie side by side)."""
+    """name -> the user's file. `source` is one file, or a folder with the files of a part."""
     names = [s["name"] for s in specs]
     if source.is_file() and len(names) == 1:
         return {names[0]: source}
@@ -623,8 +772,11 @@ def _sources(specs: list, source: Path) -> dict:
         if source.name not in names:
             raise FetchError("other-file", f"Choose the files named {', '.join(names)}.")
         base = source.parent
-    found = {name: base.joinpath(*safe_name(name)) for name in names}
-    lacking = [name for name, path in found.items() if not path.is_file()]
+    found: dict[str, Path | None] = {}
+    for spec in specs:
+        path = lying(spec, base)
+        found[spec["name"]] = None if path in found.values() else path
+    lacking = [name for name, path in found.items() if path is None]
     if lacking:
         raise FetchError("missing", f"Not found in {base}: {', '.join(lacking)}.")
     return found
@@ -648,7 +800,7 @@ def adopt(
             path = found[spec["name"]]
             local = folder.joinpath(*safe_name(spec["name"]))
             path = local if local.is_file() else path
-            with _held(path) as f:
+            with _held(path) as f, _of_the_users(f, path, spec, folder):
                 _check_open(f, path, spec, _ticker(part_id, spec, hooks, "check"))
                 entries[spec["name"]] = None if path == local else _entry(f, path, spec)
             paths.append(path)
@@ -684,6 +836,7 @@ def copy_in(
                 shutil.copyfile(own, side)
                 _check(side, spec, _ticker(part_id, spec, hooks, "check"))
                 held_retry(partial(os.replace, side, final))
+                ours.came(folder, final)
             finally:
                 with contextlib.suppress(OSError):
                     side.unlink(missing_ok=True)

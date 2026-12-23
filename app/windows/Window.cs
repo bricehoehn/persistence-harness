@@ -1,5 +1,5 @@
 // The window: the page in WebView2, or a plain message when there is no page to show. It never leaves
-// the local page, hands the page nothing of its own, and closing it only hides it.
+// the local page and hands the page nothing of its own. What closing it does, the tray decides.
 using System;
 using System.Collections.Generic;
 using System.Drawing;
@@ -23,9 +23,9 @@ internal static class Look
         }
     }
 
-    public static Color Back(bool dark) { return dark ? Color.FromArgb(0x20, 0x21, 0x24) : Color.White; }
-    public static Color Text(bool dark) { return dark ? Color.FromArgb(0xE6, 0xE6, 0xE3) : Color.FromArgb(0x1D, 0x1D, 0x1B); }
-    public static Color Muted(bool dark) { return dark ? Color.FromArgb(0xAA, 0xAD, 0xB3) : Color.FromArgb(0x5F, 0x63, 0x68); }
+    public static Color Back(bool dark) { return dark ? Color.FromArgb(0x21, 0x21, 0x21) : Color.White; }
+    public static Color Text(bool dark) { return dark ? Color.FromArgb(0xEC, 0xEC, 0xEC) : Color.FromArgb(0x17, 0x17, 0x17); }
+    public static Color Muted(bool dark) { return dark ? Color.FromArgb(0xAF, 0xAF, 0xAF) : Color.FromArgb(0x60, 0x60, 0x60); }
     public static Font Font(float pixels, FontStyle style) { return new Font("Segoe UI", pixels, style, GraphicsUnit.Pixel); }
     public static Icon Icon(string name, int size)
     {
@@ -50,7 +50,7 @@ internal sealed class Notice : Panel
         Controls.Add(text);
     }
 
-    public Button First { get { return buttons.Count > 0 ? buttons[0] : null; } }
+    public void Focus(int number) { buttons[number].Focus(); }
 
     // choices: a name and what it does, in turn.
     public void Say(string title, string words, params KeyValuePair<string, Action>[] choices)
@@ -102,7 +102,10 @@ internal sealed class Notice : Panel
         }
         int x = (Width - all) / 2;
         foreach (var button in buttons) { button.Location = new Point(x, text.Bottom + px(24)); x = button.Right + px(8); }
+        Needed = px(64 + 16 + 8 + 24 + 34 + 48) + high + tall;
     }
+
+    public int Needed { get; private set; }                      // the height that shows all of it
 }
 
 // A question in the look of the window. Show gives the number of the button, -1 when it is closed.
@@ -111,7 +114,7 @@ internal sealed class Question : Form
     readonly Notice notice = new Notice { Dock = DockStyle.Fill };
     int answer = -1;
 
-    Question(string title, string words, bool dark, string[] choices)
+    Question(string title, string words, bool dark, string[] choices, int stands)
     {
         Text = Product.Name;
         FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -133,15 +136,22 @@ internal sealed class Question : Form
         Native.DarkTitle(Handle, dark);
         float scale = Native.GetDpiForWindow(Handle) / 96f;
         ClientSize = new Size((int)(560 * scale), (int)(330 * scale));
+        notice.Arrange(scale, dark);
+        ClientSize = new Size(ClientSize.Width, Math.Min(Math.Max(ClientSize.Height, notice.Needed), area.Height * 9 / 10));
         Location = new Point(area.X + (area.Width - Width) / 2, area.Y + (area.Height - Height) / 2);
         notice.Arrange(scale, dark);
         AcceptButton = null;
-        Shown += (s, e) => { Native.SetForegroundWindow(Handle); notice.First.Focus(); };
+        // (The keyboard is on the answer that changes nothing: a key meant for something else agrees to nothing.)
+        if (stands < 0) stands = Math.Max(0, Array.FindIndex(choices, choice => choice == "Cancel" || choice == "Later" || choice == "Decide later"));
+        Shown += (s, e) => { Native.SetForegroundWindow(Handle); notice.Focus(stands); };
     }
 
-    public static int Ask(IWin32Window owner, bool dark, string title, string words, params string[] choices)
+    public static int Ask(IWin32Window owner, bool dark, string title, string words, params string[] choices) { return Ask(owner, dark, -1, title, words, choices); }
+
+    // `stands`: the answer that has the keyboard, for a question that only a deliberate click opens.
+    public static int Ask(IWin32Window owner, bool dark, int stands, string title, string words, params string[] choices)
     {
-        using (var question = new Question(title, words, dark, choices))
+        using (var question = new Question(title, words, dark, choices, stands))
         {
             question.ShowDialog(owner);
             return question.answer;
@@ -197,7 +207,8 @@ internal sealed class Window : Form
     bool placed, entering, wanted, missing, page, picking;
 
     public bool Dark { get { return kept.Dark; } }
-    public event Action FirstClose;
+    public event Action CloseAsked;                                // the X was pressed: nothing has happened yet
+    public event Action FirstHidden, Opened;
     public Func<Message, IntPtr?> Session;                      // sign-out and shutdown, answered by the tray
 
     public Window(BackHost host, Action<string> act)
@@ -312,6 +323,7 @@ internal sealed class Window : Form
             view.Visible = page;
         }
         if (!page) OpenPage();
+        if (Opened != null) Opened();
     }
 
     protected override void OnActivated(EventArgs e) { base.OnActivated(e); if (view != null && view.Visible) view.Focus(); }
@@ -321,6 +333,12 @@ internal sealed class Window : Form
         base.OnFormClosing(e);
         if (e.CloseReason == CloseReason.WindowsShutDown || e.CloseReason == CloseReason.ApplicationExitCall) return;
         e.Cancel = true;
+        if (CloseAsked != null) BeginInvoke(CloseAsked);              // (it may ask, which must not happen inside this)
+    }
+
+    // The program goes on without its window.
+    public void PutAway()
+    {
         Keep();
         if (view != null) view.Visible = false;                 // (first: the control does not notice that its window goes)
         Hide();
@@ -329,7 +347,7 @@ internal sealed class Window : Form
         {
             kept.Told = true;
             kept.Write();
-            if (FirstClose != null) FirstClose();
+            if (FirstHidden != null) FirstHidden();
         }
     }
 
@@ -417,7 +435,11 @@ internal sealed class Window : Form
         core.LaunchingExternalUriScheme += (s, e) => { e.Cancel = true; };
         core.PermissionRequested += (s, e) =>
         {
-            bool asked = Local(e.Uri) && e.PermissionKind == CoreWebView2PermissionKind.Notifications;
+            // The microphone for dictation: after a press on our own page, asked anew each time. The page of a run
+            // alone may ask at all (ui/server.py, Permissions-Policy).
+            bool spoken = e.PermissionKind == CoreWebView2PermissionKind.Microphone && e.IsUserInitiated;
+            bool asked = Local(e.Uri) && (spoken || e.PermissionKind == CoreWebView2PermissionKind.Notifications);
+            if (spoken) e.SavesInProfile = false;
             e.State = asked ? CoreWebView2PermissionState.Allow : CoreWebView2PermissionState.Deny;
         };
         core.WebMessageReceived += Heard;
@@ -476,14 +498,15 @@ internal sealed class Window : Form
             Colour(dark);
         }
         // The dialog runs its own message loop, so it must not open inside WebView2's event.
-        else if (said == "pick-folder" && !picking) BeginInvoke(new Action(() =>
+        else if ((said == "pick-folder" || said == "pick-file") && !picking) BeginInvoke(new Action(() =>
         {
             if (picking) return;                                                         // one dialog at a time
             picking = true;
             string path;
-            try { path = Native.PickFolder(Handle); }
+            string kind = said.Substring(5);
+            try { path = Native.Pick(Handle, kind == "folder"); }
             finally { picking = false; }
-            var answer = new { kind = "folder", path = path };
+            var answer = new { kind = kind, path = path };
             if (page && Local(view.CoreWebView2.Source)) view.CoreWebView2.PostWebMessageAsJson(new JavaScriptSerializer().Serialize(answer));
         }));
     }

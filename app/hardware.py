@@ -321,14 +321,15 @@ def folder_problems(
         problems.append(f"The path is longer than {max_length} characters.")
     kind, filesystem = volume(path.anchor)
     if kind != FIXED:
-        problems.append("This is not a built-in drive (network or removable).")
+        problems.append("This is not a drive inside this PC. Choose one that is.")
     if filesystem != "NTFS":
-        problems.append(f"The drive must use NTFS; it uses {filesystem or 'an unknown system'}.")
+        found = filesystem or "in an unknown way"
+        problems.append(f"This drive is formatted as {found}. It has to be NTFS, Windows' own way.")
     there = path
     while not there.exists() and there.parent != there:
         there = there.parent
     if os.path.normcase(os.path.realpath(there)) != os.path.normcase(str(there)):
-        problems.append("A link or junction leads elsewhere on this path.")
+        problems.append("This folder only leads to another place (a link). Choose the real one.")
     try:
         free = usage(there).free / GB
         if free < need_gb:
@@ -336,6 +337,35 @@ def folder_problems(
     except OSError:
         problems.append("The free space on this drive cannot be read.")
     return problems
+
+
+def writable(folder: str) -> bool:
+    """Whether this user may make something there: tried with an empty folder that goes again."""
+    there = Path(folder)
+    while not there.exists() and there.parent != there:
+        there = there.parent
+    trial = there / f"trial-{uuid.uuid4().hex}"
+    try:
+        trial.mkdir()
+        trial.rmdir()
+    except OSError:
+        return False
+    return True
+
+
+def roomiest(drives: list[dict], first: str, need) -> str:
+    """The drive for the big files: `first`, or the built-in one with the most room when that one
+    has less than `need()` GB free and another one has enough."""
+    free = {
+        drive["drive"]: drive["free_gb"] or 0
+        for drive in drives
+        if drive["filesystem"] == "NTFS" and drive["fixed"]
+    }
+    first = first.upper()
+    if first not in free or free[first] >= (least := need()):
+        return first
+    best = max(free, key=free.get)
+    return best if free[best] >= least else first
 
 
 
@@ -373,7 +403,7 @@ def memory_sum(
         ("model", round(model_gb, 1)),
         ("vision file", round(vision_gb, 1)),
         ("context", None if context_gb is None else round(context_gb, 1)),
-        ("the model's machine", machine_size(None, memory_gb)["memory_mb"] // 1024),
+        ("its own computer", machine_size(None, memory_gb)["memory_mb"] // 1024),
         ("Windows", WINDOWS_GB),
     ]
     need = round(sum(v or 0 for _, v in items), 1)

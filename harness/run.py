@@ -34,7 +34,16 @@ import traceback
 from pathlib import Path
 from typing import Callable, Optional
 
-from . import approval_session, describe, machine_start, memory_return, own_engine, startwindow
+from . import (
+    approval_session,
+    checkpoint_load,
+    describe,
+    internet_switch,
+    machine_start,
+    memory_return,
+    own_engine,
+    startwindow,
+)
 from .build import build
 from .config import Settings
 from .control import (
@@ -66,7 +75,7 @@ from .local_client import LocalModel
 from .loop import EndedByHim, Harness, HarnessStopped, StopRequested
 from .power import clear_harness_record, refused_after_emergency, write_harness_record
 from .server import LlamaServer, ServerBusy, ServerFailed
-from .startguard import GuardError, build_refusal, record_build, start_refused
+from .startguard import HALF_LOADED, GuardError, build_refusal, record_build, start_refused
 from .world_tools import AccountRefused, World, account_check, for_life, wait_for_way_out
 
 SLEEP_PIECE = 0.5
@@ -127,6 +136,7 @@ def describe_life(h: Harness, world: World | None, *, source: bytes | None = Non
         h.toolbox.s,
         h.toolbox,
         world.search.site if world else None,
+        online=internet_switch.stands(h.s.data_dir.parent),
     )
 
 
@@ -138,9 +148,7 @@ def _prepare_description(h, world) -> str | None:
         return None
     import hashlib
 
-    from .naming import second
-
-    template = describe.TEMPLATE_2 if second(h.s) else describe.TEMPLATE
+    template = describe.template_of(h.s)
     try:
         raw = template.read_bytes()
         h.redescribe = lambda: describe_life(h, world, source=raw)
@@ -331,6 +339,8 @@ def _locked_start_refusal(s: Settings, folder: Path) -> str:
         refused = build_refusal(folder, locked=True)
         if refused:
             return refused
+        if checkpoint_load.pending(folder):
+            return "The model was not started: " + HALF_LOADED
         if life_settings(folder, for_start=True) != s:
             return "The model was not started because the life settings changed during startup."
     except (LifeError, OSError, ValueError, TypeError) as e:

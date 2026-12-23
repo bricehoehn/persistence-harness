@@ -7,7 +7,6 @@ harness/templates/*.jinja
 -harness/trials/*
 -harness/lives.py
 # Nothing in the application calls these.
--harness/guest_transfer.py
 -harness/machine_operations.py
 -harness/network_settings.py
 -harness/silent_report.py
@@ -17,6 +16,7 @@ ui/*.py
 ui/static/*
 descriptions/draft_v0.md
 descriptions/description_2.md
+descriptions/description_3.md
 vm/config.ps1
 vm/place.ps1
 vm/start.ps1
@@ -48,5 +48,5 @@ app/static/*
 -app/docs/*
 # The how-to beside the program; build.py makes HOW-TO.html of it. The other texts: notices.py.
 app/docs/HOW-TO.md
-app/docs/FOR-AN-AI-HELPER.md
 app/docs/how-to/pictures/*.png
+app/docs/FOR-AN-AI-HELPER.md

@@ -15,14 +15,16 @@ Questions: https://github.com/bricehoehn/persistence-harness/issues
 
 - Everything in a run: your messages and the model's, what the model reads,
   writes and does, its notes and memory, and pictures of its computer's screen.
-- The model's computer: its disk with all its files.
+- The model's computer: its disk with all its files, also those you sent it.
+- Files the model sent you, until you delete them. Checkpoints keep a copy.
 - A record of the places the model's computer connected to: names, addresses,
   times and amounts of data, not the contents.
-- Saved points of a run, and daily backup copies.
+- Checkpoints of a run, and daily backup copies.
 - Settings, fault logs, and the data of the program window's browser part,
   including its crash files.
-- If you use view-only links or remote access: which links and devices have
-  access, what each calls itself, when it was last used and what was done with it.
+- If you use remote access: which devices have access, the name and browser of
+  each, when it was last used and what was done with it, and where its
+  notifications are sent.
 
 All of this is in %LOCALAPPDATA%\Persistence Harness and in the folders you
 chose during setup. The program does not encrypt it. Anyone who can use your
@@ -31,22 +33,38 @@ encryption if that matters to you.
 
 ## What leaves your PC
 
-**Setting up.** After you press "Download and install", setup downloads parts
-from their makers: GitHub, Hugging Face, Debian, the QEMU Windows download site
-(qemu.weilnetz.de) and, if needed, Microsoft, and from other servers these pass
-you on to. Building the model's computer also uses Debian's servers. Like any
-website, they see your internet address and what you downloaded.
+**Setting up.** Nothing is downloaded before you press the button that says how
+much it downloads. Then the parts come from their makers: GitHub, Hugging Face,
+Debian, the QEMU Windows download site (qemu.weilnetz.de) and, if needed,
+Microsoft, and from other servers these pass you on to. The same holds when you
+add a model later. Like any website, they see your internet address and what you
+downloaded. The model's computer is built without internet.
+
+**Dictation (only if you add a speech model).** What you say is turned into text
+on your PC. When you dictate from a phone, the sound goes from the phone to your
+PC through Tailscale. It is sent nowhere else, and it is not kept: the program
+holds it in memory until it has become text. Your browser keeps the text in the
+box, like all you type there, until you send or delete it. Adding a speech model
+downloads it from Hugging Face, and its program from the Python Package Index
+(pypi.org).
 
 **An engine of your own.** If you use a server that already runs, or your own
 engine program, it receives everything the model reads and writes. This program
 does not control what that engine keeps or sends on; its maker's terms apply. A
 key you give for it is kept in Windows' protected storage.
 
-**Looking for updates.** A version of the program that has an update address
-looks there once a day and when you ask. The request carries the word "updater"
-and nothing about you. The server sees your internet address, and whoever runs
-it may keep a log of that. You can switch the daily look off in the menu of the
-program's icon. A version without an update address makes no such request.
+**New versions.** This version does not look for new ones and does not contact
+anybody about them. You find them on the program's page at GitHub:
+https://github.com/bricehoehn/persistence-harness/releases
+
+**Notifications on a phone (off unless you switch them on there).** To wake a
+phone whose page is closed, the program sends an empty message to the push
+service of that phone's browser: Apple, Google, Mozilla or Microsoft. The
+message has no text. The service learns that your PC sent something to that
+device, when and how urgent it was, your internet address, and that it came from
+this program. What it is about, the phone asks your PC itself, through
+Tailscale. The notification never shows the text of a message, but it can show
+the name of a run on a locked screen.
 
 **What the model does.** If it has its own computer, the model can open web
 pages, search, and send messages or mail. All of this goes through your internet
@@ -82,8 +100,11 @@ and privacy statement. You install it and sign in yourself.
 - The name of your PC in Tailscale, together with the name of your Tailscale
   network, is put into a public list of security certificates. Anyone can read
   that list.
-- Only devices in your Tailscale network, and people you shared this PC with
-  there, can reach the address. Each device must first be added at your PC.
+- Only devices signed in to Tailscale with the same account as this PC are let
+  in. Each must first be allowed by you, or give a code from you.
+- A device you added can do everything you can do at the PC, also add and remove
+  other devices. If you lose one, remove it at the PC or on another device: it is
+  shut out at once. Remove it in Tailscale too.
 - If something else on your PC is already served at the ordinary address, the
   program uses a second one, and your browser sends the key of your device to
   that other thing too. The program says so before you switch on.
@@ -96,10 +117,6 @@ and privacy statement. You install it and sign in yourself.
   what your devices send. Switching remote access off removes the address.
 - If something else is served at the same name on another port, browsers send it
   the key of your device, too.
-
-A view-only link or a view-only device can see the run's status, and, if you
-allow it, the model's latest thoughts. Thoughts can quote messages and other
-private things. Share with care and end it when it is no longer needed.
 
 ## Parts that may talk to their makers
 
@@ -125,7 +142,7 @@ responsible for that information.
 - Uninstalling keeps your runs, models and the model's computer unless you tick
   "Delete my runs, models and machine too". It tells you what stays and how large
   it is.
-- You can delete saved points in the program, and you can delete the folders.
+- You can delete runs and checkpoints in the program, and you can delete the folders.
 - What the model has already sent elsewhere cannot be taken back from here.
 
 ## Questions and rights

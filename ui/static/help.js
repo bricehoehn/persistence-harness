@@ -44,7 +44,7 @@ window.Help = (() => {
       const line = raw.trim(), indented = /^\s{2,}/.test(raw);
       if (!line) { open = null; continue; }
       const list = last()?.type === "ol" || last()?.type === "ul" ? last() : null;
-      const picture = PICTURE.exec(line), head = /^###+\s+(.*)/.exec(line);
+      const picture = PICTURE.exec(line), head = /^#+\s+(.*)/.exec(line);
       const number = !indented && /^(\d+)\.\s+(.*)/.exec(line), dash = !indented && /^[-*]\s+(.*)/.exec(line);
       const into = indented && list ? list.items.at(-1) : null;
       if (picture) {
@@ -122,5 +122,7 @@ window.Help = (() => {
       box.replaceChildren(el("p", { class: "problem", text: "The help could not be read. Close this and open it again." }));
     }
   }
-  return { show, parse };
+  // Another long text of the program, whole.
+  const text = (words) => blocks(String(words).replace(/\r/g, "").split("\n")).map((b) => built(b, () => {}));
+  return { show, parse, text };
 })();

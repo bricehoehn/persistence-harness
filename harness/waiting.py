@@ -9,7 +9,7 @@ import re
 import time
 from typing import Optional, Sequence
 
-from . import archive as A
+from . import archive as A, save_hold
 from . import background, mailbox, post, wake
 from . import stop_records as SR
 from .naming import second
@@ -29,6 +29,8 @@ PC_HOLD_KEY = "pc_hold"
 
 
 ALARM_SOON_SECONDS = 5.0
+
+SENT_NOW_SECONDS = 0.25
 
 
 
@@ -98,6 +100,7 @@ class Waiting:
 
 
             self.switched.clear()
+            save_hold.hold(self)
             now = self.clock()
             if now >= until or now < since or time.monotonic() >= deadline:
                 return "time"
@@ -139,6 +142,37 @@ class Waiting:
                     nap = min(nap, max(0.0, floor_ends - now))
             self.store.set("heartbeat", now)
             self._sleep(min(nap, max(0.0, deadline - time.monotonic())), on_switch=True)
+
+    _now_look, _now_asked = 0.0, False
+
+    def _sent_now(self) -> bool:
+        """(Settings.mail_direct) Whether a message that waits is to be delivered now ("Send now")."""
+        now = time.monotonic()
+        if self.s.mail_direct and now >= self._now_look:
+            self._now_look = now + SENT_NOW_SECONDS
+            try:
+                self._now_asked = mailbox.asked_now(self.s, self.store)
+            except OSError:
+                self._now_asked = False
+        return self._now_asked
+
+    def _message_first(self, ctx: int) -> bool:
+        """With the mailbox: whether a message waits that the next request is to say or to show, so
+        a model that works on without a pause has it too. Not a context's last request, which
+        offers no tools: the next context begins with it. Nor the one that "Send now" made, for a
+        message sent after that one."""
+        ending = ctx in (self.store.get("turnover_asked"), self.store.get("turnover_due"))
+        return bool(
+            self.s.mailbox
+            and not ending
+            and not self.store.get(mailbox.REST_WAITS)
+            and mailbox.new_mail(self.s, self.store)
+            and not self._last_reply_due(ctx)
+        )
+
+    def _direct_waits(self, ctx: int) -> bool:
+        """(Settings.mail_direct) Whether a message goes before a call that has not begun."""
+        return self.s.mail_direct and self._message_first(ctx)
 
     def _watches_wake(self, now: float) -> tuple[bool, Optional[float]]:
         """Whether a watch that succeeded, not told yet, ends this wait now (set_watch): only
@@ -339,6 +373,8 @@ class Waiting:
 
 
         notice = self.s.mail_delivery == "notice"
+        mailbox.note_arrived(self.store, [m.id for m in mail], told=True)
+        self._now_look, self._now_asked = 0.0, False
         if notice:
             mailbox.add_unread(self.store, mail, pictures)
             pictures = []
@@ -413,9 +449,10 @@ class Waiting:
 
     def _refresh_now(self, ctx: int, extra_notes: Sequence[str] = (),
                      replaced: Optional[re.Pattern] = None,
-                     replaced_text: Optional[str] = None) -> None:
+                     replaced_text: Optional[str] = None, message: bool = False) -> None:
         """Called just before the model is asked: when something happened since the
-        last time line the model was shown (a stop, a restart, an outage), the time line
+        last time line the model was shown (a stop, a restart, an outage, a `message` that
+        waits), the time line
         that ends what the model is about to read is made again, now, with the notes of
         it, so the first thing the model writes after a stop is written knowing of it.
         The line takes the place of the stale one when that ends the message (its
@@ -424,7 +461,8 @@ class Waiting:
         `replaced_text`), so two time lines never
         follow each other with nothing between; otherwise it is added at the end.
         Call inside a transaction."""
-        if not (self.store.get("notices") or extra_notes or self.store.get("refresh_after_hold")):
+        if not (self.store.get("notices") or extra_notes or message
+                or self.store.get("refresh_after_hold")):
             return
         row = self.db.execute("SELECT id, role, content FROM messages WHERE context_no=? "
                               "ORDER BY seq DESC LIMIT 1", (ctx,)).fetchone()

@@ -15,6 +15,7 @@ from typing import Callable, Optional
 
 from .config import Settings, check_guard_window
 from .model import TEXT, THINKING, Verdict
+from .naming import UNSAID_LINES
 
 NGRAM = 4
 NEW_RUN = 5
@@ -365,11 +366,13 @@ class ReplyWatcher:
         self._detectors.pop(stream, None)
 
 
-def count_clause(n: int, limit: int, counted: bool = True) -> str:
+def count_clause(n: int, limit: int, counted: bool = True, unsaid: bool = False) -> str:
     """Where one stop of the guard stands in the count that ends a context early.
     Said in the line of every stop when it is shown (the description has no
     sentence about the guard), so each line stands on its own. `n`: the counted
-    stops in this context so far, this one included."""
+    stops in this context so far, this one included. `unsaid`: naming.unsaid."""
+    if unsaid:
+        return UNSAID_LINES["stop" if counted else "stop_not_counted"].format(n=n)
     if not counted:
         return "this context is already ending, so this stop is not counted"
     if n < limit:
@@ -397,8 +400,10 @@ def thinking_note(fact: str, count: str) -> str:
     return f"the harness ended the thinking in your last reply: {fact}; {count}"
 
 
-def reset_note(n: int) -> str:
+def reset_note(n: int, unsaid: bool = False) -> str:
     """The line at the start of the next context, after a context the guard ended."""
+    if unsaid:
+        return UNSAID_LINES["stops_before"].format(n=n)
     return f"[your last context was ended early by the harness after {n} stops for repetition]"
 
 

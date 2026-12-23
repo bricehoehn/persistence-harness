@@ -23,9 +23,9 @@ const onThisPC = () => location.hostname === "127.0.0.1";
 // for why there is no access. An answer of the way in between names neither the viewer nor a reason.
 function connectionTrouble(error, here = onThisPC(), online = navigator.onLine !== false) {
   const say = (title, words, more = {}) => ({ title, words, ...more });
-  const usual = "Open the viewer the way you usually do, in this browser.";
+  const usual = "Open the program the way you usually do, in this browser.";
   switch (error.access) {
-    case "key": return say("This page's key has ended", here ? `The viewer was started again. ${usual} This page then goes on by itself.` : "The viewer was started again. Load this page again.", { now: true });
+    case "key": return say("This page's key has ended", here ? `The program was started again. ${usual} This page then goes on by itself.` : "The program was started again. Load this page again.", { now: true });
     case "device": return say("The PC does not know this device", "It was not added there, or it was removed. Load this page to add it.", { now: true });
     case "view-only": return say("This browser has view-only access now", usual, { now: true });
     case "link": return say("Your access is not known any more", "Ask the owner for a new link.", { now: true });
@@ -33,15 +33,15 @@ function connectionTrouble(error, here = onThisPC(), online = navigator.onLine !
     case "view-expired": return say("Your view-only access has ended", "Its end date has passed. Ask the owner for a new link if you still need one.", { now: true });
   }
   if (!error.status) {
-    if (here) return say("The viewer on this PC does not answer", `It is closed or starting again. If it stays so: ${usual.toLowerCase()}`);
+    if (here) return say("The program on this PC does not answer", `It is closed or starting again. If it stays so: ${usual.toLowerCase()}`);
     if (!online) return say("This device is offline", "Check its Wi-Fi or mobile connection.");
     return say("The PC cannot be reached", "Check that Tailscale is on, on this device. If it is, the PC may be off, asleep or offline.");
   }
   if (error.status === 403 && !here) return say("The PC refused this device", "Check in Tailscale that this device is signed in with your own account.", { now: true });
-  if (error.status === 409) return say("This viewer has moved on", here ? "It switched to another run. Use the page that opened then." : "Load this page again.");
+  if (error.status === 409) return say("The program shows something else now", here ? "It switched to another run. Use the page that opened then." : "Load this page again.");
   if (error.status === 502 && !here) return say("The PC answers, but its remote entry is off", "It has to be started on the PC.");
-  if ([502, 503, 504].includes(error.status)) return say("The PC answers, but the viewer does not", "It may be starting. If it stays so, load this page again.");
-  return say("The viewer could not answer", "There may be a fault on the PC. The Harness log can say more once the page is back.");
+  if ([502, 503, 504].includes(error.status)) return say("The PC answers, but the program does not", "It may be starting. If it stays so, load this page again.");
+  return say("The program could not answer", "There may be a fault on the PC. Health, Technical details can say more once the page is back.");
 }
 
 // The key of this page, or of this browser, is not taken any more. Asking again changes nothing by itself.

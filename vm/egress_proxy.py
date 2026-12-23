@@ -23,7 +23,11 @@ public unicast IPv4 addresses, through the PC's main network adapter. It refuses
     main adapter gone): it is never adopted (Uplink.check_way_out);
   - everything, when its connection log cannot be written, is full for the day (which
     the caps keep it from being), or the disk is nearly full (the reason goes to the
-    host log; the machine is told only that the proxy is refusing for now);
+    host log);
+  - everything, while the owner has the internet of this machine switched off, or the
+    switch cannot be read (Switch, below): what is open is cut at once, and a new proxy
+    begins closed until it has read "on". Where nothing gets out for any of these reasons,
+    the machine is told the same two words (NO_CONNECTION), as when there is no connection;
   - more than its rate caps (Caps, below): new connections a minute and an hour,
     different addresses an hour, connections to the mail-submission ports an hour
     and a day, bytes sent out in 24 hours, and names looked up a minute. They are
@@ -75,6 +79,7 @@ import sys
 import threading
 import time
 from collections import OrderedDict, deque
+from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
 from dataclasses import asdict, dataclass, fields
 from datetime import datetime, timezone, tzinfo
 from pathlib import Path
@@ -166,6 +171,7 @@ METHODS = {"CONNECT", "GET", "HEAD", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"
 NEGOTIATE_TIMEOUT = 20
 CONNECT_TIMEOUT = 15
 IDLE_TIMEOUT = 3600
+LET_GO_SECONDS = 60
 MAX_HEAD = 16384
 MAX_CLIENTS = 256
 REFRESH_EVERY = 60
@@ -200,7 +206,11 @@ class Refused(Exception):
 
 
 
-REFUSING_FOR_NOW = "refused: the proxy is refusing all connections for now"
+
+
+NO_CONNECTION = "no connection"
+NO_CONNECTION_STATUS, NETWORK_UNREACHABLE = 500, 3
+STATUS_WORDS = {403: "Forbidden", NO_CONNECTION_STATUS: "No connection"}
 
 
 def failure_words(e: BaseException) -> str:
@@ -213,6 +223,130 @@ def failure_words(e: BaseException) -> str:
             51, 65, 101, 113, 10051, 10065) or getattr(e, "winerror", None) in (10051, 10065):
         return "could not connect: the address could not be reached"
     return "could not connect: failed"
+
+
+
+
+
+
+SWITCH_FILE = "internet.json"
+
+SWITCH_ANSWER = "internet-state.json"
+SWITCH_BYTES = 4096
+SWITCH_SECONDS = 0.25
+UNREAD_SECONDS = 1.0
+CUT_SECONDS = 5.0
+OFF = "internet off"
+SWITCHED_OFF = "the internet of this machine is switched off"
+_SWITCH_ID = re.compile("[0-9a-f]{32}")
+
+
+def read_switch(raw: bytes) -> dict:
+    """SWITCH_FILE's content: "on", "id" (the number of this switching) and "run" (the id of the
+    run it is for, "" on a machine with one run). ValueError for anything else."""
+    said = json.loads(raw.decode("ascii")) if len(raw) <= SWITCH_BYTES else None
+    if not isinstance(said, dict) or said.keys() != {"on", "id", "run"} \
+            or type(said["on"]) is not bool or not isinstance(said["id"], str) \
+            or not _SWITCH_ID.fullmatch(said["id"]) or not isinstance(said["run"], str) \
+            or not _SWITCH_ID.fullmatch(said["run"] or "0" * 32):
+        raise ValueError("not a switch")
+    return said
+
+
+class Switch:
+    """Whether anything is let out. Closed until "on" has been read, and closed again when the
+    file goes, cannot be read for UNREAD_SECONDS, or says anything but "on"."""
+
+    def __init__(self, path: Path | None, clock: Callable[[], float] = time.monotonic):
+        self.path, self.clock = path, clock
+        self.on, self.id, self.run = False, "", ""
+        self.why, self.category = "the switch of the internet was not read yet", "for now"
+        self._read_at = float("-inf")
+
+        self._sending = threading.Lock()
+
+    def look(self) -> bool:
+        """Read it. Whether what it says is another switching than before."""
+        before = self.on, self.id
+        try:
+            with open(self.path, "rb") as f:
+                said = read_switch(f.read(SWITCH_BYTES + 1))
+        except (OSError, ValueError) as e:
+            held = isinstance(e, OSError) and not isinstance(e, FileNotFoundError)
+            if not (held and self.clock() - self._read_at < UNREAD_SECONDS):
+                self._set(False, "", f"the switch of the internet could not be read "
+                                     f"({type(e).__name__}), so nothing is let out", "for now")
+        else:
+            self._read_at = self.clock()
+            self.run = said["run"]
+            self._set(said["on"], said["id"], SWITCHED_OFF, OFF)
+        return (self.on, self.id) != before
+
+    def _set(self, on: bool, number: str, why: str, category: str) -> None:
+        with self._sending:
+            self.on, self.id, self.why, self.category = on, number, why, category
+
+    def check(self) -> None:
+        if not self.on:
+            raise Refused(self.why, shown=NO_CONNECTION, category=self.category)
+
+    @contextmanager
+    def sending(self) -> Iterator[None]:
+        """Around the sending of one lookup, in its thread: Refused when it is off."""
+        with self._sending:
+            self.check()
+            yield
+
+
+def cut_off(writer: asyncio.StreamWriter) -> None:
+    """End a connection hard: what it still held, here or in Windows, is thrown away. The socket
+    itself is closed here: asyncio would first say that nothing more follows (shutdown), and Windows
+    then delivers all it holds, however long that takes."""
+    held = getattr(writer.get_extra_info("socket"), "_sock", None)
+    writer.transport.abort()
+    if held is not None:
+        with suppress(OSError):
+            held.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("hh", 1, 0))
+            held.close()
+
+
+_TCP_INFO = 0xD8000027
+
+
+def confirmed(writer: asyncio.StreamWriter) -> Optional[int]:
+    """How many bytes sent on this connection the far side has confirmed. What Windows still holds
+    is not among them, nor what is under way. None: the connection is over, or cannot be asked."""
+    info, got = ctypes.create_string_buffer(88), ctypes.c_ulong(0)
+    failed = ctypes.windll.ws2_32.WSAIoctl(
+        ctypes.c_size_t(writer.get_extra_info("socket").fileno() & (2**64 - 1)),
+        ctypes.c_ulong(_TCP_INFO),
+        ctypes.byref(ctypes.c_ulong(0)), 4, info, len(info), ctypes.byref(got), None, None)
+    if failed or not any(info[:4]):
+        return None
+    under_way, = struct.unpack_from("<I", info, 28)
+    out, = struct.unpack_from("<Q", info, 48)
+    again, = struct.unpack_from("<I", info, 68)
+    return out - again - under_way
+
+
+async def send_end(writer: asyncio.StreamWriter, sent: int, other: asyncio.Task) -> None:
+    """Say that nothing more follows the `sent` bytes, once the far side has confirmed them all: after
+    that word Windows could not be kept from delivering what it holds. Until then `cut` can
+    throw it away. A far side that confirms nothing more is cut off: after IDLE_TIMEOUT, or after
+    LET_GO_SECONDS once the `other` way, from it to the model, has ended."""
+    last, since, pause = None, time.monotonic(), 0.005
+    while (taken := confirmed(writer)) is not None and taken < sent:
+        if taken != last:
+            last, since = taken, time.monotonic()
+        if time.monotonic() - since > (LET_GO_SECONDS if other.done() else IDLE_TIMEOUT):
+            cut_off(writer)
+            return
+        await asyncio.sleep(pause)
+        pause = min(2 * pause, SWITCH_SECONDS)
+    if taken is None:
+        cut_off(writer)
+    elif writer.can_write_eof():
+        writer.write_eof()
 
 
 
@@ -684,6 +818,7 @@ class RefusedFile:
     def __init__(self, folder: Path, place: Callable[[dict], str] = place_of,
                  clock: Callable[[], float] = time.monotonic):
         self.folder, self.place, self.clock = folder, place, clock
+        self.mark: dict = {}
         self.on_limit: Callable[[dict], None] = lambda _event: None
         folder.mkdir(parents=True, exist_ok=True)
         self.day = ""
@@ -803,11 +938,10 @@ class RefusedFile:
         except OSError:
             pass
 
-    @staticmethod
-    def _write(path: Path, record: dict) -> None:
+    def _write(self, path: Path, record: dict) -> None:
         clean = {k: (v[:FIELD_MAX] if isinstance(v, str) else v) for k, v in record.items()}
         with open(path, "a", encoding="ascii") as f:
-            f.write(json.dumps({"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), **clean},
+            f.write(json.dumps({"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), **clean, **self.mark},
                                ensure_ascii=True) + "\n")
 
     def _prune(self) -> None:
@@ -827,6 +961,7 @@ class Log:
 
     def __init__(self, folder: Path):
         self.folder = folder
+        self.mark: dict = {}
         self.lock = threading.Lock()
         folder.mkdir(parents=True, exist_ok=True)
 
@@ -844,7 +979,7 @@ class Log:
     def write(self, record: dict) -> None:
         """Raises OSError if the line could not be written."""
         clean = {k: (v[:FIELD_MAX] if isinstance(v, str) else v) for k, v in record.items()}
-        line = json.dumps({"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), **clean},
+        line = json.dumps({"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), **clean, **self.mark},
                           ensure_ascii=True) + "\n"
         with self.lock, open(self._today(), "a", encoding="ascii") as f:
             f.write(line)
@@ -1024,7 +1159,7 @@ class Uplink:
         self.cut: Optional[tuple[float, str]] = None
         self.own: set[ipaddress.IPv4Address] = set()
         self.public: set[ipaddress.IPv4Address] = set()
-        self.known_at = 0.0
+        self.known_at = float("-inf")
 
     def problem(self, local: str, index: Optional[int]) -> tuple[Optional[str], Optional[dict]]:
         """(why the way out, to `local` through adapter `index`, may not be used, or None;
@@ -1075,18 +1210,18 @@ class Uplink:
             return
         if self.pinned is None:
             raise Refused(self.cut[1] if self.cut else "no main network adapter is known yet",
-                          shown=REFUSING_FOR_NOW, category=WAY_OUT)
+                          shown=NO_CONNECTION, category=WAY_OUT)
         try:
             local, index = source_for(PUBLIC_DNS[0]), interface_for(PUBLIC_DNS[0])
         except OSError:
             why = (f"there is no way out to the internet through the main adapter now "
                    f"({self.pinned['alias']}, {self.pinned['address']}): it may be gone")
             self._moved(why)
-            raise Refused(why, shown=REFUSING_FOR_NOW, category=WAY_OUT) from None
+            raise Refused(why, shown=NO_CONNECTION, category=WAY_OUT) from None
         why, facts = self.problem(local, index)
         if why:
             self._moved(why)
-            raise Refused(why, shown=REFUSING_FOR_NOW, category=WAY_OUT)
+            raise Refused(why, shown=NO_CONNECTION, category=WAY_OUT)
         self._back(local, index, facts)
 
     def refresh(self) -> None:
@@ -1140,7 +1275,7 @@ class Uplink:
     def check_known(self) -> None:
         if time.monotonic() - self.known_at > ADDRESS_STALE:
             raise Refused("this home's own address could not be checked recently, "
-                          "so nothing is let out until it can", shown=REFUSING_FOR_NOW,
+                          "so nothing is let out until it can", shown=NO_CONNECTION,
                           category="for now")
 
 
@@ -1206,8 +1341,13 @@ def _skip_name(data: bytes, at: int) -> int:
         at += 1 + length
 
 
-def dns_a(name: str, server: str, local: Optional[str], timeout: float = 3.0) -> tuple[list[str], int]:
-    """IPv4 addresses for a name, asked directly of a public resolver, and the TTL."""
+_FREELY = nullcontext()
+
+
+def dns_a(name: str, server: str, local: str | None, timeout: float = 3.0,
+          sending: AbstractContextManager = _FREELY) -> tuple[list[str], int]:
+    """IPv4 addresses for a name, asked directly of a public resolver, and the TTL. `sending`:
+    entered around the one moment the question leaves (Switch.sending)."""
     qid = secrets.randbits(16)
     question = _encode_name(name) + struct.pack(">HH", 1, 1)
     query = struct.pack(">HHHHHH", qid, 0x0100, 1, 0, 0, 0) + question
@@ -1215,7 +1355,8 @@ def dns_a(name: str, server: str, local: Optional[str], timeout: float = 3.0) ->
         if local:
             s.bind((local, 0))
         s.connect((server, 53))
-        s.send(query)
+        with sending:
+            s.send(query)
         deadline = time.monotonic() + timeout
         while True:
             s.settimeout(max(0.1, deadline - time.monotonic()))
@@ -1301,8 +1442,8 @@ class LookupNotCounted(Exception):
 
 
 class Resolver:
-    def __init__(self, uplink: Uplink):
-        self.uplink = uplink
+    def __init__(self, uplink: Uplink, sending: Callable[[], AbstractContextManager] = nullcontext):
+        self.uplink, self.sending = uplink, sending
         self.cache: dict[str, tuple[float, list[str]]] = {}
 
     async def addresses(self, host: str, count_lookup: Callable[[], None]) -> list[str]:
@@ -1326,7 +1467,8 @@ class Resolver:
         problem: Exception = OSError("no resolver answered")
         for server in PUBLIC_DNS:
             try:
-                found, ttl = await asyncio.to_thread(dns_a, host, server, self.uplink.local)
+                found, ttl = await asyncio.to_thread(dns_a, host, server, self.uplink.local,
+                                                     sending=self.sending())
                 break
             except Refused:
                 raise
@@ -1378,16 +1520,31 @@ def _dropped_kind(e: BaseException, got: Optional[int] = None) -> str:
     return "other"
 
 
+def answer_no(kind: str, status: int, socks_code: int, text: str) -> bytes:
+    """What a client is answered in place of a connection."""
+    if kind == "socks5":
+        return bytes([5, socks_code, 0, 1, 0, 0, 0, 0, 0, 0])
+    body = (text + "\n").encode()
+    return (f"HTTP/1.1 {status} {STATUS_WORDS.get(status, 'Unavailable')}\r\n"
+            f"Content-Type: text/plain\r\nContent-Length: {len(body)}\r\n"
+            f"Connection: close\r\n\r\n".encode() + body)
+
+
 class Proxy:
-    def __init__(self, rule: Rule, uplink: Uplink, log: Log, limiter: Optional[Limiter] = None):
-        self.rule, self.uplink, self.log = rule, uplink, log
+    def __init__(self, rule: Rule, uplink: Uplink, log: Log, limiter: Limiter | None = None, *,
+                 switch: Switch):
+        self.rule, self.uplink, self.log, self.switch = rule, uplink, log, switch
         self.limiter = limiter or Limiter(Caps(), record=log.write_carried)
         refused_file = RefusedFile(
             log.folder, lambda r: place_of(r, uplink.own), self.limiter.clock
         )
         refused_file.on_limit = log.write_carried
+        refused_file.mark = log.mark
         self.refusals = Refusals(refused_file, self.limiter.clock)
-        self.resolver = Resolver(uplink)
+        self.resolver = Resolver(uplink, switch.sending)
+
+
+        self.out: dict[asyncio.Task, list[asyncio.StreamWriter]] = {}
         self.active = 0
         self.ids = itertools.count(1)
 
@@ -1435,10 +1592,15 @@ class Proxy:
 
 
 
-            sizes = await self.pipe(reader, writer, up_reader, up_writer, out_limit=body)
-            sizes["bytes_out"] += len(rest)
+            sizes = await self.pipe(reader, writer, up_reader, up_writer, len(rest), body)
+            if not self.switch.on:
+                sizes["off"] = True
             self.log.note({"event": "close", "id": record["id"], **sizes,
                            "seconds": round(time.monotonic() - started, 3)})
+        except asyncio.CancelledError:
+            if self.switch.on:
+                raise
+            self.called_off(record, writer)
         except Exception as e:
             if record.get("carried"):
                 self.log.note({"event": "dropped", "id": record["id"], "why": type(e).__name__})
@@ -1449,13 +1611,35 @@ class Proxy:
                                        **({"bytes": got} if got is not None else {})},
                                       f"dropped: {_dropped_kind(e, got)}")
         finally:
+            self.out.pop(asyncio.current_task(), None)
             self.active -= 1
             writer.close()
 
+    def called_off(self, record: dict, writer) -> None:
+        """A lookup or a dial that `cut` ended: answered and written down as what is tried while
+        it is off."""
+        entry = {**record, "reason": self.switch.why}
+        if record.get("carried"):
+            self.log.note({**entry, "event": "failed"})
+        else:
+            self.refusals.refused({**entry, "event": "refused"}, self.switch.category)
+        writer.write(answer_no(record["kind"], NO_CONNECTION_STATUS, NETWORK_UNREACHABLE,
+                               NO_CONNECTION))
+
+    async def cut(self) -> bool:
+        """The switch is off: everything past it ended now, both sides. Whether all of it has. A
+        connection is in `out` until the site has confirmed all it was sent (`send_end`)."""
+        for task, sides in self.out.items():
+            if len(sides) == 1:
+                task.cancel()
+            for side in sides if len(sides) > 1 else ():
+                cut_off(side)
+        if self.out:
+            await asyncio.wait(list(self.out), timeout=CUT_SECONDS)
+        return not self.out
+
     async def open(self, record: dict, writer) -> Optional[tuple]:
         """Check, log, then connect. Refuses (and answers) when any step fails."""
-        socks = record["kind"] == "socks5"
-
         async def refuse(status: int, socks_code: int, text: str, event: str,
                          logged: Optional[str] = None, category: str = "") -> None:
             """Answer `text`; the log keeps the precise reason (`logged`, or the text):
@@ -1463,18 +1647,15 @@ class Proxy:
             the connection log once it was ("failed" after its "open" record). A client
             that has gone meanwhile changes nothing."""
             entry = {**record, "event": event, "reason": logged or text}
+            self.out.pop(asyncio.current_task(), None)
+            if text == NO_CONNECTION:
+                status, socks_code = NO_CONNECTION_STATUS, NETWORK_UNREACHABLE
             if category:
                 self.refusals.refused(entry, category)
             else:
                 self.log.note(entry)
             try:
-                if socks:
-                    writer.write(bytes([5, socks_code, 0, 1, 0, 0, 0, 0, 0, 0]))
-                else:
-                    body = (text + "\n").encode()
-                    writer.write(f"HTTP/1.1 {status} {'Forbidden' if status == 403 else 'Unavailable'}\r\n"
-                                 f"Content-Type: text/plain\r\nContent-Length: {len(body)}\r\n"
-                                 f"Connection: close\r\n\r\n".encode() + body)
+                writer.write(answer_no(record["kind"], status, socks_code, text))
                 await writer.drain()
             except (ConnectionError, OSError):
                 pass
@@ -1485,7 +1666,7 @@ class Proxy:
             if isinstance(e, Capped):
                 await refuse(403, 2, e.shown, "refused", category=e.cap)
             else:
-                await refuse(503, 2, REFUSING_FOR_NOW, "refused",
+                await refuse(503, 2, NO_CONNECTION, "refused",
                              logged=f"refused: the rate caps could not be checked "
                                     f"({type(e).__name__}: {e})", category="for now")
 
@@ -1498,9 +1679,14 @@ class Proxy:
                 await refuse_capped(e)
             return True
 
+        if not self.switch.on:
+            await refuse(503, 2, NO_CONNECTION, "refused", logged=self.switch.why,
+                         category=self.switch.category)
+            return None
+        self.out[asyncio.current_task()] = [writer]
         full = self.log.full()
         if full:
-            await refuse(503, 2, REFUSING_FOR_NOW, "refused", logged=f"refused: {full}",
+            await refuse(503, 2, NO_CONNECTION, "refused", logged=f"refused: {full}",
                          category="for now")
             return None
         port, host = record["port"], record["host"]
@@ -1568,7 +1754,7 @@ class Proxy:
         try:
             self.log.write(record)
         except OSError as e:
-            await refuse(503, 2, REFUSING_FOR_NOW, "refused",
+            await refuse(503, 2, NO_CONNECTION, "refused",
                          logged=f"refused: the connection log could not be written ({e.strerror})",
                          category="for now")
             return None
@@ -1581,6 +1767,8 @@ class Proxy:
                          logged=f"could not connect: {e or type(e).__name__}")
             return None
 
+        self.out[asyncio.current_task()].append(upstream[1])
+
 
 
 
@@ -1589,7 +1777,7 @@ class Proxy:
             self.log.write({"event": "connected", "id": record["id"]})
         except OSError as e:
             upstream[1].close()
-            await refuse(503, 2, REFUSING_FOR_NOW, "refused",
+            await refuse(503, 2, NO_CONNECTION, "refused",
                          logged=f"refused: the connection log could not be written "
                                 f"({e.strerror or e})", category="for now")
             return None
@@ -1726,10 +1914,11 @@ class Proxy:
             self.log.note({"event": "cap-error", "error": f"{type(e).__name__}: {e}"})
             return {"error": "byte accounting failed"}
 
-    async def pipe(self, reader, writer, up_reader, up_writer,
+    async def pipe(self, reader, writer, up_reader, up_writer, before: int = 0,
                    out_limit: Optional[int] = None) -> dict:
-        """Both ways until each ends. `out_limit`: the most bytes taken from the model's side
-        (a plain request's body); then nothing more is read from it."""
+        """Both ways until each ends, and until the far side has confirmed all that was sent to it.
+        `before`: bytes sent to it already (a plain request). `out_limit`: the most bytes taken
+        from the model's side (that request's body); then nothing more is read from it."""
         sizes = {}
 
         async def copy(src, dst, key):
@@ -1744,29 +1933,37 @@ class Proxy:
                         IDLE_TIMEOUT):
                     if key == "bytes_out" and (failure := self.send_failure(len(chunk))):
                         sizes.update(failure)
-                        up_writer.close()
                         writer.close()
-                        break
+                        back.cancel()
+                        return
                     dst.write(chunk)
                     total += len(chunk)
 
                     await asyncio.wait_for(dst.drain(), IDLE_TIMEOUT)
                     if limit is not None and total >= limit:
-                        sizes[key] = total
-                        return
+                        break
             except (ConnectionError, OSError, asyncio.TimeoutError):
                 pass
             finally:
                 sizes[key] = total
-                try:
-                    if dst.can_write_eof():
-                        dst.write_eof()
-                except (OSError, RuntimeError):
-                    pass
+            with suppress(OSError, RuntimeError):
+                if dst is up_writer:
+                    await send_end(up_writer, before + total, back)
+                elif dst.can_write_eof():
+                    dst.write_eof()
+        back = asyncio.create_task(copy(up_reader, writer, "bytes_in"))
         try:
-            await asyncio.gather(copy(reader, up_writer, "bytes_out"), copy(up_reader, writer, "bytes_in"))
-        finally:
-            up_writer.close()
+            ends = await asyncio.gather(copy(reader, up_writer, "bytes_out"), back,
+                                        return_exceptions=True)
+            for end in ends:
+                if isinstance(end, Exception):
+                    raise end
+            sizes["bytes_out"] += before
+            await send_end(up_writer, sizes["bytes_out"], back)
+        except BaseException:
+            cut_off(up_writer)
+            raise
+        up_writer.close()
         return sizes
 
 
@@ -1848,6 +2045,27 @@ async def keep_tunnel(args, local_port: int, log: Log, job: int) -> None:
         await asyncio.sleep(wait)
 
 
+async def keep_switch(proxy: Proxy, answer: Callable[[bool], None]) -> None:
+    """Follow the switch: off is answered only once everything has ended, and an answer that
+    could not be written is written at the next look."""
+    given = None
+    while True:
+        changed = proxy.switch.look()
+        now = proxy.switch.on, proxy.switch.id
+        ended = proxy.switch.on or await proxy.cut()
+        if changed:
+            proxy.log.note({"event": "switched", "on": now[0],
+                            **({} if now[0] else {"reason": proxy.switch.why})})
+        if ended and given != now:
+            try:
+                answer(now[0])
+                given = now
+            except OSError as e:
+                if changed:
+                    proxy.log.note({"event": "switch-not-answered", "error": str(e)})
+        await asyncio.sleep(SWITCH_SECONDS)
+
+
 async def keep_uplink(uplink: Uplink, log: Log) -> None:
     while True:
         await asyncio.sleep(REFRESH_EVERY)
@@ -1874,6 +2092,10 @@ async def serve(args) -> None:
     qemu = winproc.open_process(args.qemu_pid)
     log = Log(args.log_dir)
     forget_port(args.log_dir, log)
+    switch = Switch(args.log_dir.parent.parent / SWITCH_FILE)
+    switch.look()
+    if switch.run:
+        log.mark = {"run": switch.run}
 
 
     import tempfile
@@ -1885,21 +2107,30 @@ async def serve(args) -> None:
 
 
         log.note({"event": "uplink-check-failed", "error": str(e)})
+    except OSError as e:
+        if switch.on:
+            raise
+
+        log.note({"event": "uplink-check-failed", "error": str(e)})
 
 
     limiter = Limiter(args.caps, record=log.write_carried, zone=args.shown_timezone)
     limiter.zone_file = args.zone_file
     counted = limiter.replay(log.carried(DAY))
-    proxy = Proxy(Rule(args.block, uplink), uplink, log, limiter)
+    proxy = Proxy(Rule(args.block, uplink), uplink, log, limiter, switch=switch)
     server = await asyncio.start_server(proxy.handle, "127.0.0.1", args.port, limit=MAX_HEAD)
     port = server.sockets[0].getsockname()[1]
+    created = winproc.created(winproc.k32.GetCurrentProcess())
     log.write({"event": "listening", "address": f"127.0.0.1:{port}", "adapter": uplink.local,
-               "qemu_pid": args.qemu_pid, "caps": asdict(args.caps), "counted_from_log": counted})
+               "on": switch.on, "qemu_pid": args.qemu_pid, "caps": asdict(args.caps),
+               "counted_from_log": counted})
     try:
-        record_port(args.log_dir, port, args.qemu_pid, winproc.created(winproc.k32.GetCurrentProcess()))
+        record_port(args.log_dir, port, args.qemu_pid, created)
     except OSError as e:
         log.note({"event": "port-not-recorded", "error": str(e)})
-    jobs =[keep_uplink(uplink, log), end_with(qemu, log, proxy), keep_listening(server, proxy, port, log),
+    jobs =[keep_switch(proxy, lambda on: record_answer(args.log_dir, created, switch.id, on)),
+            keep_uplink(uplink, log), end_with(qemu, log, proxy),
+            keep_listening(server, proxy, port, log),
             flush_refusals(proxy)]
     if args.tunnel:
         jobs.append(keep_tunnel(args, port, log, winproc.kill_job()))
@@ -1920,10 +2151,21 @@ PORT_FILE = "proxy-port.json"
 
 def record_port(folder: Path, port: int, qemu_pid: int, created: Optional[int]) -> None:
     """Write PORT_FILE whole (a temporary file, then replaced). Raises OSError."""
-    tmp = folder / (PORT_FILE + ".tmp")
-    tmp.write_text(json.dumps({"pid": os.getpid(), "created": created, "port": port,
-                               "qemu_pid": qemu_pid}), encoding="ascii")
-    os.replace(tmp, folder / PORT_FILE)
+    _publish(folder / PORT_FILE, {"pid": os.getpid(), "created": created, "port": port,
+                                  "qemu_pid": qemu_pid})
+
+
+def record_answer(folder: Path, created: int | None, number: str, on: bool) -> None:
+    """Write SWITCH_ANSWER whole: this proxy, the switching it follows and what it does now.
+    Raises OSError."""
+    _publish(folder / SWITCH_ANSWER, {"pid": os.getpid(), "created": created, "id": number,
+                                      "on": on})
+
+
+def _publish(path: Path, record: dict) -> None:
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(record), encoding="ascii")
+    os.replace(tmp, path)
 
 
 def forget_port(folder: Path, log: Log) -> None:

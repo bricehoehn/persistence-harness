@@ -12,8 +12,9 @@ from typing import Optional
 from . import archive as A
 from . import carry
 from . import wake
-from .config import CONTEXT_BOUND, CONTEXT_SETTINGS, MAKER_TEMPLATE
+from .config import CONTEXT_SETTINGS, LONGEST_PAUSE, MAKER_TEMPLATE, TAKEN_UP
 from .guard import reset_note
+from .life_folder import longest_pause_now
 from .model import TEXT
 from .naming import (
     NOT_CARRIED,
@@ -21,9 +22,14 @@ from .naming import (
     SAVED,
     SAVED_LINES,
     SHORT_LINES,
+    UNSAID_LINES,
+    line_of,
+    past,
+    saved,
     second,
     shorter,
     tool,
+    unsaid,
 )
 from .journal import BY_LAST_REPLY, JournalCopy
 from .notes import UNREADABLE_NOTES
@@ -195,7 +201,7 @@ class Turnover:
     """Part of `loop.Harness`: how a context begins and ends."""
 
     def _apply_next_context(self) -> dict:
-        """The settings of config.CONTEXT_BOUND taken up for the context about to open
+        """The settings of config.TAKEN_UP taken up for the context about to open
         (`next_context`, life_folder.settings_in_force: from_next_context, else the base
         value): each that differs from the value in force is set in every Settings object in
         play (the harness's, the tool list's, those the tools hold: ToolBox.held_settings), and
@@ -205,8 +211,10 @@ class Turnover:
         context comes after the opening, so no request and no call of the model's ever has the one
         without the other. Returns the settings switched, with the values they had."""
         wanted = getattr(self, "next_context", None) or {}
+        if LONGEST_PAUSE in wanted and (now := longest_pause_now(self.s)):
+            wanted = {**wanted, LONGEST_PAUSE: now}
         switched = {k: getattr(self.s, k) for k, v in wanted.items()
-                    if k in CONTEXT_BOUND and getattr(self.s, k) != v}
+                    if k in TAKEN_UP and getattr(self.s, k) != v}
         if not switched:
             return {}
         held: list = []
@@ -217,14 +225,16 @@ class Turnover:
             for obj in held:
                 setattr(obj, key, wanted[key])
         self.toolbox.remake(list(switched))
+        if LONGEST_PAUSE in switched and (redescribe := getattr(self, "redescribe", None)):
+            self.description = redescribe()
         return switched
 
     def _context_settings(self, ctx: int, switched: dict) -> dict:
-        """The values of config.CONTEXT_BOUND context `ctx` opens with, recorded in the store
+        """The values of config.TAKEN_UP context `ctx` opens with, recorded in the store
         (life_folder.settings_in_force reads them for as long as it is open), with a host-log
         line when they differ from the context before (or from those switched just now).
         Call inside the opening's transaction."""
-        values = {k: getattr(self.s, k) for k in CONTEXT_BOUND}
+        values = {k: getattr(self.s, k) for k in TAKEN_UP}
         self.store.set(f"{CONTEXT_SETTINGS}{ctx}", values)
         before = self.store.get(f"{CONTEXT_SETTINGS}{ctx - 1}")
         before = {**switched, **(before if isinstance(before, dict) else {})}
@@ -242,7 +252,9 @@ class Turnover:
         if pool is None:
             return self.notes.for_wake(first_context=first), ""
         if not pool.notes_lock.acquire(blocking=False):
-            return None, f"An edit of {self.notes.path} was in progress when this context began."
+            return None, line_of(
+                self.s, "notes_edited", "An edit of {path} was in progress when this context began."
+            ).format(path=self.notes.path)
         try:
             return self.notes.for_wake(first_context=first), ""
         finally:
@@ -251,8 +263,10 @@ class Turnover:
     def _opening_system(self, notes, missing):
 
 
+
         redescribe = getattr(self, "redescribe", None)
-        if self.s.post_program and self.s.post_setup == "first_message" and redescribe:
+        first = self.s.post_program and self.s.post_setup == "first_message"
+        if redescribe and (first or unsaid(self.s)):
             self.description = redescribe()
         return wake.system_blocks(
             self.description,
@@ -270,7 +284,7 @@ class Turnover:
     def _opening_history(self, prev, parts):
         if prev["recap"] and prev["recap"].startswith("none"):
             parts.append(
-                SAVED.none_for.format(n=prev["no"], why=prev["recap"][4:])
+                saved(self.s).none_for.format(n=prev["no"], why=prev["recap"][4:])
                 if self.s.new_names
                 else f"[no journal entry was saved for context {prev['no']}{prev['recap'][4:]}]"
             )
@@ -283,14 +297,14 @@ class Turnover:
                         self.s.shown_timezone,
                         self.s.timeline_chars,
                         self.s.review_fixes,
-                        self.s.new_names,
+                        saved(self.s),
                         getattr(self.s, "quoted_in_lines", False),
                     )
                 )
         if prev["ending"] == "guard_reset":
             parts.append(self._reset_note(prev["no"]))
         if prev["ending"] == "rejected":
-            parts.append(REJECTED_NOTE)
+            parts.append(line_of(self.s, "rejected", REJECTED_NOTE))
 
     def _opening_parts(self, entry, prev):
         cut_off = bool(entry and self.store.get(f"{ENTRY_CUT}{entry.context_no}"))
@@ -304,32 +318,20 @@ class Turnover:
             parts = [shown_entry]
         elif entry is not None and staged and self.s.review_fixes:
 
-            shown_entry, _ = self._fitted(
-                lambda n: (
-                    wake.opening(
-                        entry,
-                        self.s.shown_timezone,
-                        cap=n,
-                        cut_off=cut_off,
-                        renamed=self.s.new_names,
-                        at_offset=shorter(self.s),
-                    ),
-                    [],
-                ),
-                self.s.handover_entry_chars,
-                carry.start_budgets(self.s)["entry"],
-            )
-            parts = [
-                shown_entry
-                or wake.opening(
+            def block(n: int) -> str:
+                return wake.opening(
                     entry,
                     self.s.shown_timezone,
-                    cap=0,
+                    cap=n,
                     cut_off=cut_off,
-                    renamed=self.s.new_names,
+                    renamed=saved(self.s),
                     at_offset=shorter(self.s),
                 )
-            ]
+
+            shown_entry, _ = self._fitted(
+                lambda n: (block(n), []), *self._entry_room(entry, block)
+            )
+            parts = [shown_entry or block(0)]
         else:
             parts = [
                 wake.opening(
@@ -337,7 +339,7 @@ class Turnover:
                     self.s.shown_timezone,
                     cap=self.s.handover_entry_chars if staged else None,
                     cut_off=cut_off,
-                    renamed=self.s.new_names,
+                    renamed=saved(self.s),
                     at_offset=shorter(self.s),
                 )
             ]
@@ -392,7 +394,7 @@ class Turnover:
 
 
             self._record_description(ctx, self.description)
-            opening = "\n\n".join(parts)
+            opening = "\n\n".join(filter(None, parts))
 
 
             settings = self._context_settings(ctx, switched)
@@ -409,7 +411,7 @@ class Turnover:
                 self.store.set(
                     "post_described", [ctx, "app" if self.toolbox.s.post_program else "none"]
                 )
-            text = opening + "\n\n" + self._wake_text(ctx, trigger="start")
+            text = "\n\n".join(filter(None, (opening, self._wake_text(ctx, trigger="start"))))
             self._append_message(
                 ctx, "user", [{"type": "text", "text": text}] + self._take_wake_pictures()
             )
@@ -655,6 +657,17 @@ class Turnover:
                 and entry.context_no == prev["no"] and entry.text.strip()
                 and shown is not None and marked(entry.text) in shown else None)
 
+    def _entry_room(self, entry, block) -> tuple[int, int]:
+        """The characters and tokens the text saved last may take when a context begins; `block`
+        makes it from at most so many characters. With naming.unsaid the model was told that what
+        comes next begins with it: whole, up to the size a last reply can have."""
+        chars, budget = self.s.handover_entry_chars, carry.start_budgets(self.s)["entry"]
+        if unsaid(self.s) and entry is not None:
+            chars = max(chars, len(entry.text))
+            most = self.s.context_tokens - self.s.last_reply_at()
+            budget = max(budget, min(self._tokens_at_most(block(chars)), most))
+        return chars, budget
+
     def _pooled_opening(
         self, entry, prev, cut_off: bool, calls: carry.LastActions | None = None
     ) -> tuple[str, tuple[str | None, list[int]]]:
@@ -669,9 +682,12 @@ class Turnover:
 
         def opening(n: int):
             return (wake.opening(entry, s.shown_timezone, cap=n, cut_off=cut_off,
-                                 renamed=s.new_names, at_offset=True), [])
-        parts.append(carry.Part("entry", opening, s.handover_entry_chars, budgets["entry"],
-                                most_chars=s.handover_entry_chars))
+                                 renamed=saved(s), at_offset=True), [])
+        chars, budget = self._entry_room(entry, lambda n: opening(n)[0])
+        ceilings = carry.pool_ceilings(s)
+        ceilings["all"] += budget - budgets["entry"]
+        budgets["entry"] = budget
+        parts.append(carry.Part("entry", opening, chars, budgets["entry"], most_chars=chars))
         by: dict = {}
         if prev is not None:
             def entry_whole() -> Optional[str]:
@@ -702,7 +718,7 @@ class Turnover:
                           s.carry_mail_chars, budgets["mail"]),
                       carry.Part("reads", reads, s.carry_reads_chars, budgets["reads"])]
         by.update({p.name: p for p in parts})
-        carry.share_pool(parts, self._tokens_at_most, carry.pool_ceilings(s))
+        carry.share_pool(parts, self._tokens_at_most, ceilings)
         shown_entry = by["entry"].text or opening(0)[0]
         if prev is None:
             return shown_entry, (None, [])
@@ -710,10 +726,14 @@ class Turnover:
         dropped = [n for n in ("actions", "reads", "mail", "thinking")
                    if n in by and by[n].exists and by[n].text is None]
         if dropped:
-            blocks.append(carry.left_out_line(
+            line = carry.left_out_line(
                 prev["no"], dropped, prev["first_item"], prev["last_item"],
                 app=bool(s.post_program),
-                fallback=bool(prev["recap"]) and prev["recap"].startswith("none")))
+                fallback=bool(prev["recap"]) and prev["recap"].startswith("none"))
+            if unsaid(s):
+                line = line.replace(f"Context {prev['no']}", "Before this", 1)
+                line = line.replace("The complete context is in", "All of it is in")
+            blocks.append(line)
 
         for n in ("actions", "reads", "mail", "thinking"):
             p = by.get(n)
@@ -884,6 +904,7 @@ class Turnover:
             "ORDER BY id", (no, A.THOUGHT, A.SELF)).fetchall()
         fallback = bool(prev["recap"]) and prev["recap"].startswith("none")
         pieces: list[tuple[int, str]] = []
+        where = "" if unsaid(self.s) else f"in context {no} "
         if prev["ending"] == "guard_reset":
             first = self.db.execute(
                 "SELECT first_item, clean_chars FROM guard_log WHERE context_no=? AND counted=1 "
@@ -901,8 +922,8 @@ class Turnover:
                     break
                 else:
                     break
-            what = (f"what you thought and wrote in context {no} before it began to repeat"
-                    if fallback else f"your thinking in context {no} from before it began "
+            what = (f"what you thought and wrote {where}before it began to repeat"
+                    if fallback else f"your thinking {where}from before it began "
                                      f"to repeat")
         else:
 
@@ -911,8 +932,8 @@ class Turnover:
 
             pieces = [(r["id"], r["text"]) for r in rows
                       if r["id"] <= upto and (fallback or _is_thinking(r))]
-            what = (f"the end of what you thought and wrote in context {no}" if fallback
-                    else f"the end of your thinking in context {no}")
+            what = (f"the end of what you thought and wrote {past(self.s, f'in context {no}')}" if fallback
+                    else f"the end of your thinking {past(self.s, f'in context {no}')}")
         whole = "\n\n".join(text for _, text in pieces).strip()
         if not whole:
             return None, []
@@ -921,6 +942,8 @@ class Turnover:
 
             head = carry.thinking_head(no, len(tail), len(whole), pieces[0][0], pieces[-1][0],
                                        fallback, prev["ending"] == "guard_reset")
+            if unsaid(self.s):
+                head = head.replace(f"Context {no}", "Before this", 1)
             return (f"{head}\n{marked(tail)}\n{wake.CARRIED_END}",
                     [item for item, _ in pieces])
 
@@ -933,7 +956,7 @@ class Turnover:
         """Only repetition is counted (circling, the same call), so that is the reason."""
         n = self.db.execute("SELECT COUNT(*) FROM guard_log WHERE context_no=? AND counted=1",
                             (no,)).fetchone()[0]
-        return reset_note(n)
+        return reset_note(n, unsaid(self.s))
 
     def _turnover_blocks(self, ctx: int, *, requested: bool = False) -> list[dict]:
         """The turnover prompt, if this context is due to end. Call inside a transaction."""
@@ -947,7 +970,9 @@ class Turnover:
 
 
             self._record_template_turn(ctx, tools=[])
-            if self._quiet_rollover():
+            if unsaid(self.s):
+                line = UNSAID_LINES["keep"]
+            elif self._quiet_rollover():
                 line = ROLLOVER_LAST
                 if requested:
                     line = _ACCOUNT + "\n" + line
@@ -1244,6 +1269,8 @@ class Turnover:
         first stage line. Before (and with a handover other than staged), the size alone
         (Settings.context_line_always), else None, as in a life begun before."""
         size = self._size_after_reply(ctx)
+        if size is not None and unsaid(self.s) and not self.s.context_size_hidden:
+            return UNSAID_LINES["count"].format(used=size, size=self.s.context_tokens)
         if self._quiet_rollover() or size is None:
             return None
         measured = self._confirmed_size(ctx, size)
@@ -1396,7 +1423,7 @@ class Turnover:
                 self._add_turnover_prompt(ctx)
                 self._system_item(f"the last reply of context {ctx} was asked for: {why}")
             return True
-        stage = self._stage_of(used)
+        stage = 0 if unsaid(self.s) else self._stage_of(used)
         if stage <= st["shown"]:
             return False
         with self.store.tx():
@@ -1428,7 +1455,7 @@ class Turnover:
         and before the gate line not past reply_ceiling_tokens either."""
         if recap:
             return self.s.context_tokens - self.s.context_safety_tokens
-        if self._handover(ctx)["shown"] >= GATE:
+        if self._handover(ctx)["shown"] >= GATE or unsaid(self.s):
             return self._reserve_floor()
         return min(self.s.reply_ceiling_tokens, self._reserve_floor())
 
@@ -1474,7 +1501,7 @@ class Turnover:
             return ToolResult(problem, is_error=True, refused=True)
         if ends:
             if self.s.voluntary_handover:
-                return ToolResult("Handover requested.")
+                return ToolResult(line_of(self.s, "requested", "Handover requested."))
             return ToolResult(ENDED_BY_TOOL_RENAMED if self.s.new_names else ENDED_BY_TOOL)
         if self._quiet_rollover():
             return ToolResult("end_context was not run.", is_error=True)
@@ -1537,7 +1564,11 @@ class Turnover:
             return None
         size = self._size_after_reply(ctx)
         limit = self._reserve_floor()
-        if self._quiet_rollover() and not self._handover(ctx).get("notice"):
+        if (
+            self._quiet_rollover()
+            and not unsaid(self.s)
+            and not self._handover(ctx).get("notice")
+        ):
 
 
             limit = min(

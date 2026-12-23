@@ -56,7 +56,6 @@ BODY_LIMIT = 1024
 MARK_HEADER = "X-App-Reached"
 
 ROUTE = "/api/remote"
-
 ROUTES = frozenset({ROUTE, *(f"{ROUTE}/{act}" for act in ("on", "off", "cancel", "test"))})
 
 _HOST = re.compile(r"(?=.{4,253}\Z)[a-z0-9-]{1,63}(\.[a-z0-9-]{1,63})+")
@@ -94,6 +93,7 @@ class SignedIn(NamedTuple):
     login: str
     host: str
     addresses: frozenset[str]
+    names: dict[str, str] = {}
 
 
 class Said(NamedTuple):
@@ -272,9 +272,23 @@ def signed_in(tool: _Tool) -> SignedIn | None:
         host = me["DNSName"].rstrip(".").lower()
         own = frozenset(address.lower() for address in me["TailscaleIPs"] or [])
         on = answer["BackendState"] == "Running" and not me.get("Tags")
+        names = _names(answer.get("Peer"), me["UserID"])
     except (RemoteError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
         return None
-    return SignedIn(login, host, own) if on and login and _HOST.fullmatch(host) and own else None
+    known = on and login and _HOST.fullmatch(host) and own
+    return SignedIn(login, host, own, names) if known else None
+
+
+def _names(peers, user) -> dict[str, str]:
+    """The name Tailscale gives each device of this user, unlike the one a device gives itself
+    ("HostName"). One that cannot be read is left out: its question is then marked."""
+    found = {}
+    for peer in peers.values() if isinstance(peers, dict) else ():
+        with contextlib.suppress(KeyError, TypeError, AttributeError):
+            name = peer["DNSName"].partition(".")[0]
+            if peer["UserID"] == user and re.fullmatch("[a-z0-9-]{1,63}", name.lower()):
+                found |= {address.lower(): name for address in peer["TailscaleIPs"]}
+    return found
 
 
 
@@ -718,8 +732,10 @@ class Remote:
             now["problem"] = problem or error.problem
         return now
 
-    def answer(self, method: str, path: str, body: dict | None = None) -> tuple[int, dict]:
-        """The page's requests. Whoever calls this has made sure that they come from this PC."""
+    def answer(
+        self, method: str, path: str, body: dict | None = None, _asker=None
+    ) -> tuple[int, dict]:
+        """The page's requests, from this PC or from an added device."""
         act = path.removeprefix(f"{ROUTE}/")
         if (method, path) == ("GET", ROUTE):
             return HTTPStatus.OK, self.look()

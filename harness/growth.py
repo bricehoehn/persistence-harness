@@ -30,7 +30,8 @@ WINDOW_DAYS = 7.0
 MIN_SPAN_SECONDS = 3600.0
 FRESH_SECONDS = 4 * 3600.0
 NAMES = {"archive": "archive (life.db)", "vectors": "search vectors",
-         "pictures": "pictures", "files record": "the files record",
+         "pictures": "pictures", "message files": "messages and the files with them",
+         "files record": "the files record",
          "proxy logs": "the model's machine's proxy logs (shared by every life on it)",
          "disk image": "the model's machine's disk image with its snapshots",
          "copies": "copies (daily backups, archive copy)", "host logs": "host logs"}
@@ -44,6 +45,7 @@ def category_paths(s) -> dict[str, list[Path]]:
                     s.db_path.with_name(s.db_path.name + "-shm")],
         "vectors": [d / "vectors", s.vectors_path.parent],
         "pictures": [s.screens_dir, s.mail_pictures_dir],
+        "message files": [s.mail_in_dir.parent],
         "files record": [d / "machine-files"],
         "copies": [s.backups_path, s.mirror_dir],
         "host logs": [s.host_log_path, s.server_log_path, d / "health.jsonl"],

@@ -14,17 +14,18 @@ from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 
-from . import context_limits
+from . import context_limits, internet_switch
 from .config import MAIL_DELIVERIES, OLD_DOOR_KEYS, Settings, door_of_old
 from .draft_opening import saved_opening
 from .fixture_targets import direct
 from .life_folder import LIFE_FILE, OPENING_FILE, LifeError, _toml, target_settings
-from .model_choices import ModelChoiceError, ModelChoices, _template
+from .model_choices import STRATA_MOST, ModelChoiceError, ModelChoices, _template, strata_sized
 from .power import settled_stop
 from .run_disks import RUN_ID, DiskError, id_of, name_run
 from .run_draft import (
     _DEFAULTS,
     _NO_POLICY,
+    CONTEXTS_UNSAID,
     DraftConflict,
     DraftError,
     DraftStore,
@@ -130,6 +131,7 @@ def _capabilities(host: dict, plan: dict) -> Settings:
         path = host["chat_template_file"]
         base.chat_template_file = Path(path) if isinstance(path, str) and path else None
     base.auto_context = host.get("auto_context", True)
+    base.contexts_unsaid = True
     for key, value in plan.items():
         setattr(base, key, value)
     return base
@@ -211,12 +213,15 @@ def _project(template: str, options: RunOptions, *, catalog: bool):
     defaults = context_limits.limits(window, external=external, overrides=host)
     base = _capabilities(host, defaults)
     schema = {k: v for k, v in option_schema(base).items() if k not in host}
-    if host.keys() & original.keys() or "server_args" in host:
+
+    if host.keys() & original.keys() or ("server_args" in host and not catalog):
         schema.pop("context_tokens", None)
+
+    most = max(approved, STRATA_MOST) if host.get("strata_config") else approved
     if "context_tokens" in schema:
-        schema["context_tokens"].update(default=approved, maximum=approved)
+        schema["context_tokens"].update(default=approved, maximum=most)
     values = options.as_dict()
-    if values.keys() - schema.keys() or window > approved:
+    if values.keys() - schema.keys() or window > most:
         raise DraftError("An option is unavailable for the selected profile.")
     if not base.auto_context:
         return schema, {}, template
@@ -234,6 +239,18 @@ def _project(template: str, options: RunOptions, *, catalog: bool):
     return schema, {**plan, "last_reply_at": base.last_reply_at()}, template
 
 
+def _sized(template: str, context: int | None) -> str:
+    """The size of a Strata model stands in its settings file too."""
+    host = tomllib.loads(template)
+    if context is None or not host.get("strata_config"):
+        return template
+    path, digest = strata_sized(Path(host["strata_config"]), context)
+    return _template(host | {"strata_config": str(path), "strata_sha256": digest})
+
+
+_CONFLICT = "The communication settings conflict with the host template."
+
+
 def _policy_tools(host, values):
     if "tool_policy" in host:
         return ()
@@ -241,9 +258,13 @@ def _policy_tools(host, values):
         door = door_of_old(host).get("door", values.settings_overrides()["door"]) or "mailbox"
     except ValueError:
         raise DraftError("Invalid host communication settings.") from None
-    delivery = host.get("mail_delivery", Settings.mail_delivery)
-    if delivery not in MAIL_DELIVERIES or door != values.settings_overrides()["door"]:
-        raise DraftConflict("The communication settings conflict with the host template.")
+    choices = values.settings_overrides()
+    delivery = choices.get("mail_delivery")
+    if delivery and "mail_delivery" in host:
+        raise DraftConflict(_CONFLICT)
+    delivery = delivery or host.get("mail_delivery", Settings.mail_delivery)
+    if delivery not in MAIL_DELIVERIES or door != choices["door"]:
+        raise DraftConflict(_CONFLICT)
     return _portable_tools(values.communication, delivery)
 
 
@@ -254,9 +275,14 @@ def _settings_text(
     if template_door:
 
         del choices["door"]
+    if "mail_delivery" in choices and "mail_delivery" in tomllib.loads(template):
+        raise DraftConflict(_CONFLICT)
+    if "mail_delivery" in choices and "line_role" not in tomllib.loads(template):
+        choices["line_role"] = "program"
     options = draft.options.as_dict()
     if options:
         _, _, template = _project(template, draft.options, catalog=draft.model_id is not None)
+        template = _sized(template, draft.options.context_tokens)
     choices.update(options)
     lines = [f"{key} = {_toml(value)}" for key, value in choices.items()]
     if options:
@@ -273,6 +299,20 @@ def _settings_text(
         lines.append(_POLICY_MARK)
         lines.extend(f"tool_policy.{key} = {_toml(mode)}" for key, mode in draft.tool_policy.rules)
     return "\n".join([*lines, template]).encode("utf-8")
+
+
+def as_made(text: bytes | None, raw: bytes) -> bytes | None:
+    """Settings made again from their choices, as the program that wrote `raw` made them: before
+    1.1.0 a new run had no line that contexts are not spoken of, nor how messages from the start
+    come."""
+    if text is None:
+        return None
+    later = [f"{CONTEXTS_UNSAID} = "]
+    if b"mail_delivery = " not in raw:
+        later += ["mail_delivery = ", "line_role = "]
+    lines = text.decode("utf-8").split("\n")
+    kept = [x for x in lines if not (x.startswith(tuple(later)) and x.encode("utf-8") not in raw)]
+    return "\n".join(kept).encode("utf-8")
 
 
 def _prepared_id(draft: RunDraft) -> str:
@@ -309,6 +349,8 @@ def _stage(folder: Path, text: bytes, draft: RunDraft, opening: bytes | None) ->
     s.make_dirs()
     if draft.values.machine:
         name_run(folder, _prepared_id(draft))
+        if not draft.values.internet:
+            internet_switch.remember(folder, False)
     return _layout(folder, opening)
 
 
@@ -320,6 +362,10 @@ def untouched(folder: Path) -> bool:
     except (OSError, RuntimeError, ValueError, PreparationError):
         return False
     return True
+
+
+def _plain(path: Path) -> bool:
+    return direct(path, optional=True) and path.is_file()
 
 
 def _idle_check(folder: Path, path: Path) -> bool:
@@ -345,6 +391,10 @@ def _layout(folder: Path, opening: bytes | None) -> set[Path]:
             raise PreparationError("The prepared opening has changed.")
         allowed.add(path)
     allowed |= settled_stop(folder)
+    switch = internet_switch.choice_file(
+        folder
+    )
+    allowed |= {path for path in (switch, internet_switch.unfinished(switch)) if _plain(path)}
     if id_of(folder) is not None:
         allowed.add(folder / RUN_ID)
     pending = [folder]
@@ -408,7 +458,12 @@ class RunPreparer:
             return plain
         if self._machine is None or self._machine.root is None:
             raise MachineRefused("No machine is set up on this PC for this run.")
-        return self._machine.template(plain)
+        template = self._machine.template(plain)
+        if draft.values.size is None:
+            return template
+        from .machine_settings import _rewrite
+
+        return _rewrite(template.encode(), draft.values.size).decode()
 
     def _plain_profile(self, draft: RunDraft) -> str:
         if draft.model_id is None:
@@ -460,6 +515,23 @@ class RunPreparer:
         """Return checked token allocations and character caps, without promising request fit."""
         if self._drafts.get(draft.draft_id) != draft:
             raise DraftConflict("The draft has changed or is missing.")
+        return self._preview(draft, options)
+
+    def check(self, draft: RunDraft) -> dict:
+        """All that is asked of the choices of a draft that need not be saved, with a model: what
+        the options may be and come to, and the tools whose use can be restricted."""
+        tools = _policy_tools(tomllib.loads(self._profile(draft)), draft.values)
+        if dict(draft.tool_policy.rules).keys() - set(tools):
+            raise DraftConflict("The selected tool restrictions are unavailable.")
+        return {**self._preview(draft, draft.options), "tools": tools}
+
+    def files(self, draft: RunDraft) -> list[Path]:
+        """The engine and the model's files that a run made of this draft would start with."""
+        named = tomllib.loads(self._profile(draft))
+        kinds = ("server_program", "model_file", "vision_file", "lora_file")
+        return [Path(named[kind]) for kind in kinds if named.get(kind)]
+
+    def _preview(self, draft: RunDraft, options: RunOptions) -> dict:
         template, catalog = self._profile(draft), draft.model_id is not None
         try:
             try:

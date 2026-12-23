@@ -10,10 +10,14 @@
 #ifndef Tree
   #error Compile this with build.py
 #endif
+; Label: what people see in place of the number, for a preview.
+#ifndef Label
+  #define Label Version
+#endif
 #if Test == "1"
-  #define Shown Name + " " + Version + " (TEST BUILD)"
+  #define Shown Name + " " + Label + " (TEST BUILD)"
 #else
-  #define Shown Name + " " + Version
+  #define Shown Name + " " + Label
 #endif
 #define Folder "app-" + Version
 
@@ -516,12 +520,18 @@ end;
 procedure DeinitializeSetup;
 var
   Code: Integer;
+  Broken: Boolean;
 begin
-  { Only here: entries of [Run] come before the switch. A refused update has closed the program all the
-    same: then the version in use opens again. }
+  Broken := Began and not Switched and (Changing <> 0);
+  if Broken then begin
+    Release;
+    Reopen := Named(0) <> '';
+  end;
+  { Only here: entries of [Run] come before the switch. An update that was refused or broke off has closed the
+    program all the same: then the version in use opens again, and says that the update was not installed. }
   if Reopen and Asked('/START') then
     ExecAsOriginalUser(ExpandConstant('{app}\{#Name}.exe'), '', ExpandConstant('{app}'), SW_SHOWNORMAL, ewNoWait, Code);
-  if Began and not Switched and (Changing <> 0) then
+  if Broken then
     SuppressibleMsgBox('The installation was not finished. Your runs, models and settings were not touched. If this version was installed before, '
       + 'its files may be damaged now: run this setup again to repair them. Another version stays in use as it was.', mbError, MB_OK, IDOK);
 end;

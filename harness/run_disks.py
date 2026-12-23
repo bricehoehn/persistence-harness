@@ -4,6 +4,7 @@
     disks\\<run id>.qcow2   the disk of every other run, at rest
     disks\\clean.qcow2      the finished machine no run has used. New disks are copied from it
     disks\\owners.json      whose disk is in the slot, and which run has which id
+    disks\\<run id>.loading a copy of that run's disk that is being taken back to a checkpoint
     one-disk-per-run.txt    made with the first run's disk: from then on a missing disks\\ is a
                             fault, never a machine with one disk for one run
     <run>\\machine-disk-id.txt   the run's id, in its own folder
@@ -23,6 +24,7 @@ disks\\ and without the mark (built by hand, for one run) is used as it always w
 
 import contextlib
 import ctypes
+import hashlib
 import json
 import os
 import re
@@ -53,6 +55,7 @@ _NOT_WHILE_ON = (
     "a disk of its own, and that disk is made only while the machine is off. Stop the run that "
     "uses the machine, with its machine, then prepare this run again. Nothing was made."
 )
+_IN_USE = "The computer of this run is on, or it could not be confirmed that it is off."
 _UNREADABLE = "The record of the machine's disks could not be read, so nothing was changed."
 
 
@@ -249,7 +252,7 @@ def _off(vm, words: str = _NOT_MOVED) -> None:
     if not (
         power._machine_processes(vm).absent
         and power.supervisor_absent(vm)
-        and power._vm_processes(vm) == []
+        and power.way_out_absent(vm)
     ):
         raise DiskError(words)
 
@@ -397,6 +400,48 @@ def allot(vm, life: Path, key: str) -> None:
         name_run(life, key)
 
 
+def in_use(vm, life: Path) -> str:
+    """Why the disk of this run cannot be taken away now, or nothing. Only looks."""
+    try:
+        if disk_of(vm.root, life) == slot(vm.root):
+            _off(vm, _IN_USE)
+    except DiskError as error:
+        return _IN_USE if str(error) == _IN_USE else ""
+    return ""
+
+
+def remove(vm, life: Path, key: str) -> None:
+    """The disk of a run that is deleted for good, and its name in the record. `life`: where the
+    run's folder was. Broken off anywhere it can be done again, and no other run is held up."""
+    from .startwindow import _same_folder
+
+    root = vm.root
+    with power.start_transition(vm, None) as held:
+        if not held:
+            raise DiskError(power.BUSY_WINDOW)
+        record = _read(root)
+        if key not in record["runs"]:
+            return
+        if not _same_folder(record["runs"][key]["life"], life):
+            raise DiskError("The disk of this run is recorded for another folder.")
+        if record["slot"] == key:
+            if _there(slot(root)):
+                _in_slot(root, record)
+                _off(vm, _IN_USE)
+                _unlabel(slot(root))
+                _rename(slot(root), _rest(root, key))
+            record["slot"] = None
+            _write(root, record)
+        try:
+            held_retry(lambda: _rest(root, key).unlink(missing_ok=True))
+        except OSError:
+            raise DiskError(
+                "The disk of this run could not be deleted. Another program may have it open."
+            ) from None
+        del record["runs"][key]
+        _write(root, record)
+
+
 def _mark(root: Path, record: dict) -> None:
     """From the first disk on. The record is there before the mark says that it must be."""
     if os.path.lexists(root / MARK):
@@ -440,3 +485,79 @@ def _copy_clean(root: Path, key: str) -> None:
         with contextlib.suppress(OSError):
             part.unlink(missing_ok=True)
         raise DiskError(f"The run's disk could not be made ({error.strerror}).") from None
+
+
+
+
+
+_BLOCK = 8 * 2**20
+
+
+def _beside(root: Path, life: Path) -> Path:
+    key = _key(_read(root), life)
+    if key is None:
+        raise DiskError("This run has no disk for the machine.")
+    return root / "disks" / f"{key}.loading"
+
+
+def copy_beside(root: Path, life: Path, say, called_off) -> Path:
+    """A whole copy of this run's disk beside the disks, read back. The caller holds the start locks
+    and knows that the machine is off. Every other checkpoint is in the disk too: so it is never
+    changed itself, only replaced by a copy that is known to be whole."""
+    source, target = disk_of(root, life), _beside(root, life)
+    size = source.stat().st_size
+    clear_beside(root, life)
+    if shutil.disk_usage(root).free < size + DISK_PAUSE_BYTES:
+        raise DiskError(
+            "There is not enough free space on the PC: for a while the disk of the run's computer "
+            f"is there twice, which takes {_gb(size)} more, and {_gb(DISK_PAUSE_BYTES)} stay free."
+        )
+    try:
+        was = hashlib.sha256()
+        with source.open("rb") as old, target.open("xb") as new:
+            _pass_on(old, size, "Copying the computer's disk", say, called_off, was, new.write)
+            new.flush()
+            os.fsync(new.fileno())
+        now = hashlib.sha256()
+        with target.open("rb") as new:
+            _pass_on(new, size, "Reading the copy back", say, called_off, now)
+        if was.digest() != now.digest() or target.stat().st_size != size:
+            raise DiskError("The copy of the computer's disk was not the same.")
+    except OSError as error:
+        raise DiskError(f"The computer's disk could not be copied ({error.strerror}).") from None
+    return target
+
+
+def _pass_on(file, size, words, say, called_off, digest, write=lambda _part: None) -> None:
+    done = 0
+    while part := file.read(_BLOCK):
+        called_off()
+        digest.update(part)
+        write(part)
+        done += len(part)
+        say(words, done, size)
+
+
+def _gb(size: int) -> str:
+    return f"{size / 2**30:.1f} GB"
+
+
+def clear_beside(root: Path, life: Path) -> None:
+    with contextlib.suppress(FileNotFoundError):
+        _beside(root, life).unlink()
+
+
+def take_beside(vm, life: Path, *, locked: bool = False) -> bool:
+    """The copy in place of the disk it was made of: one step, and the only one that replaces a
+    disk. Done already: nothing is left to do. False: a start is under way or the machine is on.
+    `locked`: the caller holds the start locks."""
+    ready = _beside(vm.root, life)
+    if not _there(ready):
+        disk_of(vm.root, life)
+        return True
+    with contextlib.nullcontext(True) if locked else power.start_transition(vm, None) as held:
+        target = disk_of(vm.root, life)
+        if not held or (target == slot(vm.root) and not power._machine_processes(vm).absent):
+            return False
+        held_retry(lambda: os.replace(ready, target))
+    return True

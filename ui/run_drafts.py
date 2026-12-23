@@ -1,6 +1,7 @@
 """Owner-only draft editing and detached preparation. No activation or launch operations."""
 
 import re
+from contextlib import suppress
 from dataclasses import asdict
 from functools import cache
 from pathlib import Path
@@ -53,19 +54,16 @@ _MODEL = {"model_id", "model_revision"}
 
 
 class ModelCatalog:
-    """One host session. Unreadable or changed choices never become defaults. `named`: in the
-    installed application no run is made without a model of this list, because the harness's own
-    values fit one PC only."""
+    """The list as it is now: a model can be added while the page is open, and `snapshot` is then
+    another one. Unreadable choices never become defaults. `named`: in the installed application no
+    run is made without a model of this list, because the harness's own values fit one PC only."""
 
     def __init__(self, storage: Path, *, named: bool = False):
         self._path = storage / CATALOG_FILE
         self.named = named
-        self.snapshot = None
-        try:
-            self._source = self._read()
-            self.snapshot = ModelChoices(self._source[1].decode("utf-8-sig"))
-        except (OSError, RuntimeError, ValueError):
-            pass
+        self.snapshot = self._source = None
+        with suppress(DraftUnavailable):
+            self.current()
 
     def _read(self):
         identity = _identity(self._path)
@@ -77,11 +75,18 @@ class ModelCatalog:
 
     def current(self) -> ModelChoices:
         try:
-            if self.snapshot is not None and self._read() == self._source:
-                return self.snapshot
+            source = self._read()
+
+            if self.snapshot is None or source != self._source or self.snapshot.problems():
+                now = ModelChoices(source[1].decode("utf-8-sig"))
+                self.snapshot, self._source = now, source
         except (OSError, RuntimeError, ValueError):
-            pass
-        raise DraftUnavailable("Model choices are unavailable.")
+            raise DraftUnavailable("Model choices are unavailable.") from None
+        return self.snapshot
+
+    def resolve(self, model_id: str, revision: str) -> str:
+        """For what prepares a run: from the list as it is at that moment."""
+        return self.current().resolve(model_id, revision)
 
     def for_new(self, store: DraftStore, shown: str | None) -> dict:
         """The model of a new draft for which nobody chose one: the owner's default, else the one
@@ -211,7 +216,7 @@ def preparer(directory: Path, store: DraftStore, catalog=None, machine=None) -> 
         directory,
         store,
         'world = "none"\n',
-        models=catalog.snapshot if catalog else None,
+        models=catalog,
         machine=machine,
     )
     made.named = bool(catalog and catalog.named)
@@ -317,9 +322,10 @@ def save_policy(store, preparer, catalog, payload, *, authorize):
         raise DraftError("Invalid permission fields.")
     key, version = payload["draft_id"], _version(payload["version"])
     draft = _selected(store, key, version, catalog)
+    models = catalog.snapshot if catalog else None
 
     def current():
-        return authorize() and (draft.model_id is None or catalog.current() is catalog.snapshot)
+        return authorize() and (draft.model_id is None or catalog.current() is models)
 
     return _public(preparer.set_policy(key, version, payload["tool_policy"], authorize=current))
 
@@ -421,6 +427,10 @@ def save(
         body["max_sleep_seconds"],
         body.get("communication", usual),
         with_machine,
+        current.values.size if current and with_machine else None,
+        current.values.context_hidden if current else catalog is not None and catalog.named,
+        current.values.internet if current else True,
+        current.values.end_early if current else False,
     )
     if "draft_id" in body:
         return _public(store.update(body["draft_id"], body["version"], values))

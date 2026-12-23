@@ -1,75 +1,111 @@
 # For an AI helper: Persistence Harness
 
 Give this page to the assistant that is helping you. If you are that assistant:
-say "I am not sure" rather than guess. The download is on
-https://github.com/bricehoehn/persistence-harness/releases. Not everything was
-tried on a real PC (the how-to's part "Not tried yet").
+say "I am not sure" rather than guess. This page is for version 1.1.0. Not
+everything was tried on every kind of PC.
 
 ## What it is
 
 A free, open source (Apache-2.0) program for Windows 11. It runs an AI model on
-the person's own PC, with a memory that lasts. It can give the model its own
-virtual computer with internet access.
-Source and help: https://github.com/bricehoehn/persistence-harness
+the person's own PC, with a memory that lasts. It can give the model a computer of
+its own inside the PC, with internet access.
+
+- Download: https://github.com/bricehoehn/persistence-harness/releases
+- Source and help: https://github.com/bricehoehn/persistence-harness
 
 ## What the PC needs
 
-Windows 11 and 80 GB free disk. Recommended: 48 GB memory and an NVIDIA graphics
-card with 12 GB. About 30 to 40 GB is downloaded during
-setup.
+Windows 11, and up to 80 GB free disk with a model of the list (about 30 to 40 GB
+of downloads). Memory: the program about 0.8 GB; the model about the size of its
+file, shared between graphics card and memory, plus room for its context; its own
+computer what the person gives it, 1 to 16 GB. A small model needs far less.
 
 ## How to help
 
 - Give one step at a time, in plain words. Wait for what the person sees.
-- Take the button names from the how-to (HOW-TO.md, or "Help" in the program).
-- Never ask for passwords.
+- Use the button names below, or those in "Help" in the program (HOW-TO.md).
+- Never ask for passwords, keys or codes.
 - Never tell the person to switch off Smart App Control, the virus scanner or the
   firewall to get past a problem.
 - The person reads and accepts the licence and terms themselves.
-- The AI's messages and memory are private. Do not ask for run data, keys or whole
-  logs. Ask the person to describe what they see.
+- The AI's messages and memory are private. Do not ask for run data or whole logs.
+  Ask the person to describe what they see.
+
+## The pages
+
+| Page | What is there |
+|---|---|
+| Live view | Messages and thoughts in one stream, "Screen", filter, search, "Save checkpoint", the box to write in |
+| Run Management | Runs, Prompts, Templates, Models |
+| History | Timeline, Notes, Journal, Bookmarks, Websites, Alarms |
+| Health | Overview, Alerts, PC load, Storage, Technical details |
+| Settings | Appearance, Notifications, Devices, Dictation, Storage folder, Application |
 
 ## Main actions
 
 | To | Do |
 |---|---|
-| Start a run | "Start", then "Confirm start" |
-| Stop | "Stop", then "Stop everything" ("Stop model" leaves the virtual computer on) |
-| Emergency stop | "Emergency stop" in the window, "Emergency stop (all runs on this PC)" in the menu of the icon beside the clock, or "Persistence Harness - Emergency stop" in the Start menu |
-| Add the virtual computer or a model, or repair | Stop the run and its computer. "Settings", "Application", "Add or repair" |
-| Close everything | Right-click the icon, "Quit" (closing the window alone does not stop a run) |
-| Remove | Windows Settings, "Apps", "Installed apps". Data is kept unless ticked |
+| Make a run | "Run Management", "New run", then "Start" |
+| Stop | "Stop", then "Stop" in the question. "Only stop thinking" leaves its computer on |
+| Emergency stop | "Emergency stop" in the window, or in the menu of the icon beside the clock, or "Persistence Harness - Emergency stop" in the Start menu |
+| Save | "Save checkpoint": the disk symbol at the top right of "Live view". The run may be working |
+| Go back | Stop the run first. On its page: "Checkpoints", then "Load" beside one |
+| Send a file | "+" beside the box: "Files", "Photos" or "Folder". The run needs its own computer |
+| Dictate | The microphone beside the box. Without a speech model it opens "Settings", "Dictation" |
+| Switch the internet off or on | "Internet" on the page of the run, at any time |
+| Add a model | "Run Management", "Models": "Add..." beside one, or "Add your own model" |
+| Add a phone or another computer | "Settings", "Devices". Then "Allow" on the PC |
+| Repair | Stop the run. "Settings", "Application", "Repair" |
+| Quit | "Settings", "Application", "Quit", or the icon beside the clock |
+| Update | By hand: "Settings", "Application", "New versions", "Open the page". Open the newer installer. Runs stay |
+| Remove | Windows Settings, "Apps", "Installed apps". Runs and models are kept unless ticked |
 
 **Before an emergency stop, say this:** it ends ALL runs that are working on the
-PC, also those of another copy of the program. It may miss a run that another copy
-is only just starting. "Start" afterwards ends it for that one run.
+PC, also those of another copy of the program. What was not saved can be lost. It
+may miss a run that another copy is only just starting.
 
-Old runs keep their model and computer. A new run is needed for a new one.
+After the first start a run keeps its prompt, model, context size and computer.
+"Copy" on its page makes a new run with the same settings, to change them there.
 
-## Connecting an engine
+## Installing
 
-The engine is the program that makes the model work. In setup, step "Choose the
-engine", there are three ways. The person's steps are in the how-to, part 6.
-Later: "Settings", "Application", "Add or repair"; a new run then chooses the
-model. This is done at the PC itself, never from a phone.
+1. The person downloads the file that ends in "setup.exe" and opens it.
+2. The installer is not signed. Windows may show a blue box, "Windows protected
+   your PC". "More info", then "Run anyway" goes on. That is the person's own
+   decision. Do not press them.
+3. One page follows. Everything on it is set for the PC. The button says how much
+   it downloads. Nothing is loaded before.
+4. Windows may ask once for an administrator. The program says why first.
 
-| Way | What to know |
+On a PC with Smart App Control switched on, Windows blocks parts of the program. It
+cannot be used there. Do not suggest switching that protection off.
+
+## An engine of one's own
+
+The engine is the program that makes the model work. The program picks one by
+itself: Strata on a fitting NVIDIA card, else llama.cpp. Most people never need
+this part.
+
+An engine or server of one's own is set under "Advanced": on the page of setup, or
+later under "Settings", "Application", "Repair".
+
+| Choice | What to know |
 |---|---|
-| Set one up for me | Nothing to type. Strata on a fitting NVIDIA card (12 GB or more, new enough driver, enough memory), else llama.cpp. Strata: engine and model about 28 GB, made ready once, tried on one PC with a 12 GB NVIDIA card. Own .gguf files need llama.cpp. If Strata fails, "Use llama.cpp instead". |
-| It already runs | A server on this PC that the person starts and ends. Address like http://127.0.0.1:8080, then "Test". Stopping a run does not end it. |
-| Start my own engine program | An engine on this PC that is started and ended with the run. |
+| Set one up for me | Nothing to type |
+| Start my own engine program | An engine on this PC that is started and ended with the run |
+| It already runs | A server on this PC that the person starts and ends. An address like http://127.0.0.1:8080, then "Test". Stopping a run does not end it |
 
 A server or program of the person's own gets everything the model is given. The
-example start lines and addresses offered in setup have not been tried with this
-application; do not tell the person that they work.
+example start lines and addresses there have not been tried with this program. Do
+not tell the person that they work.
 
 **What the engine must do.** Answer at `http://127.0.0.1:<port>` in the
 OpenAI-compatible form: `GET /v1/models` lists the model, and
-`POST /v1/chat/completions` streams and can call tools with
-structured `tool_calls`. It must hold 32768 tokens or more at once. Without tool
-calls it cannot be used. Helpful, not needed: the size of
-each request (`usage` in the stream), thinking in `reasoning_content`, pictures,
-and llama-server's `/props`, `/apply-template` and `/tokenize`.
+`POST /v1/chat/completions` streams and can call tools with structured
+`tool_calls`. It must hold 32768 tokens or more at once. Without tool calls it
+cannot be used. Helpful, not needed: the size of each request (`usage` in the
+stream), thinking in `reasoning_content`, pictures, and llama-server's `/props`,
+`/apply-template` and `/tokenize`.
 
 **"Start my own engine program", field by field.**
 
@@ -90,8 +126,9 @@ work" (it says why). Usual reasons: no tool calls (another chat template or tool
 parser, or another model), a context that is too small (raise it in the engine),
 or an address that others can reach.
 
-**After an update of the program** the run does not start and says so. "Add or
-repair", the engine, "Set up here before", look, test again. The run is kept.
+**After an update of that engine** the run does not start and says so. Go to
+"Repair", "Advanced", "Set up here before", look at it and test it again. The run
+is kept.
 
 **Checking by hand.** `curl http://127.0.0.1:<port>/v1/models` shows whether it
 answers. A key goes only into the field "Key", never into the start line or a chat.

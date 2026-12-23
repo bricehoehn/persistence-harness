@@ -438,7 +438,7 @@ class RunChoices:
             else:
                 key = result["run_id"]
                 values = draft.values
-                name = values.name if values.name.isprintable() else f"Prepared {key[:8]}"
+                name = values.name
                 registry.register_published(
                     directory,
                     key,

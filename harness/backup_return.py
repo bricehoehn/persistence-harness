@@ -20,7 +20,15 @@ from dataclasses import dataclass
 from itertools import islice
 from pathlib import Path
 
-from . import backup, backup_places, memory_return, place, returned_settings, startguard
+from . import (
+    backup,
+    backup_places,
+    internet_switch,
+    memory_return,
+    place,
+    returned_settings,
+    startguard,
+)
 from .config import Settings
 from .life_folder import (
     BEGUN_WITH,
@@ -61,6 +69,7 @@ class Returned:
     approved: str
     day: str
     left_out: int
+    internet: str
 
 
 @dataclass(frozen=True)
@@ -79,14 +88,16 @@ def _small(path: Path) -> bytes:
 
 
 def _kept_with(folder: Path) -> tuple[str, dict[str, bytes]]:
-    """(the run's name; its settings, its opening and the mark of its end), as last copied. Whoever
+    """(the run's name; its settings, its opening, the mark of its end and the choice of its
+    internet), as last copied. Whoever
     can write there can write all of it: the settings are only data (returned_settings.py)."""
     kept = folder / backup.SETTINGS_FOLDER
     if kept.is_symlink() or kept.is_junction():
         raise ValueError
     about = json.loads(_small(kept / backup.ABOUT_FILE))
     files = {name: _small(kept / name) for name in about["sha256"]}
-    if not {LIFE_FILE} <= files.keys() <= {LIFE_FILE, OPENING_FILE, *backup.END_FILES}:
+    known = {LIFE_FILE, OPENING_FILE, internet_switch.RECORD, *backup.END_FILES}
+    if not {LIFE_FILE} <= files.keys() <= known:
         raise ValueError
     if any(hashlib.sha256(data).hexdigest() != about["sha256"][n] for n, data in files.items()):
         raise ValueError
@@ -170,9 +181,10 @@ def bring_back(
     disk of its own, or is not made."""
     if run.machine and (why := _no_machine(run, machine)):
         raise ReturnRefused(f"{why} Nothing was made.")
-    key, left_out = secrets.token_hex(16), []
+    key, left_out, internet = secrets.token_hex(16), [], ""
     try:
         _, files = _kept_with(run.folder)
+        choice = files.pop(internet_switch.RECORD, None)
         own = machine.settings() if run.machine else None
         text, *here = returned_settings.taken(files[LIFE_FILE].decode(), profiles, own)
         files[LIFE_FILE] = text.encode()
@@ -181,7 +193,7 @@ def bring_back(
             stage = Path(tmp) / f"branch-{key}"
             day, db = _newest_good(stage, copies, files, *here)
             if run.machine:
-                left_out = _for_machine(stage, db, key)
+                left_out, internet = _for_machine(stage, db, key, choice)
             if authorize() is not True:
                 raise ReturnRefused("The page changed meanwhile. Nothing was made.")
             target = branches / stage.name
@@ -195,7 +207,8 @@ def bring_back(
         raise ReturnRefused(
             "The copies could not be read, or there is no room for the run. Nothing was made."
         ) from None
-    return Returned(key, hashlib.sha256(files[LIFE_FILE]).hexdigest(), day[:10], len(left_out))
+    approved = hashlib.sha256(files[LIFE_FILE]).hexdigest()
+    return Returned(key, approved, day[:10], len(left_out), internet)
 
 
 def _no_machine(run: Lost, machine: RunMachine | None) -> str:
@@ -214,14 +227,15 @@ def _no_machine(run: Lost, machine: RunMachine | None) -> str:
     )
 
 
-def _for_machine(stage: Path, db: Path, key: str) -> list[str]:
+def _for_machine(stage: Path, db: Path, key: str, choice: bytes | None) -> tuple[list[str], str]:
     """What is only in a run with a machine. Its memory is read from the machine, never from the
-    folder on this PC that the check has just put it into."""
+    folder on this PC that the check has just put it into. (Memory files left out; how its internet
+    stands, `choice` being what the copy says of it.)"""
     left_out = memory_return.lay_ready(db, backup._memory_of(db), stage / "data", key)
     shutil.rmtree(stage / "world")
     (stage / "world").mkdir()
     name_run(stage, key)
-    return left_out
+    return left_out, internet_switch.brought_back(stage, choice)
 
 
 def _newest_good(

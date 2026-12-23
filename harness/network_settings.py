@@ -1,8 +1,8 @@
 """The owner's network choices for one prepared run, before its first start.
 
 What can be chosen: the seven rate caps of the way out (egress_proxy.Caps), each at or
-below the value the host's config.ps1 allows. Nothing else is enforceable for one run today:
-  - no internet: startwindow always starts the way out, and a life waits for it;
+below the value the host's config.ps1 allows. The internet as a whole is switched off and on at
+any time by internet_switch.py. Nothing else is enforceable for one run today:
   - more blocked ranges (--block): supervise.py passes none, and the stop's exact recognition
     of the proxy (power._serving_proxy) would no longer match;
   - allowed or blocked sites and ports: the proxy has no such rule.

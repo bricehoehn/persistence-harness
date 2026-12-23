@@ -127,6 +127,18 @@ PUBLISHER_IN_TEXT = {
     **dict.fromkeys(("LICENSE", "NOTICE", "README.md", "THIRD-PARTY.md"), LICENCE_LINE),
     DIRECTIONS: LICENCE_LINE,
 }
+
+
+_MADE = b"Open" + b"AI"
+_LISTED = rb"(?<=\n)\| Whisper large-v3-turbo, (" + _MADE + rb"), converted by handy-computer \|"
+MODEL_MAKER = {
+    "app/parts.json": rb'"title": "Whisper large-v3-turbo",\r?\n +"maker": "('
+    + _MADE
+    + rb'), converted by handy-computer",(?=\r?\n)',
+    **dict.fromkeys(
+        ("licences/THIRD-PARTY.md", "app/docs/THIRD-PARTY.md", "THIRD-PARTY.md"), _LISTED
+    ),
+}
 KINDS = {
     "word": lambda term: rf"(?<![a-z0-9]){re.escape(term)}(?![a-z0-9])",
     "case": lambda term: rf"(?-i:(?<![A-Za-z0-9]){re.escape(term)}(?![A-Za-z0-9]))",
@@ -182,17 +194,18 @@ class Rules:
             for scope, rules in named.items()
         }
 
-    def without_publisher(self, name: str, data: bytes) -> bytes:
-        """The file without the publisher's name where it may stand; nothing else moves."""
-        if not self.publisher:
-            return data
+    def without_allowed(self, name: str, data: bytes) -> bytes:
+        """The file without the names that may stand in it, each in its place; nothing else moves."""
 
         def hide(found: re.Match) -> bytes:
             start, end = (at - found.start() for at in found.span(1))
 
             return found[0][:start] + b"~" * (end - start) + found[0][end:]
 
-        for pattern in _publisher_places(name, self.publisher):
+        places = list(_publisher_places(name, self.publisher)) if self.publisher else []
+        if maker := MODEL_MAKER.get(re.sub(r"^app-[0-9.]+/", "", name)):
+            places.append(maker)
+        for pattern in places:
             data = re.sub(pattern, hide, data, count=1)
         return data
 
@@ -313,7 +326,7 @@ def scan(name: str, data: bytes, rules: Rules, ours: bool, depth: int = 0) -> li
     """Every hit in one file, a zip's files and other packed parts included."""
     if not ours and hashlib.sha256(data).hexdigest() in rules.accepted:
         return []
-    data = rules.without_publisher(name, data)
+    data = rules.without_allowed(name, data)
     found = {
         Hit(name, line, what, part)
         for text in _views(data)
@@ -338,7 +351,7 @@ def scan(name: str, data: bytes, rules: Rules, ours: bool, depth: int = 0) -> li
 def scan_properties(name: str, data: bytes, rules: Rules) -> list[Hit]:
     """The texts of an installer that take two bytes a letter, its properties among them, held to
     the rules for our own files. (Its packed rest would give hits by chance.)"""
-    data = rules.without_publisher(name, data)
+    data = rules.without_allowed(name, data)
     texts = [_wide(data, run) for wide in WIDE for run in wide.finditer(data)]
     found = rules.look(b"\n".join(texts).decode("ascii"), ours=True)
     return sorted({Hit(name, 0, f"{what}, in the properties", part) for what, _, part in found})

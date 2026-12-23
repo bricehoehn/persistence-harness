@@ -221,6 +221,7 @@ EARLIER_DEFAULTS = {
 }
 EARLIER_DEFAULTS["bounded_search"] = False
 EARLIER_DEFAULTS["post_safe_send"] = False
+EARLIER_DEFAULTS["send_files"] = False
 EARLIER_DEFAULTS["alarm_item_fallback"] = False
 EARLIER_DEFAULTS["result_events"] = False
 EARLIER_DEFAULTS["background_tools"] = False
@@ -234,6 +235,9 @@ EARLIER_DEFAULTS["post_first_message_help"] = False
 EARLIER_DEFAULTS["post_arrival_once"] = False
 
 COMMAND_LIMIT_SECONDS = 7 * 86_400
+
+
+WHOLE_REPLY_TOKENS = 5_000
 MIN_CARRY_SHARE = 0.10
 MAX_CARRY_SHARE = 0.25
 
@@ -267,6 +271,12 @@ MAX_CARRY_SHARE = 0.25
 
 
 CONTEXT_BOUND = ("shell_relay", "quoted_in_lines")
+
+
+
+
+LONGEST_PAUSE = "max_sleep_seconds"
+TAKEN_UP = (*CONTEXT_BOUND, LONGEST_PAUSE)
 
 CONTEXT_SETTINGS = "context_settings:"
 
@@ -851,6 +861,14 @@ class Settings:
     instructions_only: bool = False
     due_alarms_only: bool = False
 
+
+    context_size_hidden: bool = False
+
+
+
+
+    contexts_unsaid: bool = False
+
     guard_enabled: bool = True
     guard_window_words: int = 300
     guard_min_words: int = 600
@@ -1108,6 +1126,7 @@ class Settings:
 
 
 
+
     mail_delivery: str = "notice"
 
 
@@ -1173,6 +1192,10 @@ class Settings:
 
 
 
+    send_files: bool = True
+
+
+
 
     desktop_action_words: bool = True
 
@@ -1199,6 +1222,21 @@ class Settings:
         return self.door == "mailbox"
 
     @property
+    def mail_direct(self) -> bool:
+        """Whether a message itself is put before the model, not a count of those unread."""
+        return self.mailbox and self.mail_delivery != "notice"
+
+    @property
+    def takes_files(self) -> bool:
+        """Whether files that come with a message can be put on the model's machine: by the
+        harness's own account there."""
+        return self.world == "vm" and bool(self.vm_harness_user) and self.door in ("app", "mailbox")
+
+    @property
+    def sends_files(self) -> bool:
+        return self.send_files and self.takes_files
+
+    @property
     def post_program(self) -> bool:
         """Whether the door is the program post on the model's machine: door "app"."""
         return self.door == "app"
@@ -1206,6 +1244,10 @@ class Settings:
     def _resolve_defaults(self) -> None:
         if self.door == "":
             self.door = "app" if self.world == "vm" else "mailbox"
+        if self.contexts_unsaid:
+
+            self.contexts_unsaid = second(self) and self.carry == "thinking"
+            self.quiet_rollover = self.quiet_rollover or self.contexts_unsaid
         limit = self.shell_max_timeout_seconds
         default = self.shell_timeout_seconds
         if self.background_tools:
@@ -1432,15 +1474,22 @@ class Settings:
     def reserve_floor(self) -> int:
         """The most a context may hold before its last reply (handover "staged"): no reply and
         no result before it may take the room kept for it (handover_reserve_tokens and
-        context_safety_tokens), and it is min_reply_tokens above last_reply_at."""
-        return self.last_reply_at() + self.min_reply_tokens
+        context_safety_tokens), and it is reply_room above last_reply_at."""
+        return self.last_reply_at() + self.reply_room()
+
+    def reply_room(self) -> int:
+        """What any reply but the last has at least. Nothing warns of the end with
+        contexts_unsaid, so a reply must still fit whole there."""
+        if self.contexts_unsaid:
+            return max(self.min_reply_tokens, WHOLE_REPLY_TOKENS)
+        return self.min_reply_tokens
 
     def last_reply_at(self) -> int:
-        """Past this size a context's last reply is asked for: less than min_reply_tokens
+        """Past this size a context's last reply is asked for: less than reply_room
         would be left for any other reply. With last_reply_whole_thousand, rounded down to a
         whole thousand, so the size the model is told is exact."""
         at = (self.context_tokens - self.context_safety_tokens - self.handover_reserve_tokens
-              - self.min_reply_tokens)
+              - self.reply_room())
         return at // 1000 * 1000 if self.last_reply_whole_thousand else at
 
     @property

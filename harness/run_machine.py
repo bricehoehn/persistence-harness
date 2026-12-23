@@ -19,8 +19,8 @@ from .run_disks import DiskError
 _KEYS = ("harness_ed25519", "harness-account_ed25519", "known_hosts")
 _WORLD = re.compile(r"world\s*=")
 _BUILD = (
-    'Open Settings, then "Add or repair" under "Application": it sets the machine up, or says what'
-    " is missing. Or prepare the run without one."
+    'Open Settings, then "Repair" under "Application": it sets the computer up, or says what is'
+    " missing. Or make the run without one."
 )
 
 
@@ -52,6 +52,13 @@ class RunMachine:
     @property
     def root(self) -> Path | None:
         return self._place.machine
+
+    @property
+    def lost(self) -> bool:
+        """Whether it cannot be said now where the machine is, which is not the same as having
+        none: the file that says it cannot be read, or its drive is not there."""
+        root = self.root
+        return bool(self._place.problem) or root is not None and not Path(root.anchor).exists()
 
     def problem(self) -> str:
         """Why no new run can get a machine on this PC, or nothing. Only looks."""

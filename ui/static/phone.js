@@ -13,25 +13,35 @@ var Phone = {                                             // (var: the other scr
 
   steps(agent = navigator.userAgent, touches = navigator.maxTouchPoints) {
     if (/iPhone|iPad|iPod/.test(agent) || (/Macintosh/.test(agent) && touches > 1)) return "In Safari, tap Share, then “Add to Home Screen”. " +
-      "Open it from the new icon. It keeps its own key, so add it once more there with a new code from the PC.";
+      "Then open it from the new icon.";
     if (/Android|Chrome\/|Edg\//.test(agent)) return "Choose “Install app” or “Add to Home screen” in the browser’s menu. Where an Install button shows here, it does the same.";
-    if (/Safari\//.test(agent) && /Macintosh/.test(agent)) return "In Safari, choose File, then “Add to Dock”. If the app asks, add it with a new code from the PC.";
+    if (/Safari\//.test(agent) && /Macintosh/.test(agent)) return "In Safari, choose File, then “Add to Dock”. Then open it from the Dock.";
     return "This browser cannot add a page as an app. Keep a bookmark instead.";
   },
+
+  // An app of Safari keeps its own key, apart from the browser's: the PC is told that it comes (app/devices.py).
+  apart: (agent = navigator.userAgent) => /Safari\//.test(agent) && !/Android|Chrome\/|Edg\/|CriOS|FxiOS/.test(agent),
 
   // For the Settings of an added device (app.js). At the PC the program has a window of its own.
   nodes() {
     if (this.atPC()) return [];
-    const words = el("p", { id: "phone-app", class: "small", text: this.installed ? "This page is open as an app." : this.steps() });
+    const apart = this.apart(), words = el("p", { id: "phone-app", class: "small", role: "status", text: this.installed ? "This page is open as an app." : apart ? "" : this.steps() });
     const button = el("button", { id: "phone-install", type: "button", text: "Install", onclick: async () => {
+      if (apart) {
+        button.disabled = true;
+        try { await post("/api/devices/icon", {}, 20000); words.textContent = `${this.steps()} Do it within 10 minutes: it is let in once without a question.`; }
+        catch (e) { words.textContent = e.status ? e.message : "No answer from the PC. Try again."; }
+        button.disabled = false;
+        return;
+      }
       const offer = this.offer;
       this.offer = null;
       button.hidden = true;
       try { await offer?.prompt(); } catch { /* asked already */ }
     } });
-    button.hidden = this.installed || !this.offer;
+    button.hidden = this.installed || (!apart && !this.offer);
     return [el("h3", {}, "App on this device", infoButton("the app on this device",
-      "The app is this same page, opened from an icon. It stores nothing of a run on the device: without the PC it only says that the PC cannot be reached. Removing the device on the PC clears it.")),
+      "The app is this same page, opened from an icon. It stores nothing of a run on the device: without the PC it only says that the PC cannot be reached. Removing the device clears it.")),
       words, el("div", { class: "row" }, button)];
   },
 

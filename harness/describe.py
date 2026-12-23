@@ -32,6 +32,7 @@ from .naming import (
     second,
     shorter,
     tool,
+    unsaid,
 )
 from .recall import TITLE_CHARS
 from .tools import ToolBox
@@ -42,6 +43,8 @@ TEMPLATE = Path(__file__).resolve().parent.parent / "descriptions" / "draft_v0.m
 
 
 TEMPLATE_2 = TEMPLATE.parent / "description_2.md"
+
+TEMPLATE_3 = TEMPLATE.parent / "description_3.md"
 
 VM_SCRIPTS = Path(__file__).resolve().parent.parent / "vm"
 WORLD_TOOLS = ("shell", "web_search", "read_page", "desktop")
@@ -54,6 +57,13 @@ _CONTEXTS = (
     "with your notes, the account you leave for yourself, and portions of your recent activity "
     "and thinking."
 )
+
+
+def template_of(s: Settings) -> Path:
+    """The file a life's description is made from."""
+    if not second(s):
+        return TEMPLATE
+    return TEMPLATE_3 if unsaid(s) else TEMPLATE_2
 
 
 def _quiet_description(text: str) -> str:
@@ -99,12 +109,14 @@ def render(
     toolbox: ToolBox,
     search_site: str | None = None,
     web: bool | None = None,
+    online: bool = True,
 ) -> str:
     """The description for a life with these settings and this toolbox. With
     the model's machine's tools registered, `search_site` must be the site or sites that
     web_search asks when none is named (`world.search.site`). `web`: whether web_search
     and read_page are there, when they are not in `toolbox` yet (a trial life's pretend
-    pages, registered after its description is made); None: as `toolbox` has them."""
+    pages, registered after its description is made); None: as `toolbox` has them. `online`:
+    whether the internet of the model's machine is switched on (TEMPLATE_3 says so)."""
     vm = _has_machine(toolbox, search_site)
     ends = message_ends_waits(s)
     names = {canonical(d["name"]) for d in toolbox.definitions()}
@@ -166,6 +178,7 @@ def render(
         for key in ("pictures_read", "pictures_shown"):
             conditions[f"quiet_{key}"] = conditions[key] and s.quiet_rollover
             conditions[key] = conditions[key] and not s.quiet_rollover
+        conditions.update(_may(s, conditions))
 
 
     values = {
@@ -205,7 +218,7 @@ def render(
                           f"{entry_values(s)['plural']}," if s.timeline_enabled else ""),
         "notes_cap_chars": f"{s.notes_cap_chars:,}", "notes_path": s.notes_path,
         "notes_max_tokens": f"{s.notes_max_tokens:,}",
-        "idle_gap": plain_span(s.idle_gap_seconds), "max_pause": plain_span(s.max_sleep_seconds),
+        "idle_gap": plain_span(s.idle_gap_seconds), "max_pause": plain_span(s.max_sleep_seconds, exact=True),
         "search_site": search_site or "",
         "screenshot_tokens": f"{s.screenshot_tokens:,}",
 
@@ -230,10 +243,11 @@ def render(
         values.update(proxy_cap_values(proxy_caps()))
     if d2:
         values.update(second_values(s, toolbox))
+        values.update(third_values(s, values["d2_marked"], online))
     if pinned:
         template = template_path.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
     else:
-        template = (TEMPLATE_2 if d2 else Path(template_path)).read_text(encoding="utf-8")
+        template = (template_of(s) if d2 else Path(template_path)).read_text(encoding="utf-8")
     paragraphs = []
     for block in _template_body(template, s, d2).split("\n\n"):
         kept = [_keep(line, conditions) for line in block.splitlines() if line.strip()]
@@ -243,7 +257,7 @@ def render(
             joined = _with_lists(sentences) if shorter(s) else " ".join(sentences)
             paragraphs.append(joined.format_map(values))
     text = "\n\n".join(paragraphs)
-    if d2 and s.quiet_rollover:
+    if d2 and s.quiet_rollover and not unsaid(s):
         text = _quiet_description(text)
 
     return s.opening_text + "\n\n" + text if s.opening_sha256 and s.opening_text else text
@@ -322,6 +336,8 @@ def short_values(s: Settings) -> dict[str, str]:
 
 def _marked(s: Settings, mail: bool) -> str:
     """What is shown with | in front when a context begins, besides what archive_read shows."""
+    if unsaid(s):
+        return f"your notes, your own earlier text{' and messages' if mail else ''}"
     return (f"{notes_words(s)['your']}, your own text and the messages carried into a new context"
             if mail else f"{notes_words(s)['your']} and your own text carried into a new context")
 
@@ -350,6 +366,44 @@ def second_values(s: Settings, toolbox: ToolBox) -> dict[str, str]:
                          else plain_values(s)["short_mail_item"]),
         "d2_marked": _marked(s, mail),
         "d2_wait_ends": ", ".join(ends[:-1]) + " or " + ends[-1] if len(ends) > 1 else ends[0],
+    }
+
+
+def _off(s: Settings, name: str) -> bool:
+    return s.tool_policy.mode(name, {}) == "disabled"
+
+
+def _may(s: Settings, conditions: dict) -> dict:
+    """What TEMPLATE_3 leaves out because its tool is switched off for this life."""
+    vm, notes = conditions["vm"], bool(_writers(s))
+    read = conditions["mail_notice"] and not _off(s, "read_mail")
+    return {
+        "notes_tools_vm": vm and notes,
+        "no_notes_tools_vm": vm and not notes,
+        "notes_tools_alone": not vm and notes,
+        "no_notes_tools_alone": not vm and not notes,
+        "may_send": s.mailbox and not _off(s, "send_mail"),
+        "may_not_send": s.mailbox and _off(s, "send_mail"),
+        "may_read_mail": read,
+        "may_read_pictures": read and conditions["quiet_pictures_read"],
+        "may_look_mail": read and not _off(s, "search") and not _off(s, "read"),
+    }
+
+
+def _writers(s: Settings) -> list[str]:
+    return [tool(name, s.new_names) for name in ("notes_add", "notes_replace") if not _off(s, name)]
+
+
+def third_values(s: Settings, marked: str, online: bool) -> dict[str, str]:
+    """The values only TEMPLATE_3 names: they follow the tools and the internet of the life."""
+    names = _writers(s)
+    return {
+        "d3_writers": " and ".join(names),
+        "d3_writers_vm": (", ".join(names) + " or any other tool") if names else "any tool",
+        "d3_refuse": "the two memory tools refuse" if len(names) > 1 else f"{names[0]} refuses" if names else "",
+        "d3_marked": marked if _off(s, "read") else f"{marked}, and the items {tool('read', s.new_names)} shows",
+        "d3_connection": "It has full internet access" if online
+        else "Its internet connection is off now. While it is on, it has full internet access",
     }
 
 

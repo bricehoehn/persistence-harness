@@ -7,6 +7,7 @@ reason (`error`)."""
 
 import ctypes
 import errno
+import re
 import shutil
 import threading
 import time
@@ -18,7 +19,19 @@ from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
-from app import engine, fetch, first_run, hardware, machine, setup_engine, strata, system
+from app import (
+    awake,
+    engine,
+    fetch,
+    first_run,
+    hardware,
+    machine,
+    model_files,
+    ours,
+    setup_engine,
+    strata,
+    system,
+)
 from harness import own_engine, place
 from harness.model_choices import ModelChoices
 from harness.world.machine_zone import zone_to_build
@@ -55,37 +68,46 @@ SAY = {
         "The file you gave is not exactly the maker's, or is not there. It was not changed.",
         "Choose another one below, or empty the box to have it downloaded. The button says which.",
     ),
+    "own-changed": (
+        "A file of yours that was to be used is not exactly the maker's, or is not there any more."
+        " The program has not changed or deleted it.",
+        "Press Try again: it shows how much the maker's file is, and asks before it loads it.",
+    ),
+    "disk": (
+        "A file could not be read or written on this drive.",
+        "Look whether the drive is full or was taken away, then press Try again.",
+    ),
     "damaged": (
         "A file did not arrive as its maker made it, twice. It was deleted.",
         "Press Try again to load it once more.",
     ),
     "scanner": (
         "A part of the program disappears after unpacking. A virus scanner may be removing it.",
-        "Ask the person who looks after this PC to look into the virus scanner. Then press Try again.",
+        "Ask whoever looks after this PC to look into the virus scanner. Then press Try again.",
     ),
     "machine": (
-        "The model's own machine could not be made on this PC.",
-        "Press Try again, or choose to go on without a machine.",
+        "The AI's own computer could not be made on this PC.",
+        "Press Try again, or Continue without a computer. It can be added later.",
     ),
     "keys": (
-        "The machine's keys are missing, so nobody can get into it any more.",
+        "The keys of the AI's own computer are missing, so nobody can get into it any more.",
         "Press Try again to build a new one. The old one is put aside, not deleted.",
     ),
     "engine": (
         "The model could not be started on this PC.",
-        "Choose a smaller context or a smaller model, then press Try again.",
+        "Use a smaller context, or choose another model.",
     ),
     "strata": (
         "Strata does not run on this PC as it should. What it said stands below.",
-        "Choose llama.cpp instead: it runs on more PCs. What is loaded already stays.",
+        "Use another engine: llama.cpp runs on more PCs. What is loaded already stays.",
     ),
     "own-model": (
         "Your model file does not work with this program. What was found stands below.",
-        "Choose another file, or a model of the list, then press Try again.",
+        "Choose another model, or another file of it.",
     ),
     "engine-card": (
         "The model engine does not run on this PC as it is.",
-        "Choose another engine, then press Try again. Nothing large was loaded yet.",
+        "Use another engine. Nothing large was loaded yet.",
     ),
     "busy": (
         "Another program uses the memory or the graphics card now, maybe for a model of its own.",
@@ -93,15 +115,34 @@ SAY = {
     ),
     "runtime": (
         "A part from Microsoft is missing, and nothing can start without it.",
-        "Press Try again and say yes when Windows asks. It may need a grown-up's password.",
+        "Press Try again and say yes when Windows asks. It may want an administrator's password.",
+    ),
+    "folder": (
+        "The folder for the large files cannot be used.",
+        "Choose another folder, or give your Windows account the right to write into this one.",
     ),
     "admin": ("Windows' question could not be asked.", "Press Try again."),
-    "machine-on": ("The model's machine is on.", "Stop it first, then press Try again."),
+    "machine-on": ("The AI's own computer is on.", "Stop it first, then press Try again."),
     "copy": (
         "This copy of the program was not installed properly.",
         "Install the program again with its installer.",
     ),
+    "changed": (
+        "A file that was here is gone, so something would have to be loaded that you were not"
+        " asked about.",
+        "Press Try again: it shows what that is, and asks.",
+    ),
     "unknown": ("Something went wrong.", "Press Try again."),
+    "own-pack": (
+        "This Strata model could not be made ready, or it does not run here. What was found stands"
+        " below.",
+        "Look whether its files belong together: the model, its draft layer, its word table and its"
+        " vision file. A .gguf of the same model runs with llama.cpp, on more PCs.",
+    ),
+    "list": (
+        "The list of models on this PC cannot be read, so nothing was changed in it.",
+        "Put back an older copy of the file named below, then press Try again.",
+    ),
 }
 
 OWN_FILE = {"hash", "size", "signature", "other-file", "missing"}
@@ -189,6 +230,13 @@ class Plan:
     own: dict = field(default_factory=dict)
     more: bool = False
 
+
+    beside: dict | None = None
+    copies: tuple = ()
+    named: str = ""
+    alone: bool = False
+    agreed: frozenset | None = None
+
     @property
     def strata(self) -> bool:
         return strata.is_one(self.engine)
@@ -212,6 +260,22 @@ class Plan:
         """As the harness's embedding library expects its files."""
         return self.models / "search" / EMBEDDING_FOLDER / "snapshots" / parts["embed"]["version"]
 
+    def files(self) -> dict[str, Path]:
+        """The own model's files by what they are for."""
+        if self.beside is None:
+            with suppress(model_files.NotAModel):
+                return model_files.look(self.file, {}).files
+        return {"model": self.file, **(self.beside or {})}
+
+    def of_model(self, parts: dict) -> tuple[str, ...]:
+        """The parts of the list that the model needs."""
+        if self.model:
+            return self.model, *parts[self.model]["needs"]
+        if self.file and self.strata:
+            there = self.files()
+            return tuple(part for role, part in model_files.BESIDE.items() if role not in there)
+        return ()
+
     def wanted(self, tools: Tools) -> list[tuple[str, Path]]:
         """Every part that is needed, and its folder: first the small ones, which show early whether
         this PC can do it at all."""
@@ -225,9 +289,9 @@ class Plan:
             ]
         if self.machine:
             found += [(name, self.vm / "parts") for name in ("7zip", "qemu")]
-        found.append(("embed", self.embedding(parts)))
-        if self.model:
-            found += [(name, self.models) for name in (self.model, *parts[self.model]["needs"])]
+        if not self.alone:
+            found.append(("embed", self.embedding(parts)))
+        found += [(name, self.models) for name in self.of_model(parts)]
         if self.builds:
             found.append(("debian-dvd", self.vm / "parts"))
         return found
@@ -241,6 +305,9 @@ def items(plan: Plan, tools: Tools, own: dict) -> list[dict]:
         sizes = [file.get("size") for file in part["files"]]
         ready = _unpacked(name, plan, tools)
         left = 0 if ready else fetch.needed_bytes([name], folder, tools.parts)
+        note = f"Your own file is used: {own[name]}" if own.get(name) else ""
+        if left and not note and (gone := _gone(part, folder)):
+            note = f"Your own file is not there any more or has changed, so it is loaded: {gone}"
         listed.append(
             {
                 "id": name,
@@ -254,10 +321,18 @@ def items(plan: Plan, tools: Tools, own: dict) -> list[dict]:
                 "to": str(folder),
                 "files": [file["name"] for file in part["files"]],
                 "own": own.get(name, ""),
-                "note": f"Your own file is used: {own[name]}" if own.get(name) else "",
+                "note": note,
             }
         )
     return listed
+
+
+def _gone(part: dict, folder: Path) -> str:
+    """A file of the user's own that was used for this part and is away."""
+    used = fetch._record(folder)
+    there = fetch.noted(folder)
+    names = (file["name"] for file in part["files"])
+    return next((used[name]["path"] for name in names if name in used and name not in there), "")
 
 
 ENGINE_FILES = (engine.PROGRAM, engine.TOOL)
@@ -294,15 +369,6 @@ def _unpacked(name: str, plan: Plan, tools: Tools) -> bool:
     return False
 
 
-def _stamp(file: Path) -> tuple:
-    """Its size and time; nothing when it is not there."""
-    try:
-        at = file.stat()
-    except OSError:
-        return ()
-    return at.st_size, at.st_mtime_ns
-
-
 def _rules_there(group: str) -> bool:
     """Whether Windows still has firewall rules of this group. Only looks."""
     try:
@@ -333,6 +399,7 @@ class Work:
         self._answer: bool | None = None
         self._answered = threading.Condition()
         self._load, self._told = None, 0.0
+        self._line, self._loads = fetch.Line(), {}
         self.tasks = self._tasks()
         self._thread = threading.Thread(target=self._run, daemon=True)
 
@@ -363,7 +430,12 @@ class Work:
 
 
     def _run(self) -> None:
+        with awake.held():
+            self._go()
+
+    def _go(self) -> None:
         try:
+            self._loads = self._to_load()
             for task in self.tasks:
                 self._check()
                 self.marks[task.id] = "working"
@@ -387,9 +459,11 @@ class Work:
     def _fail(self, error: Exception) -> None:
         kinds = ((engine.EngineBusy, "busy"), (strata.NotReady, "strata"))
         kinds += ((engine.EngineError, "engine"),)
-        kinds += ((machine.MachineError, "machine"),)
+        kinds += ((machine.MachineError, "machine"), (system.PrivateError, "folder"))
         kind = next((name for sort, name in kinds if isinstance(error, sort)), "unknown")
         kind = getattr(error, "kind", kind)
+        if kind == "strata" and self.plan.file:
+            kind = "own-pack"
         if self._cancel.is_set() or kind == "cancelled":
             self.state = "stopped"
             return
@@ -414,20 +488,54 @@ class Work:
     def _tell(self, stage: str, text: str = "", *, now: bool = False, **more) -> None:
         task = next((t.id for t in self.tasks if self.marks.get(t.id) == "working"), "")
         self.now = {"task": task, "file": "", "done": 0, "total": None, "stage": stage}
-        self.now |= {"text": text, **more}
+        self.now |= {"text": text, "load": self._loading_now(stage == "download"), **more}
         if now or time.monotonic() - self._told > TOLD_SECONDS:
             self._told = time.monotonic()
             self._changed()
 
     def _progress(self, at: fetch.Progress) -> None:
+        if load := self._loads.get((at.part, at.file)):
+            load[0] = at.done if at.stage == "download" else load[1]
         self._tell(at.stage, file=at.file, done=at.done, total=at.total)
 
+    def _to_load(self) -> dict:
+        found = {}
+        for item in items(self.plan, self.tools, self.plan.own):
+            if item["bytes_left"]:
+                for spec in self.tools.parts[item["id"]]["files"]:
+                    left = fetch._missing(spec, Path(item["to"]))
+                    if left and spec.get("size"):
+                        found[item["id"], spec["name"]] = [spec["size"] - left, spec["size"]]
+        return found
+
+    def _loading_now(self, loads: bool) -> dict | None:
+        """How far all that is loaded has come, and how fast it comes at this moment."""
+        done, total = (sum(load[at] for load in self._loads.values()) for at in (0, 1))
+        if done >= total:
+            return None
+        speed = self._line.speed if loads else None
+        return {
+            "done": done,
+            "total": total,
+            "speed": speed and round(speed),
+            "seconds_left": round((total - done) / speed) if speed else None,
+            "slow": loads and self._line.slow,
+        }
+
+    def percent(self) -> int | None:
+        """Of all that is loaded, 100 also after that. None: nothing had to be."""
+        done, total = (sum(load[at] for load in self._loads.values()) for at in (0, 1))
+        return 100 * done // total if total else None
+
     def _hooks(self) -> fetch.Hooks:
-        return fetch.Hooks(progress=self._progress, cancel=self._cancel.is_set, **self.tools.hooks)
+        given = {"line": self._line, **self.tools.hooks}
+        return fetch.Hooks(progress=self._progress, cancel=self._cancel.is_set, **given)
 
     def _tasks(self) -> list[Task]:
         plan, parts = self.plan, self.tools.parts
         rows = [Task("folder", "Making the folders", lambda: False, self._folders)]
+        if plan.copies:
+            rows.append(Task("copy", "Copying your files", lambda: False, self._copy))
         loading = [self._loading(name, folder) for name, folder in plan.wanted(self.tools)]
         late = [task for task in loading if task.id == "embed" or task.id in self._large()]
         rows += [task for task in loading if task not in late]
@@ -445,7 +553,7 @@ class Work:
             rows += [
                 Task(
                     "unpack-machine",
-                    "Unpacking the machine's programs",
+                    "Unpacking the programs for its computer",
                     lambda: _whole(plan.vm / machine.QEMU, QEMU_FILES)
                     and _whole(plan.vm / machine.PYTHON, PYTHON_FILES),
                     self._unpack_machine,
@@ -458,14 +566,16 @@ class Work:
         rows += late
         if plan.builds:
             rows += [
-                Task("build", "Building the machine", lambda: machine.built(plan.vm), self._build),
+                Task("build", "Building its computer", lambda: machine.built(plan.vm), self._build),
                 Task(
                     "first-start",
-                    "Starting the machine once",
+                    "Starting its computer once",
                     lambda: self.kept.get("started") == self._disk(),
                     self._start_once,
                 ),
             ]
+        if plan.alone:
+            rows.append(Task("room", "Waiting for the graphics card", self._tried, self._room))
         if plan.strata:
             title = "Making the model ready for Strata, once"
             rows.append(Task("prepare", title, lambda: False, self._prepare))
@@ -474,16 +584,22 @@ class Work:
                 Task(
                     "engine",
                     "Starting the engine once with the model",
-                    lambda: self.kept.get("tuning", {}).get("for") == self._asked(),
+                    self._tried,
                     self._engine,
                 )
             )
-        rows.append(Task("place", "Writing down where everything is", lambda: False, self._place))
+        if plan.alone:
+            rows.append(Task("list", "Putting it on the list", lambda: False, self._list))
+        else:
+            title = "Writing down where everything is"
+            rows.append(Task("place", title, lambda: False, self._place))
         return rows
 
     def _large(self) -> set[str]:
-        needs = self.tools.parts[self.plan.model]["needs"] if self.plan.model else ()
-        return {self.plan.model, *needs, "debian-dvd"}
+        return {*self.plan.of_model(self.tools.parts), "debian-dvd"}
+
+    def _tried(self) -> bool:
+        return self.kept.get("tuning", {}).get("for") == self._asked()
 
 
 
@@ -522,19 +638,26 @@ class Work:
 
     def _fetch(self, name: str, folder: Path) -> None:
         own, parts, hooks = self.plan.own.get(name), self.tools.parts, self._hooks()
+        theirs = "own-changed" if self.plan.alone else "own-file"
 
         stays = parts[name]["kind"] == "files" and name != "embed"
+        missing = not own and fetch.needed_bytes([name], folder, parts)
+        if missing and self.plan.agreed is not None and name not in self.plan.agreed:
+            raise WorkError("changed", parts[name]["title"], name)
         try:
             if own:
                 (fetch.adopt if stays else fetch.copy_in)(name, Path(own), folder, parts, hooks)
         except fetch.FetchError as error:
-            kind = "own-file" if error.kind in OWN_FILE else error.kind
+            kind = theirs if error.kind in OWN_FILE else error.kind
             raise WorkError(kind, str(error), name) from None
+        used = {spec["name"] for spec in parts[name]["files"]} & fetch.noted(folder).keys()
         try:
             if not (own and stays):
                 fetch.fetch_part(name, folder, parts, hooks)
         except fetch.FetchError as error:
-            raise WorkError(error.kind, str(error), name) from None
+
+            lost = used - fetch.noted(folder).keys()
+            raise WorkError(theirs if lost else error.kind, str(error), name) from None
 
 
 
@@ -547,6 +670,27 @@ class Work:
         if plan.folder != plan.data:
             first_run.write(plan.folder / MARK, "\n".join((plan.product["id"], *OURS)) + "\n")
 
+    def _copy(self) -> None:
+        """The user's own files into the program's folder, whole or not at all."""
+        lacks = [(old, new) for old, new in self.plan.copies if not new.is_file()]
+        whole = sum(old.stat().st_size for old, _ in lacks)
+        fetch.check_space(self.plan.models, whole, self.tools.usage)
+        done, folders = 0, [new.parent for _, new in self.plan.copies]
+        home = min(folders, key=lambda one: len(one.parts))
+        for old, new in lacks:
+            half = new.with_name(new.name + ".part")
+            system.private_folder(new.parent)
+            ours.comes(home, half)
+            with old.open("rb") as source, half.open("wb") as target:
+                while piece := source.read(fetch.CHUNK):
+                    target.write(piece)
+                    done += len(piece)
+                    self._check()
+                    self._tell("copy", file=old.name, done=done, total=whole)
+            half.replace(new)
+            ours.came(home, new, half)
+        self._note(copied=True)
+
     def _aside(self, folder: Path) -> None:
         """What was unpacked here has lost files. It goes away, to be unpacked again; when that did
         not help before, somebody has to look into it."""
@@ -557,10 +701,12 @@ class Work:
             self._note(lost={**lost, folder.name: False})
             raise WorkError("scanner", f"Files are missing in {folder}.")
         self._note(lost={**lost, folder.name: True})
-        aside = folder.with_name(folder.name + ".incomplete")
-        shutil.rmtree(aside, ignore_errors=True)
+        aside = ours.aside(folder)
         folder.rename(aside)
-        shutil.rmtree(aside, ignore_errors=True)
+        if ours.known(aside):
+            ours.delete(aside)
+        else:
+            shutil.rmtree(aside, ignore_errors=True)
 
     def _unpack_engine(self) -> None:
         plan, parts = self.plan, self.tools.parts
@@ -568,13 +714,18 @@ class Work:
         self._aside(home)
         part = home.with_name(home.name + ".part")
         shutil.rmtree(part, ignore_errors=True)
-        for name in (plan.engine, *parts[plan.engine].get("needs", ())):
-            to = part / parts[name].get("into", "")
-            fetch.unpack_zip(name, plan.folder / "engine" / "parts", to, parts, self._hooks())
-            self._check()
+        try:
+            for name in (plan.engine, *parts[plan.engine].get("needs", ())):
+                to = part / parts[name].get("into", "")
+                fetch.unpack_zip(name, plan.folder / "engine" / "parts", to, parts, self._hooks())
+                self._check()
+        except BaseException:
+            shutil.rmtree(part, ignore_errors=True)
+            raise
         if not _whole(part, engine_files(plan)):
             self._note(lost={**self.kept.get("lost", {}), home.name: False})
             raise WorkError("scanner", f"Files are missing in {part}.")
+        ours.whole(part)
         part.rename(home)
 
     def _checked(self) -> bool:
@@ -639,7 +790,7 @@ class Work:
         if not self.tools.runtime()["installed"]:
             needs.append("runtime")
         if plan.machine:
-            self._tell("work", "Trying whether a machine can run on this PC", now=True)
+            self._tell("work", "Trying whether its computer can run on this PC", now=True)
             if not _whole(plan.vm / machine.QEMU, QEMU_FILES):
                 self._unpack_machine()
             if why := self.tools.trial(plan.vm):
@@ -700,10 +851,12 @@ class Work:
             self._answer = None
             self.wait = wait | {"key": str(time.time_ns())}
             self.state = "waiting"
+            awake.keep(False)
             self._changed()
             while self._answer is None and not self._cancel.is_set():
                 self._answered.wait(1)
             yes, self.wait, self.state = self._answer, None, "working"
+            awake.keep(True)
         self._check()
         self._changed()
         return bool(yes)
@@ -724,7 +877,7 @@ class Work:
         return port
 
     def _old_disk(self) -> None:
-        """A finished disk whose keys are gone is of no use: put aside, on the user's Go on."""
+        """A finished disk whose keys are gone is of no use: put aside, on the user's Try again."""
         disks = self.plan.vm / "disks"
         if not (disks / machine.CLEAN).is_file():
             return
@@ -783,7 +936,7 @@ class Work:
         """Whether a file of the list is another one than was compared with its hash. A file of the
         user's own never was."""
         plan, loaded = self.plan, self.kept.get("loaded", {})
-        names = (plan.model, *self.tools.parts[plan.model]["needs"]) if plan.model else ()
+        names = plan.of_model(self.tools.parts)
         return any(loaded.get(name) != self._stamps(name, plan.models) for name in names)
 
     def _asked(self) -> list:
@@ -791,8 +944,10 @@ class Work:
         way of looking for the best settings (engine.WAY)."""
         plan = self.plan
         own = [plan.file, *([plan.vision] if plan.vision else [])] if plan.file else []
+        if plan.file and plan.strata:
+            own = list(plan.files().values())
 
-        file = [[str(one), *_stamp(one)] for one in own] or [plan.model]
+        file = [[str(one), *model_files.stamp(one)] for one in own] or [plan.model]
         return [
             str(plan.engine_folder(self.tools.parts)),
             *file,
@@ -803,19 +958,29 @@ class Work:
 
     def _pack(self) -> strata.Pack:
         """The chosen pack, where its files lie, and where it is made ready."""
-        plan, needs = self.plan, self.tools.parts[self.plan.model]["needs"]
-        ((pack,), words, (draft,), (vision,), (ple,)) = (
-            self._where(name, plan.models) for name in (plan.model, *needs)
+        plan = self.plan
+        own = plan.files() if plan.file else {}
+        pack = own.get("model") or self._where(plan.model, plan.models)[0]
+        draft, vision, ple = (
+            own.get(role) or self._where(model_files.BESIDE[role], plan.models)[0]
+            for role in ("draft", "pictures", "words")
+        )
+        words = (
+            [own["tokenizer"] / name for name in strata.WORDS]
+            if "tokenizer" in own
+            else self._where(model_files.BESIDE["tokenizer"], plan.models)
         )
         home = plan.engine_folder(self.tools.parts)
-        name = plan.model.replace("model-", "strata-")
-        made = strata.made_in(plan.models, name, home, [pack, ple, draft, vision, *words])
+        name = plan.model.replace("model-", "strata-") if plan.model else "strata-own"
+        files = [pack, ple, draft, vision, *words]
+        made = strata.made_in(plan.models, name, home, files, own=bool(own))
         return strata.Pack(pack, ple, draft, vision, tuple(words), home, made)
 
     def _prepare(self) -> None:
         pack = self._pack()
         if not pack.ready():
-            need = self.tools.parts[self.plan.model]["made_bytes"] + strata.BESIDE_BYTES
+            part = self.tools.parts.get(self.plan.model, {})
+            need = part.get("made_bytes", strata.MADE_BYTES) + strata.BESIDE_BYTES
             fetch.check_space(self.plan.models, need, self.tools.usage)
             self._still_whole()
         self.tools.strata_prepare(
@@ -826,6 +991,18 @@ class Work:
     def _port(self) -> int:
         kept = self.kept.get("model_port")
         return self.tools.port((*([kept] if kept else []), *MODEL_PORTS))
+
+    def _room(self) -> None:
+        """Beside runs nothing is tried by itself: the user says when the card is free."""
+        plan = self.plan
+        files = plan.files().values() if plan.strata and plan.file else self._files()
+        files = [file for file in files if file.is_file()]
+        while True:
+            try:
+                return self.tools.room(files)
+            except engine.EngineBusy as error:
+                text = f"{error} Everything is loaded; the test needs the graphics card for itself."
+                self._answered_yes({"for": "engine", "text": text})
 
     def _hold(self, load) -> None:
         self._load = load
@@ -839,7 +1016,10 @@ class Work:
         self.tools.room([pack.pack, at["dense"], at["pictures"]])
         port = self._port()
         card = (hardware.best_card(self.tools.graphics()) or {}).get("memory_gb") or 0
-        name = f"qwen4-35b-a3b-{plan.model.removeprefix('model-')}"
+        name = f"qwen4-35b-a3b-{(plan.model or '').removeprefix('model-')}"
+        if plan.file:
+            title = plan.named or model_files.name_of(plan.file)
+            name = re.sub("[^a-z0-9.]+", "-", title.lower()).strip("-") or "own"
         self._tell("work", "Starting Strata once with the model. This can take minutes", now=True)
         found, note = self.tools.strata_settle(
             lambda context: strata.row(pack, name, context, port, card),
@@ -860,6 +1040,7 @@ class Work:
                 "speed": round(found.writes, 1),
                 "note": note.strip(),
                 "row": found.row,
+                "rows": found.rows,
             },
         )
 
@@ -947,22 +1128,33 @@ class Work:
         return values
 
     def catalog(self, before: str | None = None) -> str:
+        return first_run.catalog_text(*self.entry(), before)
+
+    def entry(self) -> tuple[str, dict]:
+        """The model's name in the list, and what a run needs of it."""
         plan = self.plan
         given = plan.server
-        if plan.file and not given:
+        if (
+            plan.file and not given and not plan.strata
+        ):
             found = self.kept["tuning"]["engine"]
             given = found["asks"] | {name: found[name] for name in first_run.ENGINE}
         if given:
             name = plan.file.stem if plan.file and not plan.server else given["model"]
+            name = plan.named or name
             kind = "openai-vision" if given["vision"] else "openai"
             row = {"inference": kind, "model": given["model"], "server_url": given["url"]}
             row["context_tokens"] = given["context"]
             row |= {name: given[name] for name in first_run.ENGINE if name in given}
-            return first_run.catalog_text(name, row, before)
+            return name, row
         tuning = self.kept["tuning"]
-        title = self.tools.parts[plan.model]["title"].removeprefix("Model ")
+        title = plan.named or (
+            self.tools.parts[plan.model]["title"].removeprefix("Model ")
+            if plan.model
+            else model_files.name_of(plan.file)
+        )
         if plan.strata:
-            return first_run.catalog_text(title, dict(tuning["row"]), before)
+            return title, dict(tuning["row"])
         row = {
             "inference": "managed",
             "model": first_run.MODEL,
@@ -975,13 +1167,28 @@ class Work:
         }
         if tuning["vision"]:
             row["vision_file"] = tuning["vision"]
-        return first_run.catalog_text(title, row, before)
+        return title, row
 
     def _place(self) -> None:
         write_place(self.plan.data, self.place(), self.tools)
         system.private_folder(self.plan.data / "storage")
         file = self.plan.data / "storage" / first_run.CATALOG
-        first_run.write(file, self.catalog(self._models_before(file)))
+        with first_run.LIST:
+            first_run.write(file, self.catalog(self._models_before(file)))
+
+    def _list(self) -> None:
+        """One more entry. A list that cannot be read is not replaced."""
+        with first_run.LIST:
+            file = self.plan.data / "storage" / first_run.CATALOG
+            try:
+                before = file.read_text("utf-8-sig") if file.is_file() else None
+                if before is not None:
+                    ModelChoices(before)
+            except (OSError, ValueError):
+                raise WorkError("list", str(file)) from None
+            text, key = first_run.listed(*self.entry(), before)
+            first_run.write(file, text)
+        self._note(listed=key)
 
     def _models_before(self, file: Path) -> str | None:
         """The models of the runs there are. The list as it was is kept beside setup's own file; one

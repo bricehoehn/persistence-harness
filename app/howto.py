@@ -12,26 +12,13 @@ DOCS = ROOT / "app" / "docs"
 PICTURES = tuple(
     f"how-to/pictures/{name}.png"
     for name in (
-        "install-1-welcome",
-        "install-2-licence",
-        "install-3-icons",
-        "install-4-ready",
-        "setup-01-welcome",
-        "setup-02-your-pc",
-        "setup-03-folder",
-        "setup-04-engine",
-        "setup-05-model",
-        "setup-06-computer",
-        "setup-07-speed",
-        "setup-08-download",
-        "setup-09-choices",
-        "setup-10-phone",
-        "setup-11-first-run",
-        "main-ready",
-        "messages",
+        "new-run",
+        "live-view",
+        "files",
         "stop",
-        "add-or-repair",
-        "run-list",
+        "load-checkpoint",
+        "add-a-model",
+        "devices",
     )
 )
 FILES = {
@@ -40,6 +27,11 @@ FILES = {
     "/help/HOW-TO.md": (DOCS / "HOW-TO.md", "text/plain; charset=utf-8"),
     **{f"/help/{name}": (DOCS / name, "image/png") for name in PICTURES},
 }
+
+for _name in ("TERMS.md", "PRIVACY.md", "LICENSE.txt", "THIRD-PARTY.md"):
+    _file = next((f for d in ("licences", "app/docs") if (f := ROOT / d / _name).is_file()), None)
+    if _file:
+        FILES[f"/help/{_name}"] = (_file, "text/plain; charset=utf-8")
 
 
 def answer(path: str) -> tuple[HTTPStatus, bytes, str]:

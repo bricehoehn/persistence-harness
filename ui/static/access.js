@@ -1,4 +1,4 @@
-// Settings, Access: the devices connected, view-only links and the access history. The server decides what
+// Settings, Devices: the browsers that were here, view-only links and the access history. The server decides what
 // anyone may do (ui/access.py); this only shows it. Read when the page is opened, never by itself.
 "use strict";
 
@@ -72,7 +72,7 @@ async function accessPage() {
     kept.hidden = now.kept;
     const old = now.views.some((v) => moved(v, seen.get(v.id), now));
     address.hidden = now.address == null || !now.kept;
-    address.replaceChildren(el("p", { class: old ? "problem" : "small muted", text: "This viewer has a new address after each start and after each change of run. A link made before then opens nothing until its beginning, up to and including “?v=”, is replaced with the new one" +
+    address.replaceChildren(el("p", { class: old ? "problem" : "small muted", text: "The program has a new address after each start and after each change of run. A link made before then opens nothing until its beginning, up to and including “?v=”, is replaced with the new one" +
       (old ? ":" : ". It is shown here then.") }), ...(old ? [copyLine(now.address, "The new beginning of a link")] : []));
   }
   function showHistory(lines) {
@@ -82,7 +82,7 @@ async function accessPage() {
   }
 
   const address = el("div", { id: "access-address" });
-  const kept = el("p", { class: "small muted", text: "Links and history last until the viewer on the PC is started again." });
+  const kept = el("p", { class: "small muted", text: "Links and history last until the program is started again." });
 
   const name = el("input", { id: "access-name", type: "text", maxlength: 40, autocomplete: "off" });
   const ends = el("select", { id: "access-ends" }, ...ACCESS_ENDS.map(([value, text]) => el("option", { value, text })));
@@ -108,18 +108,18 @@ async function accessPage() {
   el("div", { class: "row" }, create));
 
   const clear = el("button", { id: "access-clear", type: "button", text: "Delete history" });
-  const afar = !!S.info?.afar;                                           // (what only the PC may do is not offered)
-  const historyBox = el("div", {}, el("div", { class: "row" }, afar ? el("span", { class: "small muted", text: "It can be deleted at the PC." }) : clear), history);
+  const app = !!S.info?.help;                                            // (there every device is added, above, and there are no links)
+  const historyBox = el("div", {}, el("div", { class: "row" }, clear), history);
   clear.addEventListener("click", () => ask(historyBox.firstElementChild, clear, "Delete the access history?",
-    "All its lines are deleted for good. Links and devices stay as they are.", "Delete", () => change("/api/access/history/clear", { confirm: true }, "Access history deleted.", historyBox.firstElementChild)));
+    "All its lines are permanently deleted. Nothing else changes.", "Delete", () => change("/api/access/history/clear", { confirm: true }, "Access history deleted.", historyBox.firstElementChild)));
 
-  page.append(el("button", { type: "button", class: "quiet", text: "Back to Settings", onclick: () => openDrawer("settings") }), help,
-    el("h3", {}, "Your devices", infoButton("your devices", "Browsers that opened this page with owner access in the last 7 days, or since the viewer was started. The name is what the browser says of itself. " +
+  page.append(...[help,
+    el("h3", {}, app ? "Recently used browsers" : "Your devices", infoButton("your devices", "Browsers that opened this page as you in the last 7 days, or since the program was started. The name is what the browser says of itself. " +
       "The PC cannot tell whose hands a device is in. Remote entry: it came by way of Tailscale, or from a program.")), devices,
-    el("p", { class: "small muted", text: S.info?.app || afar ? `A lost device: remove it ${afar ? "at the PC, " : ""}under Remote Access, and in Tailscale too.` : "A lost device: remove it in Tailscale. That shuts it out." }),
-    el("h3", {}, "View-only access", infoButton("view-only access", "A link that shows a small page and can change nothing. It never shows messages, prompts, notes, bookmarks, settings, files, results, exports or this page.")),
-    el("p", { class: "small muted", text: afar ? "A link works on the PC only, and is made there. It can be ended here." : S.info?.app ? "A link works on this PC only. For another device, add it as view-only under Remote Access." : "Works on this PC only for now: the remote entry lets in no one but you." }), links, address, ...(afar ? [] : [form, made]), kept,
-    el("h3", {}, "Access history", infoButton("the access history", `Who connected, and important actions. It holds no message text, keys or addresses. The newest ${num(past.most)} lines are kept, outside every run.`)), historyBox);
+    !app && el("p", { class: "small muted", text: "A lost device: remove it in Tailscale. That shuts it out." }),
+    ...(app ? [] : [el("h3", {}, "View-only access", infoButton("view-only access", "A link that shows a small page and can change nothing. It never shows messages, prompts, notes, bookmarks, settings, files, results, exports or this page.")),
+    el("p", { class: "small muted", text: "Works on this PC only for now: the remote entry lets in no one but you." }), links, address, form, made, kept]),
+    el("h3", {}, "Access history", infoButton("the access history", `Who connected, and important actions. It holds no message text, keys or addresses. The newest ${num(past.most)} lines are kept, outside every run.`)), historyBox].filter(Boolean));
   show(found); showHistory(past);
   return [page];
 }

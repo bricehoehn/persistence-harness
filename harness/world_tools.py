@@ -14,9 +14,10 @@ from typing import Callable, Optional
 from urllib.parse import urlsplit
 
 from . import archive as A
+from . import proxy_limits
 from .config import Settings, has_messages
 from .control import host_log, write_alert
-from .naming import canonical, second, shorter, tool
+from .naming import canonical, saved, second, shorter, tool, unsaid
 from .text import in_words, one_line, utc_stamp
 from .toolcheck import echo
 from .tools import (MAX_ITEM_NUMBER, ToolBox, ToolResult, own_texts, search_description,
@@ -411,7 +412,7 @@ def register(toolbox: ToolBox, world: World) -> None:
     toolbox.describe("search", search_description(
         toolbox._search_outside, toolbox.s.notes_path,
                                                   notice=toolbox.s.mail_delivery == "notice",
-                                                  renamed=toolbox.s.new_names,
+                                                  renamed=saved(toolbox.s),
                                                   read=toolbox.name("read"),
                                                   mailbox=has_messages(toolbox.s),
                                                   app=toolbox.s.post_program,
@@ -682,6 +683,7 @@ class _WorldTools:
         relay = ({"relay": True} if self.s.shell_relay
                  and getattr(self.world.shell, "takes_relay", False) else {})
         report_expected = bool(relay) and second(self.s)
+        began = time.time()
         try:
             if runs is not None:
 
@@ -701,9 +703,12 @@ class _WorldTools:
                 e.share, e.room = measure(
                     lambda c: self.world.shell.line_length(c, seconds, **relay), i["command"])
             return too_long("shell", "the command", i["command"], e)
-        return self._shell_output(result, seconds, report_expected=report_expected)
+        limit = proxy_limits.met(self.s, began, result.output)
+        return self._shell_output(result, seconds, report_expected=report_expected, limit=limit)
 
-    def _shell_output(self, result, seconds: int, *, report_expected: bool = False) -> ToolResult:
+    def _shell_output(
+        self, result, seconds: int, *, report_expected: bool = False, limit: str | None = None
+    ) -> ToolResult:
         output = strip_control_markers(result.output)[0]
         incomplete = getattr(result, "output_incomplete", False)
         relayed = getattr(result, "relayed", None)
@@ -734,6 +739,8 @@ class _WorldTools:
             facts.append("no output shown" if missing else "no output")
         if result.dropped_bytes:
             facts.append(f"{result.dropped_bytes:,} more bytes of output were not kept")
+        if limit:
+            facts.append(limit)
         head = f"[output on your machine; {'; '.join(facts)}]"
 
 
@@ -935,7 +942,7 @@ def read_page_description(s: Settings) -> str:
             f"each link followed by its address in parentheses; not its scripts or layout. A "
             f"file that is not text is only named, with its size. What is read of it (up to "
             f"{MAX_PAGE_BYTES:,} bytes) is kept in an archive item; at most its first {kept} "
-            f"characters stay in the context."
+            f"characters {'are shown' if unsaid(s) else 'stay in the context'}."
         )
     if s.page_text < 2:
         return (f"Fetches the page at a web address and shows it as text: its title and "

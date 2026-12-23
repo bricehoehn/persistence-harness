@@ -6139,6 +6139,8 @@ HARNESS_WHAT = {
     "taken": "a request left by the program post at post read, taken up by the harness",
     "lapsed": "a request left by the program post at post read, which it stopped waiting for",
     "none": "an empty answer of the harness to a request for no message listed (post read)",
+    "message-file": "a file that came with a message, put there by the harness",
+    "sent-file": "a copy of a file sent with a message, removed by the harness once it was sent",
     "context-end": "a copy of a context-end text of the model's (the model's own words, from the model's end_context "
                    "call or the model's last reply), written there by the harness",
 }

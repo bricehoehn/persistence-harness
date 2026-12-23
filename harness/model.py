@@ -1,11 +1,13 @@
 """The model behind the agent is a setting. The loop only needs this much."""
 from __future__ import annotations
 
+import json
 from dataclasses import InitVar, dataclass, field
 from typing import Callable, Optional, Protocol, Union
 
 THINKING = "thinking"
 TEXT = "text"
+FOR_MESSAGE = "message"
 
 
 @dataclass(frozen=True)
@@ -34,6 +36,9 @@ class ModelReply:
 
     backstop: bool = False
     seconds: Optional[float] = None
+
+
+    unrun: list[str] = field(default_factory=list)
 
     finished_at_hold: InitVar[bool] = False
 
@@ -146,7 +151,13 @@ class ScriptedModel:
         kept: list[dict] = []
         for block in reply.content:
             stream = block["type"]
+            each = getattr(watch, "each", None)
             if stream not in (THINKING, TEXT):
+                if each is not None and (verdict := each()) is not None:
+                    reply.stopped, reply.stop_reason = verdict, "stopped"
+                    reply.unrun = [f"{block['name']} {json.dumps(block['input'])[:-1]}"]
+                    kept = [b for b in kept if b["type"] != "tool_use"]
+                    break
                 kept.append(block)
                 continue
             whole = block[stream]
@@ -156,7 +167,7 @@ class ScriptedModel:
                 reply.backstop = True
             verdict, seen = None, 0
             while watch and seen < len(whole) and verdict is None:
-                verdict = watch(stream, whole[seen: seen + PIECE])
+                verdict = watch(stream, whole[seen: seen + PIECE]) or (each() if each else None)
                 seen += PIECE
             if verdict is None:
                 kept.append({**block, stream: whole})

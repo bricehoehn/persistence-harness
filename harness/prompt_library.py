@@ -1,13 +1,17 @@
 """Private opening text for future run setup. No template evaluation or file imports.
 
-Removing an item hides it from the library. All saved versions remain on disk and
-can be read by ID and version. Callers must make that retention clear before removal.
-For a run, copy the chosen revision into its own locked configuration before first start.
+A prompt goes to the trash first and is deleted from there: after a week by itself (trash.py), or
+at once. One that an older program hid is in the trash too, and stays until it is deleted by
+hand, because that program said it would be kept. One prompt can be the default of new runs.
+For a run, copy the chosen revision into its own locked configuration before first start: nothing
+done here ever reaches a run.
 """
 
 import re
 import secrets
 import sqlite3
+import time
+import unicodedata
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, field, replace
 from itertools import count
@@ -15,12 +19,24 @@ from pathlib import Path
 
 from .fixture_targets import direct
 from .life_folder import LIFE_FILE
+from .run_library import check_store
+from .trash import TRASH_SECONDS, overdue, stamped
 
 TEXT_BYTES = 64 * 1024
 NAME_LIMIT = 120
 PAGE_LIMIT = 50
 _CURRENT = """FROM prompts p JOIN revisions r
               ON r.prompt_id=p.prompt_id AND r.version=p.version WHERE p.removed=0"""
+
+
+def name_ok(name) -> bool:
+    """What a prompt or a run can be called: one line with something to see in it. Joined emoji and
+    every other letter are fine; control characters and line breaks are not."""
+    if type(name) is not str or len(name) > NAME_LIMIT:
+        return False
+    kinds = {unicodedata.category(c) for c in name}
+
+    return not kinds & {"Cc", "Cs", "Zl", "Zp"} and bool(kinds - {"Zs", "Cf", "Mn", "Me"})
 
 
 class PromptError(Exception):
@@ -76,13 +92,17 @@ class PromptRef:
     def __post_init__(self) -> None:
         _check_id(self.prompt_id)
         _check_version(self.version)
-        if (
-            type(self.name) is not str
-            or len(self.name) > NAME_LIMIT
-            or not self.name.strip()
-            or not self.name.isprintable()
-        ):
+        if not name_ok(self.name):
             raise PromptError("Expected a single-line name of up to 120 characters.")
+
+
+@dataclass(frozen=True)
+class Trashed(PromptRef):
+    since: float | None = None
+
+    @property
+    def until(self) -> float | None:
+        return None if self.since is None else self.since + TRASH_SECONDS
 
 
 @dataclass(frozen=True)
@@ -130,6 +150,15 @@ class PromptLibrary:
                        prompt_id TEXT NOT NULL, version INTEGER NOT NULL,
                        name TEXT NOT NULL, text TEXT NOT NULL, PRIMARY KEY(prompt_id, version))"""
             )
+            there = {row[1] for row in db.execute("PRAGMA table_info(prompts)")}
+            for column in ("trashed_at", "found_due"):
+                if column not in there:
+                    db.execute(f"ALTER TABLE prompts ADD COLUMN {column} REAL")
+
+            db.execute(
+                """CREATE TABLE IF NOT EXISTS standard (
+                       id INTEGER PRIMARY KEY CHECK(id=1), prompt_id TEXT)"""
+            )
 
     @contextmanager
     def _connect(self, *, create: bool = False):
@@ -138,10 +167,7 @@ class PromptLibrary:
             for folder in self._path.parents:
                 if (folder / LIFE_FILE).exists() or (folder / "life.db").exists():
                     raise PromptUnavailable("Prompts need private storage outside all runs.")
-            for suffix in ("", "-journal", "-wal", "-shm"):
-                path = self._path.with_name(self._path.name + suffix)
-                if direct(path, optional=True) and not path.is_file():
-                    raise PromptUnavailable("Unexpected prompt storage entry.")
+            check_store(self._path)
             uri = self._path.as_uri() + ("?mode=rwc" if create else "?mode=rw")
             with closing(sqlite3.connect(uri, uri=True)) as db, db:
                 db.execute("PRAGMA trusted_schema=OFF")
@@ -202,12 +228,16 @@ class PromptLibrary:
 
     def create(self, name: str, text: str) -> Prompt:
         """A name that another visible prompt has gets a number."""
-        prompt = Prompt(secrets.token_hex(16), 1, name, text)
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            prompt = replace(prompt, name=free_name(name, db.execute("SELECT r.name " + _CURRENT)))
-            db.execute("INSERT INTO prompts(prompt_id,version) VALUES (?,1)", (prompt.prompt_id,))
-            _append(db, prompt)
+            return self._add(db, name, text)
+
+    @staticmethod
+    def _add(db: sqlite3.Connection, name: str, text: str) -> Prompt:
+        prompt = Prompt(secrets.token_hex(16), 1, name, text)
+        prompt = replace(prompt, name=free_name(name, db.execute("SELECT r.name " + _CURRENT)))
+        db.execute("INSERT INTO prompts(prompt_id,version) VALUES (?,1)", (prompt.prompt_id,))
+        _append(db, prompt)
         return prompt
 
     def update(self, prompt_id: str, version: int, name: str, text: str) -> Prompt:
@@ -227,14 +257,99 @@ class PromptLibrary:
             _append(db, prompt)
         return prompt
 
-    def remove(self, prompt_id: str, version: int) -> None:
-        """Hide this item from the library. All revisions remain stored and readable."""
+    def seed(self, name: str, text: str) -> None:
+        """The application's own opening, once for each library: an ordinary prompt from then on,
+        and the default for as long as the owner leaves it so."""
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT 1 FROM standard").fetchone():
+                return
+            row = db.execute(
+                "SELECT p.prompt_id " + _CURRENT + " AND r.text=? COLLATE BINARY", (text,)
+            ).fetchone()
+            key = row[0] if row else self._add(db, name, text).prompt_id
+            db.execute("INSERT INTO standard VALUES (1, ?)", (key,))
+
+    def default(self) -> Prompt | None:
+        """What a new run gets when nobody chose. None: the owner has to choose."""
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT r.prompt_id,r.version,r.name,r.text "
+                + _CURRENT
+                + " AND p.prompt_id=(SELECT prompt_id FROM standard)"
+            ).fetchone()
+            return Prompt(*row) if row else None
+
+    def make_default(self, prompt_id: str | None) -> None:
+        if prompt_id is not None:
+            _check_id(prompt_id)
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if (
+                prompt_id is not None
+                and not db.execute(
+                    "SELECT 1 FROM prompts WHERE prompt_id=? AND removed=0", (prompt_id,)
+                ).fetchone()
+            ):
+                raise PromptConflict("The prompt changed or was removed.")
+            db.execute("INSERT OR REPLACE INTO standard VALUES (1, ?)", (prompt_id,))
+
+    def trashed(self) -> list[Trashed]:
+        with self._connect() as db:
+            rows = db.execute(
+                """SELECT p.prompt_id, p.version, r.name, p.trashed_at FROM prompts p
+                   JOIN revisions r ON r.prompt_id=p.prompt_id AND r.version=p.version
+                   WHERE p.removed=1 ORDER BY p.trashed_at DESC, p.rowid DESC"""
+            )
+            return [Trashed(*row) for row in rows]
+
+    def _switch(self, prompt_id: str, version: int, change: str, *args) -> None:
         _check_id(prompt_id)
         _check_version(version)
         with self._connect() as db:
-            changed = db.execute(
-                "UPDATE prompts SET removed=1 WHERE prompt_id=? AND version=? AND removed=0",
-                (prompt_id, version),
-            )
-            if not changed.rowcount:
+            if not db.execute(
+                f"{change} AND prompt_id=? AND version=?", (*args, prompt_id, version)
+            ).rowcount:
                 raise PromptConflict("The prompt changed or was removed.")
+
+    def remove(self, prompt_id: str, version: int) -> None:
+        """Into the trash."""
+        with self._connect() as db:
+            now = stamped(db, time.time())
+        change = "UPDATE prompts SET removed=1, trashed_at=? WHERE removed=0"
+        self._switch(prompt_id, version, change, now)
+
+    def restore(self, prompt_id: str, version: int) -> None:
+        """Out of the trash. The name may be another prompt's by now, then it gets a number."""
+        change = "UPDATE prompts SET removed=0, trashed_at=NULL, found_due=NULL WHERE removed=1"
+        self._switch(prompt_id, version, change)
+        prompt = self.get(prompt_id)
+        with self._connect() as db:
+            others = "SELECT r.name " + _CURRENT + " AND p.prompt_id<>?"
+            name = free_name(prompt.name, db.execute(others, (prompt_id,)))
+            db.execute(
+                "UPDATE revisions SET name=? WHERE prompt_id=? AND version=?",
+                (name, prompt_id, version),
+            )
+
+    def delete(self, prompt_id: str, version: int) -> None:
+        """For good, with every version of it."""
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            _check_id(prompt_id)
+            _check_version(version)
+            if not db.execute(
+                "DELETE FROM prompts WHERE prompt_id=? AND version=?", (prompt_id, version)
+            ).rowcount:
+                raise PromptConflict("The prompt changed or was removed.")
+            db.execute("DELETE FROM revisions WHERE prompt_id=?", (prompt_id,))
+
+    def tidy(self, now: float) -> None:
+        """What has been in the trash long enough is deleted."""
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            for key in overdue(db, "prompts", "prompt_id", now):
+                db.execute("DELETE FROM prompts WHERE prompt_id=?", (key,))
+            db.execute(
+                "DELETE FROM revisions WHERE prompt_id NOT IN (SELECT prompt_id FROM prompts)"
+            )

@@ -19,7 +19,7 @@ from typing import Any, Iterable, Optional
 
 from . import archive as A
 from . import mailbox, pause_history, rollover_runs
-from .naming import APP_WORDS, both, canonical, shorter, tool
+from .naming import APP_WORDS, both, canonical, shorter, tool, past, unsaid
 from .recall import page_title, quoted
 from .text import clip, escaped, fmt_ts, held, marked, one_line
 from .tools import END
@@ -147,7 +147,7 @@ def carried_mail(db: sqlite3.Connection, s: Any, prev: Any, stated: Optional[int
             n = int(s.carry_mail_messages)
             caps = (f", at most the last {n:,} message{'s' if n != 1 else ''} and "
                     f"{int(stated if stated is not None else s.carry_mail_chars):,} characters")
-        head = (f"[{APP_WORDS['carried_head'] if app else 'the mail'} of context {no} in its "
+        head = (f"[{APP_WORDS['carried_head'] if app else 'the mail'} {'before this, from the' if unsaid(s) else f'of context {no} in its'} "
                 f"last {_hours(s.carry_mail_hours)}{caps}, word for word and in order: {which}; "
                 f"{meaning}; each line of a message is shown with | in front]")
     lines = [head]
@@ -192,7 +192,7 @@ def _pooled_mail_head(s: Any, no: int, app: bool, shown: int, earlier: list[int]
                 + f" and {earlier[-1]}.")
     else:
         more = f" Earlier {n:,}: within archive items {min(earlier)}-{max(earlier)}."
-    return (f"[Context {no}, {'messages' if app else 'mail'} from its final "
+    return (f"[{past(s, f'Context {no}')}, {'messages' if app else 'mail'} from its final "
             f"{_hours(s.carry_mail_hours)} ({ones}): {count}, oldest first.{more}]")
 
 
@@ -468,7 +468,7 @@ class LastActions:
             return None
         if count > len(details):
             details.append(f"{count - len(details)} more")
-        return "[Reports pending at context start for earlier calls: " + ". ".join(details) + ".]"
+        return "[Reports pending " + ("" if unsaid(self.s) else "at context start ") + "for earlier calls: " + ". ".join(details) + ".]"
 
     def _read_replies(self) -> None:
         """Before selecting calls alone, check both sides of each pause. A reply
@@ -553,7 +553,7 @@ class LastActions:
             return Call(line, outcome, items, len(pauses.ids))
         if uid in self.pending:
             label = self.pending[uid][1]
-            outcome, begins = f"[{label}, report pending at context start]", None
+            outcome, begins = f"[{label}, report pending" + ("]" if unsaid(self.s) else " at context start]"), None
         else:
             outcome, begins = _outcome_begins(
                 self.db, self.s, str(use.get("name")), action, run, None if self.quiet else result
@@ -637,7 +637,7 @@ class LastActions:
                 )
                 older = " " + calls_omitted_said(len(omitted), at)
             what = summary if grouped else "Each call is followed by its outcome."
-            head = f"[Context {no}: last {calls}{before}, oldest first.{older} {what}]"
+            head = f"[{past(self.s, f'Context {no}')}: last {calls}{before}, oldest first.{older} {what}]"
         else:
             cap = f"at most {self.stated:,} characters of them, " if shorter(self.s) else ""
             older = " (older ones left out)" if omitted and (cap or grouped) else ""
@@ -651,7 +651,7 @@ class LastActions:
                 )
             )
             head = (
-                f"[the last calls of context {no}, {cap}the most recent last: "
+                f"[the last calls {past(self.s, f'of context {no}')}, {cap}the most recent last: "
                 f"{calls}, from {reps}{qualifier}{older}; {what}]"
             )
         body = "\n".join(c.shown() for c in chosen)
@@ -748,15 +748,15 @@ def pages_read(db: sqlite3.Connection, s: Any, prev: Any, shown: Iterable[int] =
         if left:
             at = sorted(i for _, ids in found[:left] for i in ids)
             more = f" Earlier {left:,}: within archive items {at[0]}-{at[-1]}."
-        head = (f"[Context {no}, web searches and page requests that came back: {count}, oldest "
+        head = (f"[{past(s, f'Context {no}')}, web searches and page requests that came back: {count}, oldest "
                 f"first.{more}" + (" Those among the calls above are not counted here."
                                    if besides else "") + "]")
     else:
         page = tool("read_page", getattr(s, "new_names", False))
         cap = (f", at most {int(stated if stated is not None else s.carry_reads_chars):,} "
                f"characters of lines" if shorter(s) else "")
-        head = (f"[the pages opened with {page} and the searches made with web_search in context "
-                f"{no}{cap}, oldest first: {which}; each on one line, with the item that has what "
+        head = (f"[the pages opened with {page} and the searches made with web_search "
+                f"{past(s, f'in context {no}')}{cap}, oldest first: {which}; each on one line, with the item that has what "
                 f"came back{besides}]")
     return (f"{head}\n" + "\n".join(line for line, _ in kept) + f"\n{READS_END}",
             [i for _, ids in kept for i in ids])

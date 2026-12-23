@@ -14,16 +14,23 @@
 <!-- All that a device sees before it was added (app/entry.py). It names neither the PC nor a run. -->
 <main>
   <h1>Add this device</h1>
-  <p>On the PC, open Settings, Remote Access and press “Add a device”. Then type the code it shows.</p>
-  <form id="pair">
-    <p><label for="code">Code</label><br>
-    <input id="code" type="text" maxlength="12" autocomplete="off" autocapitalize="characters" spellcheck="false" required></p>
-    <p><label for="name">Name of this device</label><br>
-    <input id="name" type="text" maxlength="40" autocomplete="off" value="{{NAME}}" required></p>
-    <p><button id="add" type="submit" class="primary">Add</button></p>
-    <p id="said" class="problem" role="alert"></p>
-  </form>
-  <p class="small muted">If you add the page to the home screen of an iPhone or iPad, the page there is a device of its own and needs its own code.</p>
+  <p>Ask to connect. Then press “Allow” at the PC, or on a device that is added already.</p>
+  <p><button id="connect" type="button" class="primary">Ask to connect</button></p>
+  <div id="connecting" role="status" hidden>
+    <p>Waiting for “Allow”. The question there shows the number <strong id="number"></strong>.</p>
+  </div>
+  <p id="asked" class="problem" role="alert"></p>
+  <details id="by-code">
+    <summary>Use a code instead</summary>
+    <form id="pair">
+      <p><label for="code">Code</label><br>
+      <input id="code" type="text" maxlength="12" autocomplete="off" autocapitalize="characters" spellcheck="false" required></p>
+      <p><label for="name">Name of this device</label><br>
+      <input id="name" type="text" maxlength="40" autocomplete="off" value="{{NAME}}" required></p>
+      <p><button id="add" type="submit">Add</button></p>
+      <p id="said" class="problem" role="alert"></p>
+    </form>
+  </details>
 </main>
 </body>
 </html>

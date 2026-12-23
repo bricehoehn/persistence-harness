@@ -1,4 +1,12 @@
-:root { color-scheme: light dark; }
-body { font: 17px/1.5 system-ui, sans-serif; max-width: 32em; margin: 12vh auto; padding: 0 20px; }
+/* Of the page that stands in while the run's page is away: the look of ui/static/style.css, small, as that file is not served then. */
+:root { color-scheme: light dark; --back: #ffffff; --text: #171717; --edge: #dedede; --hover: #eaeaea; --focus: #a86400; --stop: #b3261e; }
+@media (prefers-color-scheme: dark) {
+  :root { --back: #212121; --text: #ececec; --edge: #808080; --hover: #353535; --focus: #ffcf4d; --stop: #d63a30; }
+}
+body { font: 15px/1.5 "Segoe UI", system-ui, sans-serif; max-width: 32em; margin: 12vh auto; padding: 0 20px; background: var(--back); color: var(--text); }
 h1 { font-size: 22px; }
-button { font: inherit; min-height: 44px; padding: 8px 16px; margin: 0 8px 8px 0; }
+button { font: inherit; color: inherit; min-height: 44px; padding: 8px 16px; margin: 0 8px 8px 0; background: var(--back); border: 1px solid var(--edge); border-radius: 8px; cursor: pointer; }
+button:hover { background: var(--hover); }
+button:disabled { opacity: .5; cursor: default; }
+#emergency { background: var(--stop); border-color: var(--stop); color: #ffffff; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }

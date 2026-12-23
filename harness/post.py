@@ -54,14 +54,16 @@ import secrets
 import shlex
 import threading
 import time
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable, Optional
 
 from . import archive as A
-from . import mailbox
+from . import file_carrier, mail_files, mailbox
 from .control import host_log
+from .guest_files import GuestCalledOff, GuestRefused, GuestUnavailable
 from .text import shown_moment, zone_mark
 from .world.shell import COMMAND_LINE_MAX, Cancelled, MachineUnreachable, Shell, line_units
 
@@ -408,6 +410,75 @@ esac
 """
 
 
+
+_SEND_FILES = (
+    ("""#                   from standard input)
+""", """#                   from standard input)
+#   post send -f FILE ... [TEXT]  the same, with files
+"""),
+    ("""    local name stem stamp z chars k=2
+""", """    local name stem stamp z chars=0 k=2 f files=()
+    while [ "$1" = -f ]; do
+        [ $# -ge 2 ] || usage
+        case "$2" in /*) f="$2" ;; *) f="$PWD/$2" ;; esac
+        if [ ! -f "$f" ] || [ ! -r "$f" ]; then
+            printf 'post: nothing was sent: there is no file %q that can be read\\n' "$2" >&2
+            return 1
+        fi
+        files+=("$f")
+        shift 2
+    done
+    if [ ${#files[@]} -gt __FILES__ ]; then
+        echo "post: nothing was sent: at most __FILES__ files go with one message" >&2
+        return 1
+    fi
+"""),
+    ("""    trap 'rm -f -- "$tmp"' EXIT
+""", """    trap 'rm -rf -- "$tmp" "$tmp.files"' EXIT
+"""),
+    ("""        printf '%s' "$*" > "$tmp" || return 1
+    else
+""", """        printf '%s' "$*" > "$tmp" || return 1
+    elif [ ${#files[@]} -gt 0 ]; then
+        echo > "$tmp" || return 1
+    else
+"""),
+    ("""    elif [ $? -eq 1 ]; then
+        echo "post: nothing was sent: the text is empty" >&2
+""", """    elif [ $? -eq 1 ]; then
+        [ ${#files[@]} -eq 0 ] &&
+        echo "post: nothing was sent: the text is empty" >&2 &&
+"""),
+    ("""    read -r stamp z < <(TZ="$zone" date '+%Y-%m-%d_%H-%M-%S %z') || return 1
+    stem=""", """    if [ ${#files[@]} -gt 0 ]; then
+        mkdir -- "$tmp.files" || return 1
+        for f in "${files[@]}"; do
+            if [ -e "$tmp.files/${f##*/}" ] || ! cp -- "$f" "$tmp.files/"; then
+                printf 'post: nothing was sent: %q could not be added\\n' "$f" >&2
+                return 1
+            fi
+        done
+    fi
+    read -r stamp z < <(TZ="$zone" date '+%Y-%m-%d_%H-%M-%S %z') || return 1
+    stem="""),
+    ("""    echo "put in ~/Post/outbox as $name"
+""", """    if [ ${#files[@]} -gt 0 ] && ! mv -n -T -- "$tmp.files" "$name.files"; then
+        rm -f -- "$name"
+        return 1
+    fi
+    echo "put in ~/Post/outbox as $name"
+"""),
+    ("""    echo "  post send TEXT  puts TEXT in ~/Post/outbox as a new file; with no TEXT, the text is read from standard input" >&2
+""", """    echo "  post send TEXT  puts TEXT in ~/Post/outbox as a new file; with no TEXT, the text is read from standard input" >&2
+    echo "  post send -f FILE [-f FILE ...] [TEXT]  the same, with files" >&2
+"""),
+)
+README_FILES = """\
+  post send -f FILE [-f FILE ...] [TEXT]   sends files, with TEXT or without: of any kind, at \
+most {most} with one message, each at most 2 GB. They are copied into ~/Post/outbox and leave it once they are sent
+"""
+
+
 _SAFE_SEND = r"""send() {
     local name stem stamp z chars k=2
     [ ! -L "$dir" ] && [ ! -L "$outbox" ] && mkdir -p -- "$outbox" && cd -P "$outbox" || return 1
@@ -511,10 +582,12 @@ def readme(
     *,
     quiet: bool = False,
     listed: str = _LISTED,
+    send_files: bool = False,
 ) -> str:
     """~/Post/README: `gate`, the size from which a context is in its last stage
     (Settings.handover_gate_tokens); `crossing`: Settings.gate_after_crossing; `listed`: how it
-    says a message is listed (_LISTED_BEFORE: the README of a life begun before)."""
+    says a message is listed (_LISTED_BEFORE: the README of a life begun before); `send_files`:
+    `post send` takes files."""
     hold = "."
     if not quiet:
         hold = (
@@ -530,7 +603,7 @@ def readme(
         hold=hold,
         looked=f"{OUTBOX_LOOKED:,}",
         wait=ANSWER_WAIT,
-    )
+    ) + (README_FILES.format(most=mail_files.MAX_OUT) if send_files else "")
 
 
 
@@ -546,12 +619,14 @@ _SAYS_READ = (("    local names name n=0 state\n", "    local names name n=0 sta
 
 
 def program(
-    max_chars: int, zone: str = "UTC0", says_read: bool = False, *, safe_send: bool = True
+    max_chars: int, zone: str = "UTC0", says_read: bool = False, *, safe_send: bool = True,
+    send_files: bool = False,
 ) -> str:
     """The program, with the most characters it sends and the zone (a POSIX TZ string,
     posix_zone) in which `post send` names its files, as the names in ~/Post/inbox are.
     `says_read` (Settings.post_list_says_read): its list ends with LIST_READ_LINE when a message
-    in it was fetched. Without safe_send it has the original commands."""
+    in it was fetched. Without safe_send it has the original commands. `send_files`: `post send`
+    takes files too."""
     text = (PROGRAM.replace("__MAX__", str(max_chars)).replace("__ZONE__", zone)
             .replace("__SHAPE__", ENTRY_SHAPE).replace("__WAIT__", str(ANSWER_WAIT))
             .replace("__LATER__", str(ANSWER_LATER)))
@@ -561,10 +636,10 @@ def program(
         start = text.index('    for a in "$requests"/*.answer;')
         text = text[:start] + _RECOVER + text[start:]
         text = text[: text.index("send() {")] + _SAFE_SEND + text[text.index("\nusage() {") :]
-    for old, new in _SAYS_READ if says_read else ():
+    for old, new in (*(_SAYS_READ if says_read else ()), *(_SEND_FILES if send_files else ())):
         if text.count(old) != 1:
-            raise ValueError(f"the program's list is not as `says_read` expects: {old!r}")
-        text = text.replace(old, new)
+            raise ValueError(f"the program is not as `says_read` or `send_files` expects: {old!r}")
+        text = text.replace(old, new.replace("__FILES__", str(mail_files.MAX_OUT)))
     return text
 
 
@@ -630,6 +705,7 @@ def notice_text(
         )
     elif opening:
         line += OPENING_HELP
+    mailbox.note_told(store)
     return line, meta
 
 
@@ -645,6 +721,7 @@ NOTES_NOT_POSTED = ("{n} messages taken from ~/Post/outbox could not be sent on;
 WHY_NOT_TEXT = "it is not text"
 WHY_NAME = "its name is not UTF-8 text"
 WHY_UNREAD = "it could not be read"
+WHY_FILE = "a file with it could not be sent"
 WHY_BEFORE = "it was there before ~/Post was set up"
 WHY_MAYBE = "it may have been there before ~/Post was set up"
 _WHY_MANY = {
@@ -1172,6 +1249,7 @@ class PostMachine:
         self.shell = shell
         self.quiet = False
         self.safe_send = True
+        self.send_files = False
         self._setup_token = secrets.token_hex(12)
         self.says_read = says_read
         self.gate = gate
@@ -1277,6 +1355,11 @@ class PostMachine:
             raise PostUnavailable(f"exit code {result.exit_code}: {said_output(result.output)}")
         return result.output
 
+    def is_folder(self, path: str) -> bool:
+        """Whether a folder is there, and no link."""
+        at = self._p(path)
+        return "yes" in self._run(f"[ -L {at} ] || [ ! -d {at} ] || echo yes")
+
     def _ask(self, body: str, timeout: float = TIMEOUT, dots: bool = False) -> list[list[str]]:
         """Run `body` framed (`_frame_head`, `_framed`); the lines it wrote with `e`.
         PostLinked when it ended at a `_guard`. `dots`: the command writes a line of dots
@@ -1375,7 +1458,8 @@ class PostMachine:
             (f"{self.post_dir}/README", self._readme(), "644"),
             (
                 f"{self.home}/.local/bin/post",
-                program(self.max_chars, self.zone, self.says_read, safe_send=self.safe_send),
+                program(self.max_chars, self.zone, self.says_read, safe_send=self.safe_send,
+                        send_files=self.send_files),
                 "755",
             ),
             (f"{self.home}/.local/share/applications/post.desktop", DESKTOP, "644"),
@@ -1387,7 +1471,8 @@ class PostMachine:
         return found
 
     def _readme(self, listed: str = _LISTED) -> str:
-        return readme(self.max_chars, self.gate, self.crossing, quiet=self.quiet, listed=listed)
+        return readme(self.max_chars, self.gate, self.crossing, quiet=self.quiet, listed=listed,
+                      send_files=self.send_files)
 
     def renew_readme(self) -> str:
         """The README of a life begun before says messages are listed by empty files: put the
@@ -2611,7 +2696,14 @@ class Posting:
         raise PostUnavailable(f"no free name for a message sent at {stem}")
 
     def _post_deliver(self, ctx: Optional[int], p) -> None:
-        text = p.read_text(encoding="utf-8", errors="replace")
+        if (files := mail_files.of_message(p)) and files.landed() is None:
+            try:
+                self.carrier.deliver(p)
+            except GuestCalledOff as e:
+                if not p.is_file():
+                    return
+                raise PostCalledOff("ended part way by a stop, the PC switch or an emergency stop") from e
+        text, came_with = mailbox.with_files(p, p.read_text(encoding="utf-8", errors="replace"))
 
         putting = dict(self.store.get(PUTTING) or {})
         kept = putting.get(p.name)
@@ -2625,9 +2717,10 @@ class Posting:
         with self.store.tx():
 
             item_id = self.archive.append(A.MAIL_IN, A.OWNER, text, context_no=ctx,
-                                          meta={"file": p.name, "post": name})
+                                          meta={"file": p.name, "post": name, **came_with})
             kept = mailbox._keep_pictures(self.s, self.archive, p, item_id, ctx)
             mailbox.add_unread(self.store, [self.archive.get(item_id)], kept)
+            mailbox.note_arrived(self.store, [item_id], told=False)
             self.store.set("mail_seen", self.store.get("mail_seen", []) + [p.name])
             self.store.set(DELIVERED, delivered(self.store) + [
                 {"name": name, "asked": name, "item": item_id, "sha": sha, "ts": self.clock()}])
@@ -2800,12 +2893,67 @@ class Posting:
                 self.store.set(REFUSED, others + [entry])
                 self._post_said({f"refused:{why}": [[said_raw(f.raw), None]]})
             return
+        beside = f"{self.post.post_dir}/outbox/{f.name}.files"
+        try:
+            with self._post_files(beside) as files:
+                sent = self._post_record(ctx, f, body, text, files, entry, others)
+        except file_carrier.NotTaken as e:
+            if e.called_off:
+                raise PostCalledOff("ended part way by a stop, the PC switch or an emergency stop") from e
+            with self.store.tx():
+                self.store.set(REFUSED, others + [entry])
+                why = f"{WHY_FILE} ({said_name(e.path.rpartition('/')[2])}: {e.why})"
+                self._post_said({f"refused:{why}": [[said_raw(f.raw), None]]})
+            return
+        if sent and files:
+            self._post_files_sent(beside, files["files"])
+
+    @contextmanager
+    def _post_files(self, beside: str):
+        """The files that `post send -f` put beside a text (the folder `beside`), copied here. A
+        text without any needs no more than the shell."""
+        if not self.s.sends_files or not self.post.is_folder(beside):
+            yield {}
+            return
+        if self.carrier is None:
+            raise file_carrier.NotTaken(beside, file_carrier.NOT_READ)
+        guest = self.carrier.guest
+        most = mail_files.MAX_OUT
+        try:
+            names = guest.beside(beside, most)
+        except (GuestRefused, GuestUnavailable) as e:
+            off = isinstance(e, GuestCalledOff)
+            raise file_carrier.NotTaken(beside, file_carrier.NOT_READ, off) from None
+        if len(names) > most:
+            raise file_carrier.NotTaken(names[most], f"at most {most} files go with one message")
+        if not names:
+            yield {}
+            return
+        with file_carrier.taken_out(self.s, guest, [f"{beside}/{name}" for name in names]) as files:
+
+            rows = [{**row, "path": n} for row, n in zip(files["files"], names, strict=True)]
+            yield {**files, "files": rows}
+
+    def _post_files_sent(self, beside: str, files: list[dict]) -> None:
+        """The copies `post send` made go once they are here. What fails leaves them there."""
+        self._post_note_now([
+            {"path": f"{beside}/{row['path']}", "type": "f", "sha256": row["sha256"], "events": ["deleted"],
+             "k": "sent-file"} for row in files])
+        with suppress(GuestUnavailable, GuestRefused):
+            self.carrier.guest.forget(beside)
+
+    def _post_record(self, ctx: Optional[int], f: OutFile, body: Body, text: str, files: dict,
+                     entry: dict, others: list[dict]) -> bool:
+        """A text of ~/Post/outbox that is sent: recorded, put in the outside mailbox and moved.
+        False: it could not be put there."""
+        key, sha = entry["key"], entry["sha"]
         stamp = self.clock()
         taken = {"name": key, "sha": sha, "size": body.size, "mtime": body.mtime}
+        kept, came_with = mail_files.sent(text, files)
         with self.store.tx():
 
-            item_id = self.archive.append(A.MAIL_OUT, A.SELF, text, context_no=ctx,
-                                          meta={"post": key})
+            item_id = self.archive.append(A.MAIL_OUT, A.SELF, kept, context_no=ctx,
+                                          meta={"post": key, **came_with})
             mailbox.mark_unposted(self.store, item_id, stamp)
             self.store.set(TAKEN, list(self.store.get(TAKEN, []) or []) + [taken])
         try:
@@ -2820,10 +2968,11 @@ class Posting:
                                        if t != taken])
                 self.store.set(REFUSED, others + [entry])
                 self._post_said({"notposted": [[said_raw(f.raw), item_id]]})
-            return
+            return False
         mailbox.mark_posted(self.store, item_id)
         self._log(f"{in_outbox(said_raw(f.raw))} was taken as the model's message, item {item_id}")
         self._post_move([taken])
+        return True
 
     def _post_move(self, moving: list[dict]) -> None:
         """Move files taken as the model's messages to ~/Post/sent, in batches. Each stays marked
@@ -3057,6 +3206,7 @@ class Posting:
         except OSError:
 
             return False
+        mailbox.note_fetched(store, d["item"], text)
         result = machine.answer(
             rid,
             text,

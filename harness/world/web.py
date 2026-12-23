@@ -21,6 +21,8 @@ from pathlib import Path
 from typing import Callable, Optional, Protocol
 from urllib.parse import urlunsplit, urljoin, urlsplit
 
+from vm.egress_proxy import NO_CONNECTION, NO_CONNECTION_STATUS
+
 from ..text import clip, held, one_line
 from .clean import strip_control_markers
 from .shell import (WAIT_SLICE, CommandTooLong, MachineUnreachable, Shell, ShellResult, as_own,
@@ -158,10 +160,13 @@ class NotTheTunnel(Exception):
             return
         who = {"": "nobody", "own": "a new connection of the tunnel's account"}.get(
             holder, f"user id {holder}")
-        super().__init__(f"the port {address} on your machine " + (
-            "did not stay with one tunnel to the proxy during the request, so what came back was "
-            "left out" if sent else
-            "was not held by the tunnel to the proxy, so no request was sent"))
+        if holder in ("", "own"):
+            super().__init__("the connection was lost during the request, so what came back was "
+                             "left out" if sent else NO_CONNECTION)
+        else:
+            super().__init__(f"the port {address} on your machine " + (
+                "changed hands during the request, so what came back was left out" if sent else
+                "is held by another program, so no request was sent"))
         if sent and not holder:
             changed = "was let go by the tunnel during a request (held by nobody after it)"
         else:
@@ -525,6 +530,8 @@ class CurlFetcher:
         """The failure for a tunnel the proxy would not open, with the
         proxy's own reason when it refused (403) and gave one. `last_url` is
         where curl was going: a redirect may have led there."""
+        if status == NO_CONNECTION_STATUS:
+            return FetchError(f"could not fetch {url}: {NO_CONNECTION}")
         address = self.proxy.removeprefix("http://").rstrip("/")
         try:
             target = _tunnel_target(last_url)

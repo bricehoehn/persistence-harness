@@ -1,7 +1,6 @@
 # Signs one finished installer for the update address. Done by hand, with the maker's own key.
 #
-#   sign.ps1 -Setup <installer.exe> -Address <https address the installer will have>
-#            -Key <private key, PEM> -Out <new folder> [-Product <product.json>]
+#   sign.ps1 -Setup <installer.exe> -Key <private key, PEM> -Out <new folder> [-Product <product.json>]
 #            [-Follows 1.0.0] [-Days 180] [-Notes <text file>]
 #   sign.ps1 -Key <private key, PEM> -ShowPublic        the line for "update_keys" in product.json
 #
@@ -10,9 +9,9 @@
 #   openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out <drive>\update-key.pem
 # Whoever has it can put programs on every user's PC. Lost: no update reaches anyone any more.
 #
-# Result in <Out>: update.json and update.json.sig, both to be laid at product.json's "update_address" (and the
-# same with ".sig"). The installer goes to -Address first, these two last. Nothing is uploaded here.
-param([Parameter(Mandatory)][string]$Key, [string]$Setup, [string]$Address, [string]$Out,
+# Result in <Out>: update.json and update.json.sig. They go to the release page with the installer: tag v<version>, all
+# three in the same release. Nothing is uploaded here.
+param([Parameter(Mandatory)][string]$Key, [string]$Setup, [string]$Out,
     [string]$Product = "$PSScriptRoot\..\product.json", [string]$Follows = '1.0.0', [int]$Days = 180, [string]$Notes, [switch]$ShowPublic)
 $ErrorActionPreference = 'Stop'
 
@@ -30,7 +29,8 @@ try {
 
     $info = Get-Content -LiteralPath $Product -Raw -Encoding UTF8 | ConvertFrom-Json
     if (@($info.update_keys) -cnotcontains $modulus) { throw 'this key is not one of the update_keys in product.json, so no installed program would believe it' }
-    if ($Address -notmatch '^https://[!-~]+$' -and $Address -notmatch '^http://127\.0\.0\.1:\d+/') { throw '-Address must be the https address of the installer' }
+    $page = [string]$info.update_address -creplace '/releases/latest/download/[A-Za-z0-9._-]+$'
+    if (-not $page -or $page -ceq [string]$info.update_address) { throw "product.json has no 'update_address' of a release page" }
     if ($Follows -notmatch '^\d+\.\d+\.\d+$') { throw '-Follows must be like 1.0.0' }
     if ($Days -lt 1 -or $Days -gt 730) { throw '-Days: 1 to 730' }
     $file = Get-Item -LiteralPath $Setup
@@ -40,10 +40,13 @@ try {
     $words = if ($Notes) { [IO.File]::ReadAllText((Resolve-Path -LiteralPath $Notes).ProviderPath).Trim() } else { '' }
     if ($words.Length -gt 2000) { throw 'the notes may have 2000 characters' }
 
+    # GitHub keeps a file under a name with dots in place of spaces. "file" stays its real name: the installer knows
+    # itself by that.
+    $address = "$page/releases/download/v$number/$($file.Name -replace '[^A-Za-z0-9._-]+', '.')"
     $now = [DateTime]::UtcNow
     $text = [ordered]@{
         id = $info.id; version = $number; built = $now.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'"); ends = $now.AddDays($Days).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")
-        follows = $Follows; address = $Address; file = $file.Name; size = $file.Length
+        follows = $Follows; address = $address; file = $file.Name; size = $file.Length
         sha256 = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant(); notes = $words
     } | ConvertTo-Json
     $bytes = (New-Object Text.UTF8Encoding $false).GetBytes($text)

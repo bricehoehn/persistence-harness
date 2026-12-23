@@ -10,19 +10,21 @@ import json
 import os
 import re
 import shutil
+import threading
 import tomllib
-from contextlib import nullcontext, suppress
+from contextlib import nullcontext
 from pathlib import Path
 
 from app import strata, system
+from app.model_files import pieces
 from harness import own_engine, place, power
 from harness.control import held_retry
 from harness.draft_opening import DraftOpenings
 from harness.life_folder import LIFE_FILE
-from harness.model_choices import ModelChoices
+from harness.model_choices import ModelChoices, label
 from harness.prompt_library import PromptError, PromptLibrary, import_text
 from harness.run_draft import MINUTE, DraftStore, DraftValues
-from harness.run_prepare import RunPreparer, untouched
+from harness.run_prepare import RunPreparer, as_made, untouched
 from harness.run_selection import _binding
 
 FOLDER = "first-run"
@@ -31,6 +33,7 @@ CATALOG = "models.toml"
 MODEL = "Qwen4-35B-A3B"
 _FILES = ("server_program", "model_file", "vision_file", "engine_file", "strata_config")
 ENGINE = ("engine_file", "engine_sha256")
+LIST = threading.RLock()
 _PROFILE = hashlib.sha256(b"the model of the setup").hexdigest()[:32]
 
 
@@ -65,24 +68,40 @@ def still_on(folder: Path) -> str:
 def catalog_text(name: str, row: dict, before: str | None = None) -> str:
     """The list of models with this entry, checked as the page will check it. With `before`, the
     list there is: the entry is added to it, or takes the place of the one for the same model."""
-    name = re.sub(r"[^\w .()+-]", " ", name).strip()[:100] or "Model"
-    values = {"id": _PROFILE, "name": name, **row}
-    rows = [values] if before is None else _added(tomllib.loads(before)["profiles"], values)
-    text = "version = 1\n"
+    return listed(name, row, before)[0]
+
+
+def listed(name: str, row: dict, before: str | None = None) -> tuple[str, str]:
+    """(that list, the id the entry has in it)."""
+    name = label(name)
+    values, at = {"id": _PROFILE, "name": name, **row}, 0
+    rows = [values]
+    if before is not None:
+        rows, at = _added(tomllib.loads(before)["profiles"], values)
+    text = list_text(rows)
+    choices = ModelChoices(text).choices()
+    return text, next(one["id"] for one in choices if one["name"] == rows[at]["name"])
+
+
+def list_text(rows: list[dict]) -> str:
+    text = "version = 1\n" if rows else "version = 1\nprofiles = []\n"
     for one in rows:
 
-        lines = "".join(f"{key} = {json.dumps(value)}\n" for key, value in one.items())
+        said = {key: json.dumps(value, ensure_ascii=False) for key, value in one.items()}
+        lines = "".join(f"{key} = {value}\n" for key, value in said.items())
         text += f"[[profiles]]\n{lines}"
     ModelChoices(text)
     return text
 
 
-def _started(row: dict) -> list[str]:
+def _started(row: dict, sure: bool = False) -> list[str]:
     """The program behind this entry that the harness starts by the user's yes, and the model files
     its line names; nothing for another entry."""
     try:
         engine = own_engine.read(Path(row["engine_file"]), row["engine_sha256"])
     except (KeyError, ValueError):
+        if sure and row.get("engine_file") and Path(row["engine_file"]).exists():
+            raise
         return []
     if engine.start is None:
         return []
@@ -90,7 +109,9 @@ def _started(row: dict) -> list[str]:
     return [program, *(arg for arg in args if re.fullmatch(r"[A-Za-z]:.+\.gguf", arg, re.I))]
 
 
-def _added(rows: list[dict], new: dict) -> list[dict]:
+def _added(rows: list[dict], new: dict) -> tuple[list[dict], int]:
+    """(the list, where in it the new entry stands)."""
+
     def model(row):
         given = row.get("model_file") or f"{row['server_url']} {row['model']}"
         return "strata_config" in row, given.casefold(), "|".join(_started(row)).casefold()
@@ -100,37 +121,64 @@ def _added(rows: list[dict], new: dict) -> list[dict]:
             keys = {name: row[name] for name in ("id", "name") if name in row}
             if "id" not in keys:
                 del new["id"]
-            return [*rows[:at], new | keys, *rows[at + 1 :]]
+            return [*rows[:at], new | keys, *rows[at + 1 :]], at
     names = {row["name"].casefold() for row in rows}
     more = (f"{new['name']} {number}" for number in itertools.count(2))
     free = (name for name in itertools.chain([new["name"]], more) if name.casefold() not in names)
     new["name"] = next(free)
     _strata, given, program = model(new)
     new["id"] = hashlib.sha256((given + program).encode()).hexdigest()[:32]
-    return [*rows, new]
+    return [*rows, new], len(rows)
 
 
-def needed(data: Path) -> set[Path]:
-    """Every engine and model file that the list of models or a run here names."""
-    storage, named = data / "storage", []
-    with suppress(OSError, ValueError, KeyError):
-        named += tomllib.loads((storage / CATALOG).read_text("utf-8-sig"))["profiles"]
-    for run in (data / FOLDER, *storage.glob("prepared/*"), *storage.glob("branches/*")):
-        with suppress(OSError, ValueError):
-            named.append(tomllib.loads((run / LIFE_FILE).read_text("utf-8-sig")))
+class NotKnown(Exception):
+    """What this file says cannot be read, so nobody may say what is not needed any more."""
+
+
+def needed(data: Path, *, besides: str = "", sure: bool = False) -> set[Path]:
+    """Every engine and model file that the list of models or a run here names. `besides`: the id
+    of an entry that does not count. `sure`, before anything is deleted: NotKnown when a run or the
+    list is there and cannot be read. Only one that is not there needs nothing."""
+    storage, found = data / "storage", set()
+    files = {storage / CATALOG: "profiles"}
+    files |= {run / LIFE_FILE: "" for run in _runs(data, sure)}
+    for file, rows in files.items():
+        try:
+            values = tomllib.loads(held_retry(lambda file=file: file.read_text("utf-8-sig")))
+            named = values[rows] if rows else [values]
+            found |= files_of(
+                [one for one in named if one.get("id", "") != (besides or None)], sure
+            )
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except (OSError, ValueError, LookupError, TypeError, AttributeError) as error:
+            if sure:
+                raise NotKnown(str(file)) from error
+    return found
+
+
+def _runs(data: Path, sure: bool) -> list[Path]:
+    """The folders in which a run can be, also one that was put aside or lies in the trash."""
+    found, storage = [data / FOLDER], data / "storage"
+    for home in (storage / "prepared", storage / "branches", data / "host" / "put-aside"):
+        try:
+            found += home.iterdir()
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError as error:
+            if sure:
+                raise NotKnown(str(home)) from error
+    return found
+
+
+def files_of(named: list[dict], sure: bool = False) -> set[Path]:
+    """The same of these entries or settings alone. `sure`: an error when one of them names a file
+    with more names in it that is there and cannot be read."""
     files = [one.get(name) for one in named for name in _FILES]
-    files += [file for one in named for file in _started(one)]
-    files += [file for one in named if one.get("strata_config") for file in strata.named(one)]
-    return {piece for file in files if file for piece in _pieces(Path(file))}
-
-
-def _pieces(file: Path) -> list[Path]:
-    """This file, and the others of a model that comes in several."""
-    first = re.fullmatch(r"(.+-)00001(-of-(\d{5})\.gguf)", file.name)
-    if first is None:
-        return [file]
-    count = range(1, int(first[3]) + 1)
-    return [file.with_name(f"{first[1]}{number:05}{first[2]}") for number in count]
+    files += [file for one in named for file in _started(one, sure)]
+    for one in named:
+        files += strata.named(one, sure=sure) if one.get("strata_config") else []
+    return {piece for file in files if file for piece in pieces(Path(file))}
 
 
 def ready(data: Path) -> bool:
@@ -173,9 +221,14 @@ def registered_text(data: Path, machine, raw: bytes) -> bytes | None:
     if not kept["machine"] or key != _PROFILE:
         return None
     given = {"model_id": key, "model_revision": revision}
+    made = tomllib.loads(raw.decode())
+    kept = {**kept, "context_hidden": made.get("context_size_hidden", False)}
+    kept["end_early"] = made.get("voluntary_handover", False)
+    if kept["opening"] is None and "opening_sha256" not in made:
+        kept["opening"] = ""
     try:
         preparer, draft, model, _, opening = _draft(data, kept, machine, given)
-        return preparer._approved_text(draft, opening, **model)
+        return as_made(preparer._approved_text(draft, opening, **model), raw)
     finally:
         shutil.rmtree(data / "host" / "first", ignore_errors=True)
 
@@ -212,15 +265,19 @@ def _draft(data: Path, values: dict, machine, model: dict | None = None):
     drafts = DraftStore(work / "drafts")
 
     more = {"communication": values.get("communication", "start"), "machine": bool(machine)}
+    more["context_hidden"] = values.get("context_hidden", True)
+    more["end_early"] = values.get("end_early", False)
     draft = drafts.create(
         DraftValues(values["name"], "", values["pause_minutes"] * MINUTE, **more),
         **model,
         models=lambda: catalog,
     )
     digest = opening = None
-    if values["opening"] is not None:
+
+    words = NEW_RUN["opening"]["text"] if values["opening"] is None else values["opening"]
+    if words:
         library = PromptLibrary(work / "prompts")
-        prompt = library.create("Opening", values["opening"])
+        prompt = library.create(NEW_RUN["opening"]["name"], words)
         opening = prompt.text.encode()
         digest = hashlib.sha256(opening).hexdigest()
         draft = DraftOpenings(drafts, library).bind(

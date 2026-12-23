@@ -6,6 +6,11 @@ An unanswered reply is itself the queue until its response commits. After that
 the same transaction leaves the outstanding calls in PENDING, in reply order.
 Absent start means never issued. A start left without a worker on restart goes
 through Actions._run_one's normal interruption handling, never back to a tool.
+
+Only a call that really still runs is put off: every call gets a moment, and all of a reply
+WAIT_SECONDS together, whatever else has happened meanwhile. What came back is then put before the
+model as any result is, not by its first words. One thing goes before a call that has not begun: a
+direct message (Settings.mail_direct). The calls after it wait, and go on once the model has it.
 """
 
 from __future__ import annotations
@@ -16,21 +21,26 @@ import time
 from dataclasses import dataclass, field
 
 from . import archive as A
-from . import mailbox, post
+from . import mailbox
 from .control import GENTLE_STOP_SECONDS
 from .naming import canonical
 from .stops import StopRequested
-from .text import held
 from .tools import ToolResult
+from .turnover import BLOCK_TOKENS, LINE_ROOM_TOKENS
 
 WAIT_SECONDS = 10.0
 POLL_SECONDS = 0.1
 WORKERS = 8
 PENDING = "pending_tool_replies"
 SEQUENCE = "pending_tool_number"
-PREVIEW = 160
-REPORTS = 3
+REPORTS = 10
+COLLECT_SECONDS = 1.0
+CARRIED_OVER = 20
+NOT_RUN = "[not run]"
+NOT_BEGUN = "{n} pending calls had not begun and were not run"
 PICTURES = "pending_tool_pictures"
+DELAYED = "delayed"
+SOURCES = {A.MACHINE: "from your machine", A.WEB: "from the web"}
 SERIAL = {"desktop", "web_search", "search", "set_watch", "read_mail", "send_mail"}
 
 
@@ -151,18 +161,29 @@ class Turn:
         self.deadline = time.monotonic() + WAIT_SECONDS
         self.pending = []
         self.number = 0
+        self.for_message = False
 
     def run(self, use):
         pool = self.pool
-        if not pool or not pool.factory or not pool.compatible(use["name"]):
+        if not pool or not pool.factory:
+            return self.h._run_one(self.ctx, use)
+        if not self.for_message and use["id"] not in pool.jobs:
+            self.for_message = self.h._direct_waits(self.ctx)
+
+        by_loop = not pool.compatible(use["name"])
+        if by_loop and not self.for_message:
             return self.h._run_one(self.ctx, use)
         if not self.pending:
             try:
+                if self.for_message:
+                    raise Deferred()
                 return self.attempt(use)
             except Deferred:
                 self.number = self.h.store.get(SEQUENCE, 0)
         self.number += 1
-        self.pending.append({"use": use, "number": self.number})
+        self.pending.append(
+            {"use": use, "number": self.number, **({"by_loop": True} if by_loop else {})}
+        )
         pool.waiting = self.pending[0]["use"]["id"]
         self.h.store.set("same_call", None)
         return Pending(f"[call {self.number} pending]")
@@ -180,26 +201,17 @@ class Turn:
         finally:
             self.pool.turn = None
 
-    def event(self):
-        h = self.h
-        if h.stopping.is_set() or h._cut_now:
-            raise StopRequested()
-        if wake(h, h.clock()) or (h.watches is not None and h.watches.fired_untold()):
-            return True
-        if h.post is None or not h.s.post_notice:
-            return False
-        return post.arrivals_owed(h.store) or (
-            not post.held_now(h.s, h.store) and mailbox.new_mail(h.s, h.store)
-        )
-
     def wait(self, job):
+        """Only the time that is up, or a message to be delivered now, ends it early. Nothing else
+        does: a call of a few hundredths of a second put off for a message, an alarm or the
+        result of another took all those after it along, and each was such an event again."""
+        h = self.h
         while not job.done.is_set():
-            if self.event():
+            if h.stopping.is_set() or h._cut_now:
+                raise StopRequested()
+            job.done.wait(POLL_SECONDS)
+            if not job.done.is_set() and (time.monotonic() >= self.deadline or h._sent_now()):
                 raise Deferred()
-            left = self.deadline - time.monotonic()
-            if left <= 0:
-                raise Deferred()
-            job.done.wait(min(POLL_SECONDS, left))
         result = job.answer()
         del self.pool.jobs[job.use["id"]]
         return result
@@ -267,6 +279,8 @@ class Background:
         for group in self.h.store.get(PENDING, []):
             use = group["calls"][0]["use"]
             job = self.jobs.get(use["id"])
+            if group["calls"][0].get("by_loop"):
+                return True
             if job is not None:
                 if job.done.is_set():
                     return True
@@ -281,25 +295,91 @@ class Background:
             return
         if self.h._last_message(ctx)["role"] != "user":
             return
-        if self.h._quiet_rollover() and (self.h._last_reply_due(ctx) or not self.fits(ctx, [])):
+        room = self.room(ctx) if groups else None
+        if self.h._quiet_rollover() and (
+            self.h._last_reply_due(ctx) or (room is not None and room.left <= 0)
+        ):
 
 
             return
         self.deliver_pictures(ctx)
+        until = time.monotonic() + COLLECT_SECONDS
         left = REPORTS
         for group in groups:
             calls = group["calls"]
-            result = self.progress(group["ctx"], calls[0]["use"])
-            if result is None:
-                continue
-            with self.h.store.tx():
-                self.report(ctx, calls.pop(0), result)
-                self.h.store.set(PENDING, [g for g in groups if g["calls"]])
-            if calls:
-                self.progress(group["ctx"], calls[0]["use"])
-            left -= 1
-            if result.images or left == 0:
-                break
+            while calls and not self.h._direct_waits(ctx):
+                result = self.settled(group["ctx"], calls[0], until)
+                if result is None:
+                    break
+                if room and self.next_time(ctx, result, room):
+                    return
+                with self.h.store.tx():
+                    self.report(ctx, calls.pop(0), result, room)
+                    self.h.store.set(PENDING, [g for g in groups if g["calls"]])
+                left -= 1
+                if result.images or not left or (room and room.left <= LINE_ROOM_TOKENS):
+                    return
+
+    def settled(self, ctx, call, until):
+        """What a call came back with. One only begun here gets a moment to end."""
+        use = call["use"]
+        if call.get("by_loop"):
+            return self.h._run_one(ctx, use)
+        running = use["id"] in self.jobs
+        result = self.progress(ctx, use)
+        job = self.jobs.get(use["id"])
+        if result is None and job is not None and not running:
+            job.done.wait(max(0.0, until - time.monotonic()))
+            result = self.progress(ctx, use)
+        return result
+
+    def next_time(self, ctx, result, room):
+        """Whether a result that this message has no room for has it in a message of its own."""
+        h = self.h
+        need = h._tokens_in(h._kept(result, h.archive.last_id() + 1)) + BLOCK_TOKENS
+        return room.left < need <= h._result_room(ctx).left
+
+    def room(self, ctx):
+        """What the results of one reply may take (Turnover._result_room), less what already stands
+        in the message that these join."""
+        h = self.h
+        room = h._result_room(ctx)
+        if room is None:
+            return None
+        if h._size_after_reply(ctx) is None:
+            shown = [h._request_system(ctx), h._request_tools(ctx)]
+            room.left -= h._tokens_in(json.dumps(shown, ensure_ascii=False))
+        for block in h._last_message(ctx)["content"]:
+            said = block.get("text") or block.get("content") or ""
+            room.left -= BLOCK_TOKENS + (
+                h.s.screenshot_tokens if block["type"] == "image" else h._tokens_in(said)
+            )
+        return room
+
+    def drop_not_begun(self):
+        """At a start of the harness. A few calls that were put off still go on. A pile of them,
+        asked for long ago, does not: each gets its result, and the model one line."""
+        h = self.h
+        groups = h.store.get(PENDING, [])
+        begun = "SELECT 1 FROM tool_runs WHERE tool_use_id=?"
+        late = [
+            (group["ctx"], call["use"])
+            for group in groups
+            for call in group["calls"]
+            if not h.db.execute(begun, (call["use"]["id"],)).fetchone()
+        ]
+        if len(late) <= CARRIED_OVER:
+            return
+        gone = {use["id"] for _, use in late}
+        for group in groups:
+            group["calls"] = [c for c in group["calls"] if c["use"]["id"] not in gone]
+        with h.store.tx():
+            for ctx, use in late:
+                result = ToolResult(NOT_RUN)
+                h._finish_run(ctx, use, result)
+                h._archive_result(ctx, use, result)
+            h.store.set(PENDING, [g for g in groups if g["calls"]])
+            h._notice(NOT_BEGUN.format(n=f"{len(late):,}"))
 
     def progress(self, ctx, use):
         h = self.h
@@ -322,8 +402,6 @@ class Background:
         return None
 
     def fits(self, ctx, blocks):
-        from .turnover import LINE_ROOM_TOKENS
-
         h = self.h
         if h.s.handover != "staged":
             return True
@@ -335,19 +413,21 @@ class Background:
             limit = (h._size_after_reply(ctx) or 0) + h._result_room(ctx).left
         return h._result_estimate(ctx, content) + LINE_ROOM_TOKENS <= limit
 
-    def report(self, ctx, call, result):
+    def report(self, ctx, call, result, room):
+        """The result as any other: up to its own cap, and cut to the room left only then."""
         from .actions import _message_shown
 
         h = self.h
-        h._archive_result(ctx, call["use"], result)
-        item = h.archive.last_id()
+        shown = h._archive_result(ctx, call["use"], result, room=room)
         number = call["number"]
         what = "error" if result.is_error else "result"
-        label = f"call {number}, {what} in item {item}"
-        shown, line = preview(label, result)
-        if not self.fits(ctx, [{"type": "text", "text": line}]):
-            line, shown = label, ""
-        blocks = h._shown(ctx, [f"[{line}]"])
+        label = f"call {number}, {what} in item {h.archive.last_id()}"
+        if result.source in SOURCES:
+            label += f", {SOURCES[result.source]}"
+
+        (line,) = h._shown(ctx, [f"[{label}]"])
+        blocks = [{**line, "text": f"{line['text']}\n{shown}", DELAYED: True}]
+        mailbox.note_shown(h.store, shown)
         pictures = picture_blocks(h, result)
         if pictures and not self.fits(ctx, blocks + pictures):
             queued = h.store.get(PICTURES, [])
@@ -390,20 +470,6 @@ class Background:
             raise RuntimeError("the message for a delayed result was not found")
 
 
-def preview(label, result):
-    sources = {A.MACHINE: "from your machine", A.WEB: "from the web"}
-    if result.source in sources:
-        label += ", " + sources[result.source]
-    extra = 0
-    if result.opens is not None:
-        lines = result.text.split("\n", result.head_lines or 1)
-        extra = len("\n".join(lines[:-1]))
-    shown = result.text[: PREVIEW + extra]
-    if len(shown) < len(result.text):
-        label += f", first {len(shown)} characters"
-    return shown, f"{label}: {held(shown)}"
-
-
 def picture_blocks(h, result):
     blocks = []
     for path, line in zip(result.images, h._picture_lines(result), strict=True):
@@ -411,6 +477,11 @@ def picture_blocks(h, result):
         blocks.append({"type": "text", "text": line})
         blocks.append({"type": "image", "path": path, "media_type": kind})
     return blocks
+
+
+def start(h):
+    if pool := getattr(h, "background", None):
+        pool.drop_not_begun()
 
 
 def shutdown(h, clean):

@@ -10,6 +10,7 @@ import os
 import secrets
 import sqlite3
 import stat
+import time
 from collections.abc import Iterable
 from contextlib import closing
 from dataclasses import dataclass, field
@@ -22,6 +23,7 @@ from .startguard import START_MARK
 PAGE_LIMIT = 25
 _SETUP_ENTRIES = 32
 _LABEL_LIMIT = 120
+_LOOKS, _LOOK_AGAIN = 20, 0.01
 _UNREADABLE = (OSError, RuntimeError, ValueError, sqlite3.Error)
 
 
@@ -77,6 +79,21 @@ def _identity(path: Path, *, directory: bool = False, optional: bool = False) ->
     if not expected(info.st_mode) or not info.st_ino:
         raise ValueError("Unverified run entry.")
     return info.st_dev, info.st_ino, getattr(info, "st_birthtime_ns", None)
+
+
+def check_store(path: Path) -> None:
+    """The SQLite file, and those that SQLite puts beside it, are plain files in their own place, or
+    not there. The latter come and go with each write, and Windows shows one that is just going as
+    something else. So a look that fails is made again: what is wrong stays wrong."""
+    for suffix in ("", "-journal", "-wal", "-shm"):
+        for left in reversed(range(_LOOKS)):
+            try:
+                _identity(path.with_name(path.name + suffix), optional=True)
+                break
+            except (OSError, RuntimeError, ValueError):
+                if not left:
+                    raise
+                time.sleep(_LOOK_AGAIN)
 
 
 def _route(folder: Path) -> tuple:

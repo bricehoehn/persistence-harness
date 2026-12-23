@@ -68,9 +68,9 @@ SAMPLER = {
     "min_p": (False, 0, 1),
 }
 AGAIN = (
-    'Open Settings, Application, "Add or repair". For an engine program of your own go to the'
-    ' engine, look at the line and press "Start it once and test"; for a model file of your own'
-    " choose it again and install. The run and all it holds stay as they are."
+    'Open Settings, Application, "Repair". For an engine program of your own click "Advanced",'
+    ' look at the line and press "Start it once and test". A model file of your own is added again'
+    " under Run Management, Models. The run and all it holds stay as they are."
 )
 
 
@@ -244,7 +244,7 @@ def of(s: Settings) -> Engine | None:
     if s.engine_file is None or s.engine_file != folder / name:
         raise EngineFileError(
             "This run names an engine that was not set up on this PC. Set the engine up here"
-            " (Settings, Application, Add or repair) and make a new run with it."
+            " (Settings, Application, Repair) and make a new run with it."
         )
     engine = read(s.engine_file, s.engine_sha256)
     if endpoint.origin(engine.asks["url"]) != endpoint.origin(s.server_url):

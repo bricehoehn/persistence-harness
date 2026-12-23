@@ -26,6 +26,16 @@ CHARACTERS = {
     "carry_actions_chars": 11500,
     "carry_reads_chars": 2000,
 }
+MESSAGES = 12
+
+BOUNDS = {
+    "handover_entry_chars": "entry",
+    "carry_thinking_chars": "thinking",
+    "carry_mail_chars": "mail",
+    "carry_mail_messages": "mail",
+    "carry_actions_chars": "actions",
+    "carry_reads_chars": "reads",
+}
 
 
 def limits(window: int, *, external: bool = False, overrides=None) -> dict:
@@ -44,7 +54,14 @@ def limits(window: int, *, external: bool = False, overrides=None) -> dict:
     budgets["history_entry_tokens"] += extra
     chars = {k: scaled(n) for k, n in CHARACTERS.items()}
     chars["handover_entry_chars"] = max(5700, chars["handover_entry_chars"])
+    chars["carry_mail_messages"] = max(3, round(MESSAGES * scale))
+
+    for bound, part in BOUNDS.items():
+        share = (values.get(f"history_{part}_tokens") or 0) / HISTORY[part]
+        chars[bound] = max(chars[bound], round(CHARACTERS.get(bound, MESSAGES) * share))
     notes = max(1000, scaled(22000) - extra)
+
+    held = max(100, values.get("notes_max_tokens", notes))
     entry = values.get("history_entry_tokens") or budgets["history_entry_tokens"]
     reserve = values.get("handover_reserve_tokens", max(6000, 2 * entry))
 
@@ -60,8 +77,7 @@ def limits(window: int, *, external: bool = False, overrides=None) -> dict:
         **chars,
         "context_tokens": window,
         "notes_max_tokens": notes,
-        "notes_cap_chars": round(notes * 48 / 22 / 100) * 100,
-        "carry_mail_messages": max(3, round(12 * scale)),
+        "notes_cap_chars": round(held * 48 / 22 / 100) * 100,
         "carry_action_line_chars": 450,
         "compact_repeats": True,
         "context_safety_tokens": safety,
@@ -102,12 +118,14 @@ def check(s, *, external=False) -> None:
         return
     if s.auto_context and not MIN_WINDOW <= s.context_tokens <= MAX_WINDOW:
         raise ValueError(f"Automatic sizing supports {MIN_WINDOW} to {MAX_WINDOW} tokens")
+
+    ceiling = s.handover_gate_tokens if s.contexts_unsaid else s.reply_ceiling_tokens
     if not (
         0
         < s.turnover_tokens
         < s.handover_second_tokens
         < s.handover_gate_tokens
-        <= s.reply_ceiling_tokens
+        <= ceiling
         <= s.last_reply_at()
     ):
         raise ValueError("Context stages overlap or leave insufficient final reply space")

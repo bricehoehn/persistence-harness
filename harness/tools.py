@@ -12,10 +12,22 @@ import re
 from typing import Callable, Iterator, Optional
 
 from . import archive as A
-from . import mailbox, toolcheck
+from . import file_carrier, mail_files, mailbox, toolcheck
 from .archive import Archive, Item
-from .config import Settings, has_messages, message_ends_waits
-from .naming import APP_WORDS, SAVED, SAVED_LINES, canonical, second, shorter, tool
+from .config import LONGEST_PAUSE, Settings, has_messages, message_ends_waits
+from .naming import (
+    APP_WORDS,
+    SAVED,
+    SAVED_LINES,
+    Saved,
+    canonical,
+    line_of,
+    saved,
+    second,
+    shorter,
+    tool,
+    unsaid,
+)
 from .control import host_log
 from .notes import NOTES_PATH, WRITING_KEY, NotesFile, NotesTooLarge, NotesVersion, NoTokenCount
 from .search import Searcher
@@ -65,6 +77,9 @@ SEARCH_PART = "[a part; item {item} has {chars:,} characters]"
 
 
 LABEL_CHARS = 256
+SEND_FILES = "Files of your machine that go with it: their paths, one on each line."
+FILE_FAILED = "send_mail failed: {path}: {why}. Nothing was sent."
+TOO_MANY_FILES = "send_mail failed: at most {most} files go with one message. Nothing was sent."
 MAIL_FAILED = "send_mail failed: the message could not be put in the mailbox, so it was not sent"
 MAIL_NOT_POSTED = "the message in item {item} could not be put in the mailbox; it was not sent"
 MAX_ALARM_MINUTES = 5_256_000
@@ -88,9 +103,9 @@ END_DESCRIPTION_TWO_CALLS = f"{END_SAID}{END_TWO_CALLS} confirm must be {END_CON
 def end_description(s: Settings) -> str:
     """The model's end tool's description; in the second description (naming.second) what confirm
     must be is said with confirm (END_CONFIRM_TEXT)."""
-    two = END_TWO_CALLS if s.end_tool_calls == 2 else ""
+    two = line_of(s, "end_two_calls", END_TWO_CALLS) if s.end_tool_calls == 2 else ""
     if second(s):
-        return f"{END_SAID}{two}"
+        return line_of(s, "end_said", END_SAID) + two
     return END_DESCRIPTION_TWO_CALLS if s.end_tool_calls == 2 else END_DESCRIPTION
 
 
@@ -185,6 +200,8 @@ READ_MAIL_DESCRIPTION = ("Shows a message from the mailbox: the oldest unread on
                          "with the item number given.")
 NO_UNREAD = "no message is unread"
 NOT_A_MESSAGE = "read_mail was not run: item {item} is not a message that arrived"
+
+PAST_END = "[{length:,} characters in all; nothing from offset {offset} on]"
 UNREAD_ITEM = "item {item} is a message that read_mail has not shown yet"
 UNREAD_PICTURE = "item {item} is a picture with a message that read_mail has not shown yet"
 MAIL_PICTURE_LINE = "[picture {n} of {of} with this message]"
@@ -252,7 +269,7 @@ def read_mail_definition() -> dict:
 
 
 def search_description(outside: str = "", notes_path: str = NOTES_PATH,
-                       notice: bool = False, renamed: bool = False,
+                       notice: bool = False, renamed: Saved | None = None,
                        read: str = "read", mailbox: bool = True, app: bool = False,
                        second: bool = False) -> str:
     """What the archive search finds and does not (see search.Filters and the
@@ -264,7 +281,7 @@ def search_description(outside: str = "", notes_path: str = NOTES_PATH,
     (naming.second)."""
 
 
-    entries = SAVED.plural if renamed else "the journal entries"
+    entries = renamed.plural if renamed else "the journal entries"
     found = f"what you wrote, thought and did, {entries}, messages that arrived"
     if app:
         found += APP_WORDS["search_found"]
@@ -357,7 +374,7 @@ class ToolBox:
 
 
 
-        self.remakers: dict[str, Callable[[], None]] = {}
+        self.remakers: dict[str, Callable[[], None]] = {LONGEST_PAUSE: self._say_longest_pause}
         self.held_settings: list[Settings] = []
         self._register_memory_tools()
 
@@ -418,13 +435,53 @@ class ToolBox:
             f"{plain_span(self.s.max_sleep_seconds)}."
         )
 
+    def _alarm_text(self) -> str:
+        d2, new = second(self.s), self.s.new_names
+        pause_limit = plain_span(self.s.max_sleep_seconds, exact=d2)
+        alarm_display = "its note"
+        if self.s.alarm_item_fallback and self.s.handover == "staged":
+            alarm_display += " or, if space is short, the number of the archive item containing it"
+        return (
+            f"Sets an alarm. When it comes due, a pause under way ends, and the "
+            f"time line shows {alarm_display}. It can be set for more than "
+            f"{pause_limit} ahead; that does not make a "
+            f"pause longer than {pause_limit}."
+            if d2
+            else f"Sets an alarm. When it comes due, a pause then under way ends, and "
+            f"the time line shows {alarm_display}. It can be set for more than "
+            f"{pause_limit} ahead; setting one does not "
+            f"make a pause longer than its limit of "
+            f"{pause_limit}."
+            if new
+            else "Sets an alarm. It ends a pause when it comes due. An alarm can be "
+            f"set for more than {pause_limit} ahead. "
+            f"Setting one does not make a pause longer than its limit of "
+            f"{pause_limit}."
+            if self.s.wording_fixes
+            else "Sets an alarm. It ends a pause when it comes due."
+        )
+
+    def _say_longest_pause(self) -> None:
+        """The two tools that name the longest pause, made again (`remake`)."""
+        self.redescribe()
+        self.describe("set_alarm", self._alarm_text())
+        pause = self._defs["pause"]
+        schema = pause["input_schema"]
+        minutes = {**schema["properties"]["minutes"], "maximum": self._most_minutes()}
+        schema = {**schema, "properties": {**schema["properties"], "minutes": minutes}}
+        self._defs["pause"] = {**pause, "input_schema": schema}
+
+    def _most_minutes(self) -> float:
+        """Never more than the limit, and without an endless fraction."""
+        return _whole(self.s.max_sleep_seconds * 1000 // 60 / 1000)
+
     def redescribe(self) -> None:
         """Make pause's and archive_search's descriptions again from `s` as it is now, as they
         are made when the life is built (Settings.post_setup "first_message": at the set-up of
         the door, when messages begin to pass; post.Posting)."""
         self.describe("search", search_description(self._search_outside, self.s.notes_path,
                                                    notice=self.s.mail_delivery == "notice",
-                                                   renamed=self.s.new_names,
+                                                   renamed=saved(self.s),
                                                    read=self.name("read"),
                                                    mailbox=has_messages(self.s),
                                                    app=self.s.post_program,
@@ -528,7 +585,7 @@ class ToolBox:
             "name": self.name("search"),
             "description": search_description(notes_path=self.s.notes_path,
                                               notice=self.s.mail_delivery == "notice",
-                                              renamed=self.s.new_names,
+                                              renamed=saved(self.s),
                                               read=self.name("read"),
                                               mailbox=has_messages(self.s),
                                               app=self.s.post_program, second=d2),
@@ -577,6 +634,9 @@ class ToolBox:
                 "required": []},
         }, self._read)
         short = shorter(self.s)
+
+        shown_from = "" if unsaid(self.s) else " It is shown from the next context on."
+        change_from = "" if unsaid(self.s) else " The change is shown from the next context on."
         self.register({
             "name": self.name("notes_add"),
 
@@ -587,8 +647,7 @@ class ToolBox:
 
 
             "description": (f"Adds a passage to the end of {self.s.notes_path}, with a label "
-                            f"[source, date, near item N] in front of it. It is shown from the "
-                            f"next context on."
+                            f"[source, date, near item N] in front of it.{shown_from}"
                             if d2 else
                             f"Adds a passage to the end of {self.s.notes_path}, the file shown "
                             f"at the start of every context; it is shown from the next context "
@@ -618,9 +677,8 @@ class ToolBox:
 
 
             "description": (f"Replaces old with new in {self.s.notes_path}. old must occur there "
-                            f"once; an empty new removes it. The change is shown from the next "
-                            f"context on. A passage's label is part of the file's text: a change "
-                            f"to the passage puts \"; edited\" and the date in its label, and a "
+                            f"once; an empty new removes it.{change_from} A passage's label "
+                            f"is part of the file's text: a change to the passage puts \"; edited\" and the date in its label, and a "
                             f"passage left empty loses its label. The | shown in front of each "
                             f"line is not part of the text."
                             if d2 else
@@ -662,38 +720,16 @@ class ToolBox:
 
             "input_schema": {"type": "object", "properties": {
                 "minutes": {"type": "number", "minimum": 0,
-                            "maximum": _whole(self.s.max_sleep_seconds / 60)}},
+                            "maximum": self._most_minutes()}},
                 "required": ["minutes"]},
         }, lambda i, c: ToolResult("pause is carried out by the harness"))
-        pause_limit = plain_span(self.s.max_sleep_seconds, exact=d2)
-        alarm_display = "its note"
-        if self.s.alarm_item_fallback and self.s.handover == "staged":
-            alarm_display += " or, if space is short, the number of the archive item containing it"
         self.register(
             {
                 "name": "set_alarm",
 
 
 
-                "description": (
-                    f"Sets an alarm. When it comes due, a pause under way ends, and the "
-                    f"time line shows {alarm_display}. It can be set for more than "
-                    f"{pause_limit} ahead; that does not make a "
-                    f"pause longer than {pause_limit}."
-                    if d2
-                    else f"Sets an alarm. When it comes due, a pause then under way ends, and "
-                    f"the time line shows {alarm_display}. It can be set for more than "
-                    f"{pause_limit} ahead; setting one does not "
-                    f"make a pause longer than its limit of "
-                    f"{pause_limit}."
-                    if new
-                    else "Sets an alarm. It ends a pause when it comes due. An alarm can be "
-                    f"set for more than {pause_limit} ahead. "
-                    f"Setting one does not make a pause longer than its limit of "
-                    f"{pause_limit}."
-                    if self.s.wording_fixes
-                    else "Sets an alarm. It ends a pause when it comes due."
-                ),
+                "description": self._alarm_text(),
                 "input_schema": {
                     "type": "object",
                     "properties": {
@@ -719,7 +755,9 @@ class ToolBox:
                 "name": "send_mail",
                 "description": "Puts a message in the mailbox.",
                 "input_schema": {"type": "object", "properties": {
-                    "text": {"type": "string", "not_empty": True, "example": "the message"}},
+                    "text": {"type": "string", "not_empty": True, "example": "the message"},
+                    **({"files": {"type": "string", "description": SEND_FILES}}
+                       if self.s.sends_files else {})},
                     "required": ["text"]},
             }, self._send_mail)
         if self.s.mailbox and self.s.mail_delivery == "notice":
@@ -728,16 +766,18 @@ class ToolBox:
             self.register(
                 {
                     "name": END_CONTEXT,
-                    "description": (
+                    "description": line_of(
+                        self.s,
+                        "end_context",
                         "Requests a new context. Your next reply has no tools. Its text is saved "
                         "as your account for the next context, which then begins automatically. "
-                        "Only pause and set_alarm can run after this call in the same reply."
+                        "Only pause and set_alarm can run after this call in the same reply.",
                     ),
                     "input_schema": {"type": "object", "properties": {}},
                 },
                 lambda _i, _c: ToolResult(f"{END_CONTEXT} is carried out by the harness"),
             )
-        elif self.s.handover == "staged":
+        elif self.s.handover == "staged" and not unsaid(self.s):
             limit = (
                 "not empty"
                 if self.s.quiet_rollover
@@ -781,7 +821,7 @@ class ToolBox:
 
     def _line(self, item: Item) -> str:
         return (f"item {item.id}, {fmt_ts(item.ts, self.s.shown_timezone)}, "
-                f"{describe_source(item, self.s.notes_path, self.s.review_fixes, self.s.new_names)}")
+                f"{describe_source(item, self.s.notes_path, self.s.review_fixes, saved(self.s))}")
 
     def _search(self, i: dict, ctx: Optional[int]) -> ToolResult:
 
@@ -838,6 +878,9 @@ class ToolBox:
         length = self.archive.text_length(item.id)
         body = self.archive.text_part(item.id, offset, offset + limit) if offset < length else ""
         tail = ""
+        if offset and offset >= length:
+            return ToolResult(f"[{self._line(item)}]\n"
+                              + PAST_END.format(length=length, offset=offset))
         if offset + limit < length:
             tail = f"\n[{length:,} characters in all; the rest starts at offset {offset + limit}]"
         start = f"; from character {offset:,}" if offset else ""
@@ -1062,6 +1105,7 @@ class ToolBox:
             if self.notes.max_tokens is not None and not self.s.quiet_rollover
             else None
         )
+        shown_from = "" if unsaid(self.s) else " it is shown from the start of the next context."
         about = "" if shorter(self.s) else "about "
         size = (
             f" and {about}{tokens:,} of {self.s.notes_max_tokens:,} tokens"
@@ -1070,8 +1114,7 @@ class ToolBox:
         )
         return ToolResult(
             f"saved: the file is now {v.chars:,} of {self.s.notes_cap_chars:,} "
-            f"characters{size}. it is shown from the start of the next "
-            f"context.{replaced}"
+            f"characters{size}.{shown_from}{replaced}"
         )
 
 
@@ -1090,16 +1133,32 @@ class ToolBox:
         (`mailbox.post_unposted`), so a message is never in the outbox without
         its record, nor recorded as sent and never posted. If the file cannot be
         put there now, that is recorded and the model is told it was not sent."""
-        now = self.archive.store.clock()
         text = safe_text(i["text"])
+        paths = list(dict.fromkeys(filter(None, map(str.strip, i.get("files", "").splitlines()))))
+        if not paths:
+            return self._mail_out(text, ctx, {})
+        if len(paths) > mail_files.MAX_OUT:
+            return ToolResult(TOO_MANY_FILES.format(most=mail_files.MAX_OUT), is_error=True)
+        try:
+
+            with file_carrier.taken_out(self.s, self.guest_files, paths) as files:
+                return self._mail_out(text, ctx, files)
+        except file_carrier.NotTaken as e:
+            why = FILE_FAILED.format(path=e.path, why=e.why)
+            return ToolResult(safe_text(why), is_error=True)
+
+    guest_files = None
+
+    def _mail_out(self, text: str, ctx: Optional[int], files: dict) -> ToolResult:
+        now = self.archive.store.clock()
         store = self.archive.store
+        kept, came_with = mail_files.sent(text, files)
+        meta = {**({"tool_use_id": self.calling} if self.calling else {}), **came_with}
         with store.tx():
 
 
-            item_id = self.archive.append(A.MAIL_OUT, A.SELF, text, context_no=ctx,
-                                          searchable=False,
-                                          meta={"tool_use_id": self.calling} if self.calling
-                                          else None)
+            item_id = self.archive.append(A.MAIL_OUT, A.SELF, kept, context_no=ctx,
+                                          searchable=False, meta=meta or None)
             mailbox.mark_unposted(store, item_id, now)
         try:
             mailbox.post_from_him(self.s, text, item_id, now)

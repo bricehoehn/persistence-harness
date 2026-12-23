@@ -49,6 +49,12 @@ class Saved:
     label_changed: str
     label_other: str
 
+    cut_off: str
+
+
+
+ENTRY_CUT_OFF = ("it is the text of a reply that reached the room left in the context and was "
+                 "cut off there")
 
 SAVED = Saved(
     folder="/memory/context-ends",
@@ -75,6 +81,7 @@ SAVED = Saved(
     label_last="context-end text, a context's last reply",
     label_changed="context-end text, as you changed its copy",
     label_other="context-end text",
+    cut_off=ENTRY_CUT_OFF,
 )
 
 
@@ -130,6 +137,93 @@ def second(s) -> bool:
     return bool(getattr(s, "description_2", False) and shorter(s)
                 and getattr(s, "handover", "") == "staged"
                 and getattr(s, "carry", "") != "exchanges")
+
+
+def unsaid(s) -> bool:
+    """Whether a run is told nothing of contexts beforehand (Settings.contexts_unsaid): its
+    description is descriptions/description_3.md, KEPT and UNSAID_LINES hold its lines."""
+    return bool(getattr(s, "contexts_unsaid", False))
+
+
+
+KEPT = Saved(
+    folder=SAVED.folder,
+    latest="your latest text to keep",
+    recent="your latest text to keep",
+    plural="your texts to keep",
+    one="a text to keep",
+    the="your text to keep",
+    that="that text",
+    that_one="that text",
+    by_tool="",
+    by_last_reply="",
+    by_prompt="",
+    reply_saved="the reply saved as your text to keep",
+    none_yet="",
+    end="[end of your text to keep]",
+    heading="[your text to keep: written {ts}{more}; {mark}]",
+    heading_edited=("[your text to keep{more}; its file was edited, and this is how it read at "
+                    "{ts}; {mark}]"),
+    none_for="",
+    timeline="[the first words of each earlier text to keep]",
+    label_tool="your text to keep",
+    label_last="your text to keep",
+    label_changed="your text to keep, as you changed its copy",
+    label_other="your text to keep",
+    cut_off="the reply it comes from was cut off",
+)
+
+UNSAID_LINES = {
+
+    "keep": ("[Write what you want to keep for what comes next. The text of your reply is saved "
+             "whole, and what comes next begins with it.]"),
+
+    "count": "{used:,} of {size:,} tokens",
+
+    "end_context": ("Ends this context and begins a new one. In your next reply you write what "
+                    "you want to keep; its text is saved whole, and the new context begins with "
+                    "it. What was in front of you before stays in the archive. Only pause and "
+                    "set_alarm can run after this call in the same reply."),
+    "cut_off": "your reply was cut off",
+    "not_run_cut_off": "[not run: the reply was cut off]",
+    "pause_after": "[the pause starts after your next reply]",
+    "left_out": "[left out for lack of space: {what}. Results in archive {where}.]",
+    "stop": "this is stop {n} for repetition",
+    "stop_not_counted": "this stop is not counted",
+    "stops_before": "[your replies were stopped {n} times for repetition before this]",
+    "rejected": "[what came before could not be continued]",
+    "end_said": "Ends your running here: all of it. Nothing here starts it again.",
+    "end_two_calls": (" It takes two calls, in two separate replies close together; the first call "
+                      "ends nothing."),
+    "end_first": ("Not ended. A second call soon, in a later reply, ends your running here: all of "
+                  "it. Nothing here starts it again and nothing here undoes it."),
+    "end_first_last": ("Not ended. The next reply has no tools, so no second call can follow in "
+                       "it, and this first call no longer counts."),
+    "requested": "Requested.",
+    "thinking_ended": "the harness ended the thinking in a reply before this: {fact}",
+    "notes_edited": "An edit of {path} was in progress when this began.",
+    "copy_unverified": "the copy of your text to keep could not be verified",
+    "copy_not_put": "the copy of your text to keep could not be put in {folder}/",
+    "copy_not_written": "the copy of your text to keep could not be written",
+}
+
+
+def saved(s) -> Saved | None:
+    """The words for the text saved when a context ends; None: a life begun before new_names."""
+    return KEPT if unsaid(s) else SAVED if getattr(s, "new_names", False) else None
+
+
+def past(s, before: str) -> str:
+    """How a heading says where carried things come from: `before` ("of context 3"), or in a run
+    that is told nothing of contexts (unsaid) without one."""
+    if not unsaid(s):
+        return before
+    return "Before this" if before[0] == "C" else "before this"
+
+
+def line_of(s, key: str, before: str) -> str:
+    """The line `key` of UNSAID_LINES in a run that has them, `before` in any other."""
+    return UNSAID_LINES[key] if unsaid(s) else before
 
 
 

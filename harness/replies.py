@@ -4,18 +4,28 @@ guard's verdicts on it. Part of `loop.Harness`, whose state it uses."""
 from __future__ import annotations
 
 import json
+import sqlite3
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from typing import Optional
 
 from . import archive as A
-from . import wake
-from .actions import END_FIRST, END_FIRST_LAST, NOT_RUN_STOPPED, PICTURE, SLEEP_AFTER_TURNOVER
+from . import mailbox, wake
+from .actions import END_FIRST, END_FIRST_LAST, NOT_RUN_STOPPED, PAUSE_DEFERRED, PICTURE
 from .control import write_alert
 from .guard import ReplyWatcher, count_clause, stop_note, thinking_note
-from .model import TEXT, THINKING, ModelFatal, ModelReply, ModelRetired, ModelUnavailable
-from .naming import shorter
+from .model import (
+    FOR_MESSAGE,
+    TEXT,
+    THINKING,
+    ModelFatal,
+    ModelReply,
+    ModelRetired,
+    ModelUnavailable,
+    Verdict,
+)
+from .naming import UNSAID_LINES, line_of, shorter, unsaid
 from .outages import CANNOT_RUN, OUTAGE_NOTE
 from .stops import StopRequested
 from .text import CHARS_PER_TOKEN
@@ -83,6 +93,7 @@ class _ReplyPlan:
     limits: tuple[int, int] | None = None
     view: _FinalView | None = None
     reach: int | None = None
+    cut: bool = False
 
 
 @dataclass
@@ -127,6 +138,7 @@ class Replies:
             notice = (
                 self._quiet_rollover()
                 and not recap
+                and not unsaid(self.s)
                 and not self._handover(ctx).get("notice")
                 and self.s.handover_gate_tokens <= used <= self._last_reply_at()
             )
@@ -179,6 +191,7 @@ class Replies:
                 extra,
                 replaced=OUTAGE_NOTE,
                 replaced_text=told if isinstance(told, str) else None,
+                message=self._message_first(ctx),
             )
             if extra:
                 self.store.set("outage_told", extra[0])
@@ -210,7 +223,11 @@ class Replies:
         reach = ceiling
         if cap := self._output_limit():
             room, reach = min(room, cap), None if room > cap else ceiling
-        thinking_tokens = max(room - self.s.backstop_margin_tokens, room // 2)
+        margin = self.s.backstop_margin_tokens
+        if unsaid(self.s):
+
+            margin = min(margin, room // 5)
+        thinking_tokens = max(room - margin, room // 2)
         if staged and recap and self.s.review_fixes:
 
 
@@ -229,6 +246,8 @@ class Replies:
         asked = self.clock()
         watcher = ReplyWatcher(self.s, self._interruption, on_piece=self.live.piece)
         watcher.call_piece = self.live.call_piece
+        watcher.each = self._each_piece
+        self._begun, self._may_cut = False, self.store.get("turnover_asked") != ctx
 
         watcher.may_begin = lambda: not self._no_new_reply()
         self.live.reply_begins()
@@ -288,6 +307,10 @@ class Replies:
         if reply.stopped and reply.stopped.kind == "hold":
             self._cut_reply(ctx, call_id, reply)
             return "held"
+        if reply.stopped and reply.stopped.kind == FOR_MESSAGE:
+            plan = _ReplyPlan((thinking_tokens, room), view, reach, cut=True)
+            self._cut_for_message(ctx, call_id, reply, used, plan)
+            return "model"
         if lost := self._beginning_lost(ctx, reply):
             self.usage.drop(call_id)
             self._fatal("the model server is not usable", lost, told=CANNOT_RUN)
@@ -389,6 +412,42 @@ class Replies:
                 self.store.set("pc_stop_began", self.clock())
         self.report(f"a reply was interrupted {why}; it was left out of the context")
 
+    _begun = _may_cut = False
+
+    def _each_piece(self) -> Verdict | None:
+        """After every piece of a reply being written. From the first on, the model has what it was
+        given. "Send now" (Settings.mail_direct) ends the reply here, except the last of a context,
+        whose text is what the next context begins with."""
+        if not self._begun:
+            self._begun = True
+            with suppress(sqlite3.Error):
+                mailbox.note_reply_begun(self.store)
+        return Verdict(FOR_MESSAGE) if self._may_cut and self._sent_now() else None
+
+    def _cut_for_message(
+        self, ctx: int, call_id: int, reply: ModelReply, used: int, plan: _ReplyPlan
+    ) -> None:
+        """What was written stays, in the archive marked as cut off and in the context as the
+        reply that it is; the message then ends the wait after it at once. Its calls, whole or half,
+        are not carried out: only the archive keeps them, so none is left without a result. With
+        nothing written, the message goes into the request that is made again (_prepare_turn)."""
+        reply.stopped = None
+        with self.store.tx():
+            if any(b.get(b["type"]) for b in reply.content):
+                self._record_reply(ctx, call_id, reply, used, plan)
+            else:
+                self.usage.drop(call_id)
+            if reply.unrun:
+                self.archive.append(
+                    A.CUT_REPLY,
+                    A.SELF,
+                    "\n".join(reply.unrun),
+                    context_no=ctx,
+                    searchable=False,
+                    meta={"why": FOR_MESSAGE},
+                )
+        self._log(f"context {ctx}: a reply was cut off for a message sent with Send now")
+
     _request_estimated = False
 
     def _staged_request(
@@ -418,9 +477,9 @@ class Replies:
                 if b["type"] == "tool_use" and b["name"] == END
             }
             for block in messages[-1]["content"]:
-                if block.get("tool_use_id") in ends and block.get("content") == END_FIRST:
+                if block.get("tool_use_id") in ends and block.get("content") == self._end_first():
                     view.corrected = block["tool_use_id"]
-                    block["content"] = END_FIRST_LAST
+                    block["content"] = self._end_first(last=True)
                     used = self._request_tokens(ctx, system, messages, [])
                     break
         messages, used = self._reserve_last_reply(ctx, system, messages, used, view)
@@ -528,7 +587,11 @@ class Replies:
                 what += " and some pictures or picture notices"
             first, last = min(reduced.values()), max(reduced.values())
             where = f"item {first}" if first == last else f"items {first} to {last}"
-            line = f"[left out for the last reply: {what}. Results in archive {where}.]"
+            line = line_of(
+                self.s,
+                "left_out",
+                "[left out for the last reply: {what}. Results in archive {where}.]",
+            ).format(what=what, where=where)
             at = sum(b["type"] == "tool_result" for b in results)
             results.insert(at, {"type": "text", "text": line})
             candidate = messages[:-2] + [{**reply, "content": kept}, {**answer, "content": results}]
@@ -725,7 +788,11 @@ class Replies:
         notice = thinking_note(fact, count)
         self._notice(notice)
 
-        previous = f"the harness ended the thinking in a reply in context {ctx}: {fact}"
+        previous = line_of(
+            self.s,
+            "thinking_ended",
+            f"the harness ended the thinking in a reply in context {ctx}: {{fact}}",
+        ).format(fact=fact)
         self.store.set("thinking_notice", {"current": notice, "previous": previous})
 
     def _confirm_result_prefixes(self, ctx: int, view: _FinalView | None) -> None:
@@ -760,7 +827,9 @@ class Replies:
         with self.store.tx():
             self._confirm_result_prefixes(ctx, view)
             if view and view.corrected:
-                self._shown(ctx, [END_FIRST_LAST], meta={"first_answer_for": view.corrected})
+                self._shown(
+                    ctx, [self._end_first(last=True)], meta={"first_answer_for": view.corrected}
+                )
             if view and view.compact:
                 seq = self.db.execute(
                     "SELECT MAX(seq) FROM messages WHERE context_no=?", (ctx,)
@@ -776,7 +845,8 @@ class Replies:
                 self.store.set(f"compact_view:{ctx}", item)
             yield
 
-    def _archive_reply(self, ctx, reply, size, stamp_id):
+    def _archive_reply(self, ctx, reply, size, stamp_id, cut=False):
+        mark = {"cut": FOR_MESSAGE} if cut else {}
         measured = {"ctx": ctx, "tokens": size, "messages": self._message_count(ctx)}
         if self._quiet_rollover():
             measured["notice"] = bool(self._handover(ctx).get("notice"))
@@ -787,7 +857,11 @@ class Replies:
             kind = b["type"]
             if kind == TEXT and b["text"]:
                 self.archive.append(
-                    A.THOUGHT, A.SELF, b["text"], context_no=ctx, meta={"stamp": stamp_id}
+                    A.THOUGHT,
+                    A.SELF,
+                    b["text"],
+                    context_no=ctx,
+                    meta={"stamp": stamp_id, **mark},
                 )
             elif kind == THINKING and b["thinking"]:
                 self.archive.append(
@@ -795,7 +869,7 @@ class Replies:
                     A.SELF,
                     b["thinking"],
                     context_no=ctx,
-                    meta={"thinking": True, "stamp": stamp_id},
+                    meta={"thinking": True, "stamp": stamp_id, **mark},
                 )
             elif kind == "tool_use":
                 self.archive.append(
@@ -832,7 +906,9 @@ class Replies:
                 stream=stream,
                 clean_chars=verdict.clean_chars if stream == THINKING else None,
             )
-            counts[id(verdict)] = count_clause(n, self.s.guard_reset_after, not recap)
+            counts[id(verdict)] = count_clause(
+                n, self.s.guard_reset_after, not recap, unsaid(self.s)
+            )
         if reply.thinking_closed:
             self._thinking_notice(
                 ctx, reply.thinking_closed.fact, counts[id(reply.thinking_closed)]
@@ -884,7 +960,7 @@ class Replies:
                 and not self._quiet_rollover()
                 and shorter(self.s)
                 and all(usage.get(key) for key in ("input_tokens", "output_tokens"))
-                else CUT_AT_LIMIT
+                else line_of(self.s, "cut_off", CUT_AT_LIMIT)
             )
 
     def _record_reply(
@@ -921,15 +997,16 @@ class Replies:
             stamp_id = self._stamp_id()
             self.usage.finish(call_id, usage, seconds=reply.seconds, stamp_id=stamp_id)
             self.health.note_reply(usage)
+            mailbox.note_reply_begun(self.store)
             self.store.set("last_reply_ts", self.clock())
             self.store.set("rejected_streak", 0)
             first_item = self.archive.last_id() + 1
             self._append_message(ctx, "assistant", reply.content)
-            self._archive_reply(ctx, reply, size, stamp_id)
+            self._archive_reply(ctx, reply, size, stamp_id, plan.cut)
             self.store.set("cut_off", cut_off)
             self._after_size(ctx, recap, size, reach, reply)
             counts = self._reply_guard(ctx, reply, first_item, limits, recap)
-            if not verdicts and not has_text and not uses and not recap:
+            if not (verdicts or has_text or uses or recap or plan.cut):
 
 
                 self._system_item(
@@ -1009,6 +1086,11 @@ class Replies:
         return None
 
 
+_END_ANSWERS = (
+    END_FIRST, END_FIRST_LAST, UNSAID_LINES["end_first"], UNSAID_LINES["end_first_last"]
+)
+
+
 def _retain_result(name: str, block: dict) -> bool:
     content = block["content"]
     if name == READ_MAIL:
@@ -1016,8 +1098,8 @@ def _retain_result(name: str, block: dict) -> bool:
             NONE_FOR_RESERVE.partition("{")[0]
         )
     if name == "pause":
-        return content.startswith(wake.NOW_LINE) or content == SLEEP_AFTER_TURNOVER
-    return name == END and content in (END_FIRST, END_FIRST_LAST)
+        return content.startswith(wake.NOW_LINE) or content in PAUSE_DEFERRED
+    return name == END and content in _END_ANSWERS
 
 
 def _pictures_in(messages: list) -> int:

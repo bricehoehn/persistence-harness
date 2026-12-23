@@ -11,14 +11,16 @@
 <script src="/static/waiting.js" defer></script>
 </head>
 <body>
-<h1>One moment</h1>
+<h1 id="title" data-late="{{LATE}}">One moment</h1>
 <p>{{WORDS}}</p>
 <p>A run that is working goes on meanwhile.</p>
-<p><button id="stop" type="button">Stop everything</button></p>
-<div id="ask" role="group" aria-label="Stop everything?" hidden>
-  <p>Stop the run and shut down its machine? Unsaved work there can be lost.</p>
+<p id="late" hidden><button id="again" type="button">Check again</button><button id="other" type="button">Open another run</button></p>
+<div id="runs" role="group" aria-label="Open another run" hidden></div>
+<p id="stops"><button id="stop" type="button">Stop</button><button id="emergency" type="button">Emergency stop</button></p>
+<div id="ask" role="group" aria-labelledby="question" hidden>
+  <p id="question"></p>
+  <button id="yes" type="button"></button>
   <button id="no" type="button">Cancel</button>
-  <button id="yes" type="button">Stop everything</button>
 </div>
 <p id="said" role="status"></p>
 </body>

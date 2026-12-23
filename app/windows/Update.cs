@@ -1,11 +1,11 @@
 // Updates: looks for a newer version, asks, loads it, proves it and hands over to its installer.
-// Where product.json names no address and no key, nothing of this exists: no menu entry, no timer, no
-// connection.
+// Where product.json names no address, nothing of this exists: no question and no connection.
 //
-// At the address lies a short text (JSON), beside it its signature (the same address with ".sig").
-// Nothing in the text is looked at before the signature is proven with a key built into this file.
-// It names one installer with size and SHA-256. The installer itself refuses while a run or its
-// machine works or while that is not known; here it is not even started then.
+// At the address lies a short text (JSON): update.json of the newest release of the product's own page. It
+// names one installer with size and SHA-256, and only one of that same page is loaded. Beside it lies its
+// signature (the same address with ".sig"), and nothing in the text is looked at before that is proven. How
+// far this can be trusted stands in app/updates.py.
+// The installer itself refuses while a run or its machine works or while that is not known.
 // Sent is only what any download needs: no version, no name, no number of this PC.
 using System;
 using System.Collections.Generic;
@@ -26,17 +26,18 @@ internal sealed class UpdateException : Exception
     public UpdateException(string words, bool offline = false) : base(words) { Offline = offline; }
 }
 
-// One version that may be put in, as its maker signed it.
+// One version that may be put in, as its maker named it.
 internal sealed class Offer
 {
     public string Version, Address, File, Sha256, Notes;
     public long Size;
 
-    const int MostNotes = 2000;
+    public const int MostNotes = 2000;
     const long MostSize = 2L << 30;
 
-    // Reads a signed text for the version that is in use now, or says why it is refused.
-    public static Offer Read(byte[] text, byte[] signature, IEnumerable<string> keys, string id, string current, DateTime now)
+    // Reads the text for the version that is in use now, or says why it is refused. `from`: how the address of
+    // each installer begins.
+    public static Offer Read(byte[] text, byte[] signature, IEnumerable<string> keys, string from, string id, string current, DateTime now)
     {
         if (!Signed(text, signature, keys)) throw new UpdateException("Its signature is not the maker's, so it is not used.");
         try
@@ -47,16 +48,16 @@ internal sealed class Offer
                                     Notes = word("notes"), Size = Convert.ToInt64(said["size"]) };
             if (word("id") != id) throw new UpdateException("It belongs to another program.");
             const string form = @"\A\d{1,5}\.\d{1,5}\.\d{1,5}\z";
-            if (!Regex.IsMatch(offer.Version, form) || !Regex.IsMatch(word("follows"), form) || !Usable(offer.Address)
+            if (!Regex.IsMatch(offer.Version, form) || !Regex.IsMatch(word("follows"), form) || !Usable(offer.Address) || !Within(offer.Address, from)
                 || !Regex.IsMatch(offer.File, @"\A[\w][\w .-]{0,90}\.exe\z") || !Regex.IsMatch(offer.Sha256, @"\A[0-9a-f]{64}\z")
                 || offer.Size <= 0 || offer.Size > MostSize || offer.Notes.Length > MostNotes) throw new FormatException();
             var ends = DateTime.ParseExact(word("ends"), "yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture,
                                            System.Globalization.DateTimeStyles.AssumeUniversal | System.Globalization.DateTimeStyles.AdjustToUniversal);
-            // (First of all: an old text could also be one that hides a newer version.)
+            // (First of all: an old text could be one that hides a newer version.)
             if (ends <= now) throw new UpdateException("What was found is out of date, so it says nothing about newer versions. The date of this PC may be wrong too.");
             if (new Version(offer.Version) <= new Version(current)) return null;
             if (new Version(word("follows")) > new Version(current))
-                throw new UpdateException("Version " + offer.Version + " cannot be put over this one. Please load version " + word("follows") + " or its installer by hand.");
+                throw new UpdateException("Version " + offer.Version + " cannot be installed over this version. Please download version " + word("follows") + " or its installer by hand.");
             return offer;
         }
         catch (Exception fault)
@@ -67,6 +68,13 @@ internal sealed class Offer
                 throw new UpdateException("What was found could not be read.");
             throw;
         }
+    }
+
+    // An address below another one, with nothing in it that leads out again.
+    static bool Within(string address, string from)
+    {
+        return address.StartsWith(from, StringComparison.Ordinal) && Regex.IsMatch(address.Substring(from.Length), @"\A[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)?\z")
+            && !address.Substring(from.Length).Contains("..");
     }
 
     // RSA 3072 with SHA-256. A key is its modulus; the exponent is always 65537.
@@ -98,12 +106,12 @@ internal static class Loading
 {
     const int MostText = 65536, MostSignature = 4096;
 
-    public static Offer Look(string address, IEnumerable<string> keys, string id, string current)
+    public static Offer Look(string address, ICollection<string> keys, string from, string id, string current)
     {
         byte[] text = Text(address, MostText), signature;
         try { signature = Convert.FromBase64String(Encoding.ASCII.GetString(Text(address + ".sig", MostSignature)).Trim()); }
         catch (FormatException) { throw new UpdateException("Its signature could not be read, so it is not used."); }
-        return Offer.Read(text, signature, keys, id, current, DateTime.UtcNow);
+        return Offer.Read(text, signature, keys, from, id, current, DateTime.UtcNow);
     }
 
     static byte[] Text(string address, int most)
@@ -130,7 +138,7 @@ internal static class Loading
             File.Delete(whole);
             File.Move(part, whole);
             held = Proven(whole, offer);
-            if (held == null) throw new UpdateException("What was loaded is not what its maker signed. It was deleted.");
+            if (held == null) throw new UpdateException("The downloaded file is not the one its maker named. It was deleted.");
             return held;
         }
         catch (IOException) { throw new UpdateException("It could not be saved. Is the drive full?"); }
@@ -201,7 +209,7 @@ internal static class Loading
                     return;
                 }
             }
-            throw new UpdateException("The update address leads round in circles.");
+            throw new UpdateException("The update address does not work.");
         }
         catch (WebException) { throw new UpdateException(offline, true); }
         catch (UriFormatException) { throw new UpdateException("The update address leads to a place that is not secured."); }
@@ -218,8 +226,6 @@ internal static class Loading
 internal sealed class UpdateState
 {
     static readonly string Name = Path.Combine(Program.Data, "updates", "state.json");
-    public bool Look = true;                                            // once a day, by itself
-    public DateTime Looked = DateTime.MinValue;
     public string Trying = "", Failed = "";                             // being put in; went back from
 
     public static UpdateState Read()
@@ -247,62 +253,58 @@ internal sealed class UpdateState
     }
 }
 
-// What the icon's menu offers. All of it runs on the window's thread; only loading does not.
-//   hinder  null when an update may be put in now, else why not (asked again right before)
+// Looks each time the program is opened, if that is not switched off. What it finds is told by a note at the icon,
+// never by a question: that could come up while the user types. The question, "Update now" or "Later", comes when he
+// clicks the note or the icon's menu. Nothing is ever installed without a yes, and a yes counts for the run it named
+// and no other. The page (Settings, and every added device) sees how it stands through `report` and can say the same
+// (Wished). All of it runs on the window's thread; only loading does not.
+//   hinder  null when an update may be installed now, else why not (asked again right before)
+//   works   the name of the run that works now, or ""
+//   stop    stops and saves it; null, or what is still there
 //   ask     a question in the look of the window: title, words, buttons -> number of the button
-//   tell    a note at the icon: title, words
+//   tell    a note at the icon: title, words, what a click on it does (or null)
+//   report  how it stands, for the page (app/updates.py)
 internal sealed class Update : IDisposable
 {
     static readonly string Address = Product.UpdateAddress;
     static readonly string[] Keys = Array.FindAll(new[] { Product.UpdateKey, Product.SecondUpdateKey }, key => key != "");
     static readonly string Folder = Path.Combine(Program.Data, "updates");
-    public static bool Exists { get { return Address != "" && Keys.Length > 0; } }
+    public static bool Exists { get { return Address != ""; } }
 
 #if CHECK
-    const int Soon = 2000, Often = 2000;
+    const int Settled = 2000;
 #else
-    const int Soon = 120000, Often = 3600000;                           // not into the start; then every hour
+    const int Settled = 120000;                                         // the installer has surely ended by then
 #endif
+    static readonly TimeSpan Pause = TimeSpan.FromHours(1);            // a window opened again and again looks once
 
-    readonly Func<Task<string>> hinder;
+    readonly Func<Task<string>> hinder, stop;
+    readonly Func<string> works;
     readonly Func<string, string, string[], int> ask;
-    readonly Action<string, string> tell;
-    readonly MenuItem now = new MenuItem(), daily = new MenuItem("Look for updates once a &day");
-    readonly Timer timer = new Timer();
+    readonly Action<string, string, Action> tell;
+    readonly Action<object> report;
+    readonly Timer timer = new Timer { Interval = Settled };
     readonly UpdateState state;
+    DateTime looked = DateTime.MinValue;
+    object stands = new { state = "" };
+    string after = "";                                                  // what became of the last try, until the page asks for something
     Offer offer;
-    bool busy, ended;
+    bool busy, asking, ended;
 
-    public readonly MenuItem[] Items = new MenuItem[0];
-
-    public Update(bool wentBack, Func<Task<string>> hinder, Func<string, string, string[], int> ask, Action<string, string> tell)
+    public Update(bool wentBack, Func<Task<string>> hinder, Func<string> works, Func<Task<string>> stop,
+                  Func<string, string, string[], int> ask, Action<string, string, Action> tell, Action<object> report)
     {
         if (!Exists) return;
         this.hinder = hinder;
+        this.works = works;
+        this.stop = stop;
         this.ask = ask;
         this.tell = tell;
+        this.report = report;
         state = UpdateState.Read();
-        Items = new[] { now, daily };
-        now.Click += (s, e) => Find(true);                              // (an offer may be old by now)
-        daily.Checked = state.Look;
-        daily.Click += (s, e) => { daily.Checked = state.Look = !state.Look; state.Write(); };
-        Name();
         AfterTry(wentBack);
-        timer.Interval = Soon;
-        timer.Tick += (s, e) =>
-        {
-            timer.Interval = Often;
-            if (!busy) Clean();
-            var since = DateTime.UtcNow - state.Looked;
-            if (state.Look && (since > TimeSpan.FromDays(1) || since < TimeSpan.Zero)) Find(false);
-        };
+        timer.Tick += (s, e) => { timer.Stop(); if (!busy) Clean(); };
         timer.Start();
-    }
-
-    void Name(string words = null)
-    {
-        now.Text = words ?? (offer == null ? "Look for &updates" : "&Update to version " + offer.Version + "…");
-        now.Enabled = !busy;
     }
 
     // How the last try went. Program and installer were both closed then, so nobody could say it.
@@ -310,12 +312,16 @@ internal sealed class Update : IDisposable
     {
         if (state.Trying == "" || state.Trying == Product.Version) return;
         if (wentBack) state.Failed = state.Trying;                      // (said by the window)
-        else tell("The update was not put in", "Version " + Product.Version + " is still in use and nothing was lost. You can try again from this icon's menu.");
+        else
+        {
+            after = "Version " + Product.Version + " is still in use and nothing was lost.";
+            tell("The update was not installed", after, null);
+            stands = new { state = "", said = after = "The update was not installed. " + after };
+        }
         Forget();
     }
 
-    // Some time after the start, when the installer has surely ended: this version is the one that was put in,
-    // and the way back is closed.
+    // This version is the one that was put in, and the way back is closed.
     void Clean()
     {
         Loading.Clear(Folder, "*.exe");
@@ -324,58 +330,111 @@ internal sealed class Update : IDisposable
         catch (UnauthorizedAccessException) { }
     }
 
+    void Forget()
+    {
+        state.Trying = "";
+        state.Write();
+    }
+
+    // ---- what the page is told, and what it asks for --------------------------------------------
+
+    // said: a sentence for whoever looked by hand.
+    void Report(string how, int percent = 0, string words = "", string said = "")
+    {
+        if (said == "") said = after;
+        stands = offer == null ? new { state = "", said = said }
+               : (object)new { state = how, version = offer.Version, notes = offer.Notes, bytes = offer.Size, percent = percent, words = words, said = said };
+        report(stands);
+    }
+
+    // The version that waits for an answer, or "".
+    public string Waiting { get { return offer == null || busy ? "" : offer.Version; } }
+    public bool Installing { get; private set; }
+
+    // The background host was started again and knows nothing.
+    public void Again() { if (Exists) report(stands); }
+
+    // run: the one the page named beside "Update now", or "".
+    public void Wished(string act, string run)
+    {
+        if (!Exists || busy) return;
+        after = "";
+        if (act == "look") Find(true);
+        else if (act == "now" && offer != null) Agreed(run, true);
+        else if (act == "later") { offer = null; Report(""); }
+    }
+
     // ---- looking ----------------------------------------------------------------------------
 
-    // By itself it stays quiet when nothing is found, the PC is offline, or the version went back before.
+    // The window was opened. No connection, or a strange answer: nothing is said. A version that did not start
+    // properly here before is offered in Settings only.
+    public void Opened(bool wanted)
+    {
+        if (!Exists || !wanted || busy || DateTime.UtcNow - looked < Pause) return;
+        Find(false);
+    }
+
     async void Find(bool asked)
     {
-        if (busy) return;
         busy = true;
-        Name("Looking for updates…");
-        string words = null, known = offer == null ? state.Failed : offer.Version;
-        bool offline = false;
-        try { offer = await Task.Run(() => Loading.Look(Address, Keys, Product.Id, Product.Version)); }
+        looked = DateTime.UtcNow;
+        string words = null;
+        try { offer = await Task.Run(() => Loading.Look(Address, Keys, Product.UpdateFrom, Product.Id, Product.Version)); }
         catch (UpdateException fault)
         {
             words = fault.Message;
-            offline = fault.Offline;
-            if (!offline) offer = null;
-        }
-        if (!offline)                                                   // (offline: tried again in an hour, not only tomorrow)
-        {
-            state.Looked = DateTime.UtcNow;
-            state.Write();
+            if (!fault.Offline) offer = null;
         }
         busy = false;
         if (ended) return;
-        Name();
-        if (asked && words == null && offer != null) Offered();
-        else if (asked) ask(words == null ? "No newer version" : "No update", words ?? "Version " + Product.Version + " is the newest one.", new[] { "OK" });
-        else if (offer != null && offer.Version != known) tell("Version " + offer.Version + " is ready", "Right-click this icon to put it in. It is never put in by itself.");
+        Report("offer", 0, "", !asked ? "" : words ?? (offer == null ? "Version " + Product.Version + " is the newest one." : ""));
+        if (!asked && words == null && offer != null && offer.Version != state.Failed)
+            tell("Version " + offer.Version + " is available", "Click here to see what is new. Nothing is installed without your yes.", Asked);
     }
 
-    // ---- putting it in ------------------------------------------------------------------------
+    // ---- installing it ------------------------------------------------------------------------
 
-    async void Offered()
+    // The question, after a click. A yes from the page counts while it stands open.
+    public void Asked()
     {
-        if (busy) return;
-        busy = true;
-        Name();
-        try { await PutIn(); }
-        catch (UpdateException fault) { if (!ended) ask("The update was not put in", fault.Message + "\n\nVersion " + Product.Version + " stays in use.", new[] { "OK" }); }
-        busy = false;
-        if (!ended) Name();
+        if (Waiting == "" || asking) return;
+        asking = true;
+        var it = offer;
+        string run = works();
+        string before = it.Version == state.Failed ? "This version did not start properly here before.\n\n" : "";
+        string first = run == "" ? "" : run + " is stopped and saved first. You start it again yourself afterwards. ";
+        int answer = ask("Version " + it.Version + " is available", before + Shortened(it.Notes) + first + "Download size: " + Megabytes(it.Size)
+                         + ". The program closes for a moment and opens again. Your runs and settings stay.", new[] { "Update now", "Later" });
+        asking = false;
+        if (answer == 0 && !ended && !busy && offer == it) Agreed(run, false);
     }
 
-    async Task PutIn()
+    // run: the one that may be stopped for it. page: the yes came from there, and so what is to be said goes there.
+    async void Agreed(string run, bool page)
     {
-        string why = await hinder();
-        if (why != null) { Wait(why); return; }
-        string notes = offer.Notes == "" ? "" : Shortened(offer.Notes) + "\n\n";
-        string before = offer.Version == state.Failed ? "This version did not start properly here before.\n\n" : "";
-        if (ask("Update to version " + offer.Version + "?", before + notes + "It loads " + Megabytes(offer.Size) + ". The program closes for a moment and opens again. "
-                + "Runs, settings and memory stay as they are.", new[] { "Update now", "Later" }) != 0) return;
-        Name("Loading the update…");
+        busy = Installing = true;
+        string fault;
+        try { fault = await Install(run); }
+        catch (UpdateException why) { fault = why.Message; }
+        busy = Installing = false;
+        if (ended) return;
+        Report("failed", 0, fault);
+        if (!page) ask("The update was not installed", fault + "\n\nVersion " + Product.Version + " stays in use.", new[] { "OK" });
+    }
+
+    // Why nothing may be installed now, or null.
+    async Task<string> Hindered(string run)
+    {
+        string why = await hinder(), now = works();
+        return why ?? (now == "" || now == run ? null : now + " was started meanwhile. Nothing was installed and it goes on. Choose Update now again if it may be stopped.");
+    }
+
+    // Why it was not installed. Once it is, this program has ended.
+    async Task<string> Install(string run)
+    {
+        string why = await Hindered(run);
+        if (why != null) return why;
+        Report("loading");
         var icon = System.Threading.SynchronizationContext.Current;
         int last = 0;
         var from = offer;
@@ -383,15 +442,24 @@ internal sealed class Update : IDisposable
         {
             if (percent == last) return;
             last = percent;
-            icon.Post(_ => { if (busy && !ended) Name("Loading the update… " + percent + " %"); }, null);
+            icon.Post(_ => { if (busy && !ended) Report("loading", percent); }, null);
         })))
         {
-            if (ended) return;
-            why = await hinder();                                       // a run may have been started meanwhile
-            if (why != null) { Wait(why); return; }
+            if (ended) return "";
+            why = await Hindered(run);                                  // (loading takes a while)
+            if (why != null) return why;
+            string stopped = works();
+            if (stopped != "")                                          // (else a run of this very moment is not stopped, but refused by the installer)
+            {
+                Report("stopping");
+                string left = await stop();
+                if (ended) return "";
+                if (left != null) return stopped + " could not be stopped. Still there: " + left + ".";
+                stopped += " has been stopped and saved. You can start it again. ";
+            }
             state.Trying = offer.Version;
-            if (!state.Write()) throw new UpdateException("The program's data folder cannot be written to.");
-            Name("Putting the update in…");
+            if (!state.Write()) return "The program's data folder cannot be written to.";
+            Report("installing");
             int code;
             try
             {
@@ -407,25 +475,18 @@ internal sealed class Update : IDisposable
             catch (System.ComponentModel.Win32Exception fault)
             {
                 Forget();
-                throw new UpdateException("Windows did not start its installer: " + fault.Message);
+                return stopped + "Windows did not start the installer: " + fault.Message;
             }
-            if (ended) return;
-            throw new UpdateException("Its installer changed nothing, because something was still at work or could not be proven to be stopped (" + code + ").");
+            return stopped + "The installer changed nothing, because something was still at work or could not be proven to be stopped (" + code + ").";
         }
     }
 
-    void Forget()
-    {
-        state.Trying = "";
-        state.Write();
-    }
-
-    void Wait(string why) { ask("Not now", why + "\n\nAn update is only put in when nothing works. Stop the run first, then choose it again in this icon's menu.", new[] { "OK" }); }
-
+    // What is new, as its maker wrote it, but no longer than the question can show.
     static string Shortened(string notes)
     {
-        notes = Regex.Replace(notes, @"\s+", " ");
-        return notes.Length <= 200 ? notes : notes.Substring(0, 200) + "…";
+        const int most = 900;
+        notes = Regex.Replace(Regex.Replace(notes, @"[^\S\n]+", " "), @"\s*\n\s*", "\n").Trim();
+        return notes == "" ? "" : (notes.Length <= most ? notes : notes.Substring(0, most) + "…") + "\n\n";
     }
     static string Megabytes(long size) { return size < 1048576 ? "less than 1 MB" : (size / 1048576) + " MB"; }
 

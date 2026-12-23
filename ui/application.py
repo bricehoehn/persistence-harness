@@ -9,7 +9,7 @@ from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
 
-from harness import power, run_disks, startwindow
+from harness import disk_image, power, run_disks, startwindow
 from harness.approval_session import NO_ASK
 from harness.life_folder import LifeError
 from harness.machine_checkpoint import MachineCheckpoint
@@ -43,9 +43,27 @@ class Application:
         self.approved_first: str | None = None
 
         self.first_text: Callable[[bytes], bytes | None] = lambda _raw: None
+
+
+        self.not_ready: Callable[[], str] = lambda: ""
+        self.launches = 0
+
+        self.opening: dict = {}
+        self.new_name = "New run"
         self.machine = RunMachine(settings) if machine is None else machine
         self._seen = (None, 0.0, None)
         self._turn = threading.Lock()
+
+    def launch(self, start: Callable[[], dict]) -> dict:
+        """The Start button. It is known (launches) before it is asked whether something else has
+        the graphics card, and that asks the other way round: they never both go on."""
+        self.launches += 1
+        try:
+            if why := self.not_ready():
+                raise WindowError(why)
+            return start()
+        finally:
+            self.launches -= 1
 
     def other_machine(self, life, folders: Callable[[], dict]) -> dict | None:
         """The registered run whose machine is still on and keeps the shown one from starting."""
@@ -160,6 +178,7 @@ def checkpoints_of(machine: RunMachine, life: Path, backend) -> MachineCheckpoin
             stopped=lambda own, root, *_: run_disks.not_mine(root, own) == "",
             capture=capture,
             verify=verify,
+            image=disk_image.QemuImg(vm.qemu_exe.with_name("qemu-img.exe")),
         )
     except CheckpointError:
         return None

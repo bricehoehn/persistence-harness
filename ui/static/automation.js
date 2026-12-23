@@ -1,5 +1,5 @@
-// Settings, Automation: messages with a chosen time, and what the harness does by itself after a fault. The
-// backup check schedule stands under Details, Storage. The PC decides and sends (ui/automation.py); this only
+// Run Management, the page of the open run: messages with a chosen time, and the check of the newest backup by itself. What the program
+// does after a fault stands under Health, Technical details. The PC decides and sends (ui/automation.py); this only
 // shows it and asks. Read when the page is opened, and again when the ordinary poll says the list changed.
 "use strict";
 
@@ -20,21 +20,19 @@ const newMessageId = () => [...crypto.getRandomValues(new Uint8Array(16))].map((
 // From the poll: a line at the top for what is on hold, and the open page reads its list again.
 function readAutomation(now) {
   if (!now) return;
-  const words = now.problem ? `Planned messages: ${now.problem}` : !now.held ? ""
-    : now.held === 1 ? `A planned message is on hold. ${now.reason}` : `${num(now.held)} planned messages are on hold.`;
-  showCard("planned-note", words && `${now.problem || ""}${now.key}`, "planned messages", words, "", () => openDrawer("automation"));
+  const words = now.problem ? `Scheduled messages: ${now.problem}` : !now.held ? ""
+    : now.held === 1 ? `A scheduled message is on hold. ${now.reason}` : `${num(now.held)} scheduled messages are on hold.`;
+  showCard("planned-note", words && `${now.problem || ""}${now.key}`, "scheduled messages", words, "", showOpenRun);
   S.plannedRevision = now.revision;
   $("automation-page")?.changed?.(now.revision);
 }
 
-async function automationPage() {
-  const first = await api(`/api/automation?${fromHere()}`, 10000);
-  const page = el("div", { id: "automation-page" });
-  page.append(el("button", { type: "button", class: "quiet", text: "Back to Settings", onclick: () => openDrawer("settings") }));
-  if (first.planned) page.append(...plannedNodes(first.planned, page));
-  page.append(...recoveryNodes(first.recovery));
+async function plannedPage() {
+  const first = await api(`/api/automation?${fromHere()}`, 10000), page = el("div", { id: "automation-page" });
+  page.append(...(first.planned ? plannedNodes(first.planned, page) : [el("p", { class: "muted", text: "Nothing can be scheduled in this run." })]));
   return [page];
 }
+const faultNodes = async () => recoveryNodes((await api(`/api/automation?${fromHere()}`, 10000)).recovery);
 
 function plannedNodes(first, page) {
   const list = el("ul", { id: "planned-list", class: "event-list" }), past = el("ul", { class: "event-list" });
@@ -54,7 +52,7 @@ function plannedNodes(first, page) {
       if (focus) $("panel").focus({ preventScroll: true });
     }
     past.replaceChildren(...done.map((m) => el("li", {}, `${PLANNED_STATES[m.state]}${m.state === "sent" ? `, ${plannedTime(m.sent_ts)}` : ""}`,
-      m.state === "cancelled" && el("div", { class: "small muted", text: `Was planned for ${plannedTime(m.due_ts)}` }))));
+      m.state === "cancelled" && el("div", { class: "small muted", text: `Was scheduled for ${plannedTime(m.due_ts)}` }))));
     older.hidden = !done.length;
   }
   function row(m) {
@@ -63,7 +61,7 @@ function plannedNodes(first, page) {
     const entry = el("li", {}, el("div", {}, el("strong", { text: PLANNED_STATES[m.state] || m.state }), ` · ${plannedTime(m.due_ts)}`),
       held && el("div", { class: "problem", text: m.reason }),
       m.state === "waiting" && !m.own && el("div", { class: "muted", text: "Written for another run. It goes only if that run is shown here then." }), plannedText(m.text),
-      el("div", { class: "row" }, held && canWrite() && button("Put in message box", () => intoBox(m), "Put in message box"),
+      el("div", { class: "row" }, held && canWrite() && button("Put in message box", () => plannedIntoBox(m), "Put in message box"),
         m.can_change && canWrite() && button(held ? "Choose a new time" : "Change", () => form.edit(m), held ? "Choose a new time" : "Change"),
         m.state !== "sending" && button(held ? "Remove" : "Cancel", (from) => ask(entry, from, m), held ? "Remove" : "Cancel")));
     return entry;
@@ -119,9 +117,9 @@ function plannedNodes(first, page) {
   };
   form.write = write;
   show(first);
-  return [el("h3", {}, "Planned messages", infoButton("planned messages", "Sent once at its time, exactly like a message you send yourself. The viewer on the PC must be open and the run running then. " +
+  return [el("p", { class: "with-info small muted" }, "Sent once at its time, like a message you send yourself.", infoButton("scheduled messages", "The program on the PC must be open and the run running then. " +
       `If something is in the way, or the time is missed by more than ${first.late_minutes} minutes, the message is put on hold and never sent by itself.`)),
-  problem, list, said, older, !first.begun ? el("p", { class: "muted", text: "New messages can be planned once this run has been started." }) : canWrite() ? form : el("p", { class: "muted", text: "Messages are disabled for this run." })];
+  problem, list, said, older, !first.begun ? el("p", { class: "muted", text: "New messages can be scheduled once this run has been started." }) : canWrite() ? form : el("p", { class: "muted", text: "Messages are disabled for this run." })];
 }
 
 function plannedText(text) {
@@ -130,14 +128,11 @@ function plannedText(text) {
 }
 
 // Only fills the message box, as text to look at. The held one stays in the list until it is removed.
-function intoBox(m) {
-  const box = $("message");
-  box.value = [box.value, m.text].filter((t) => t.trim()).join("\n\n");
+function plannedIntoBox(m) {
   closeDrawer();
-  showAttached();
+  intoBox(m);
   $("sent-line").className = "small muted";
-  setText("sent-line", "Not sent yet. The message on hold stays under Settings, Automation until you remove it.");
-  box.focus();
+  setText("sent-line", "Not sent yet. The one on hold stays on the page of the run, in Run Management, until you remove it.");
 }
 
 // Kept while it holds something unsaved, also when another page is looked at. `write` is the open page's.
@@ -159,7 +154,7 @@ function plannedForm(limit) {
   }
   function name() {
     title.textContent = old ? "Change the message" : "New message";
-    save.textContent = old ? "Save changes" : "Plan message";
+    save.textContent = old ? "Save changes" : "Schedule message";
   }
   function fill(message) {
     old = message;
@@ -184,7 +179,7 @@ function plannedForm(limit) {
     if (old) body.revision = old.revision;
     if (typeof second === "boolean") body.second = second;
     for (const field of [text, at, save]) field.disabled = true;
-    const result = await form.write(old ? "change" : "create", body, old ? "Changes saved." : "Message planned.");
+    const result = await form.write(old ? "change" : "create", body, old ? "Changes saved." : "Message scheduled.");
     for (const field of [text, at, save]) field.disabled = false;
     if (!result) { reset(); save.focus(); return; }
     if (result === "twice") return askWhich();
@@ -204,20 +199,18 @@ function plannedForm(limit) {
 }
 
 function recoveryNodes(facts) {
-  const head = el("h3", {}, "After a fault", infoButton("what happens after a fault", "What the harness does by itself. There is nothing to set. " +
-    "A run ended by you, by an emergency stop or by the model is started again only by you."));
-  if (!facts) return S.info.live ? [head, el("p", { class: "problem", text: "This could not be read now." })] : [];
+  if (!facts) return [el("p", { class: "problem", text: "This could not be read now." })];
   const wait = (n) => (n % 60 ? `${num(n)} seconds` : counted(n / 60, "minute"));
   const rows = facts.automatic.filter((f) => f.what !== "machine" || S.info.world === "vm").map((f) => {
     if (f.what === "harness") return ["Harness ends", `It is started again after ${wait(f.first_wait_seconds)}, each time later, up to ${wait(f.longest_wait_seconds)}. After ${num(f.most_per_hour)} restarts in an hour it gives up and alerts you.`];
-    if (f.what === "machine") return ["VM does not answer", `The harness looks again every ${wait(f.wait_seconds)} and alerts you after ${wait(f.alert_after_seconds)}. The VM is not restarted.`];
+    if (f.what === "machine") return ["Computer does not answer", `The harness looks again every ${wait(f.wait_seconds)} and alerts you after ${wait(f.alert_after_seconds)}. It is not restarted.`];
     return ["Model does not answer", [`The harness tries again after ${wait(f.first_wait_seconds)}, each time later, up to ${wait(f.longest_wait_seconds)}. It alerts you after ${counted(f.alert_after_failures, "failure")}. `,
       f.restarted_after_failures ? `A server that runs but fails ${num(f.restarted_after_failures)} times in a row is restarted at once.` : "The server is not restarted, as it is not the harness's own.",
       f.restarted_after_failures && infoButton("repeated failures", "If the same request fails as often again after the restart, its context is ended. Several contexts in a row ended this way stop the run.")]];
   });
   const held = facts.held_back_by.map((key) => HELD_BACK[key] || named(key));
   rows.push(["Holds a restart back now", held.length ? el("div", { class: "problem", text: held.join(" ") }) : "Nothing, by its records."]);
-  return [head, factsTable(rows)];
+  return [el("p", { class: "small muted", text: "There is nothing to set. A run that ended by you, by an emergency stop or by itself is started again only by you." }), factsTable(rows)];
 }
 
 // Details, Storage: the check of the newest backup by itself.
@@ -237,7 +230,7 @@ async function checkPlanNodes() {
     said.textContent = "Saving…";
     try {
       now = await post("/api/automation/checks", { every_days: Number(every.value), revision: now.revision }, 10000);
-      said.textContent = now.every_days ? "Saved." : "Saved. No backup is checked by itself.";
+      said.textContent = now.every_days ? "Saved." : "Saved. The automatic check is off.";
     } catch (e) {
       said.className = "small problem";
       said.textContent = e.refused || e.status === 503 ? e.message : "Not confirmed.";
@@ -247,6 +240,6 @@ async function checkPlanNodes() {
     every.disabled = false;
     every.focus();
   }
-  return [setting(el("span", { class: "with-info" }, el("label", { for: "check-plan", text: "Check by itself" }),
-    infoButton("the automatic check", "The same check as the button makes, only while the viewer on the PC is open. A check that could not be made is tried again after 6 hours.")), every), said];
+  return [setting(el("span", { class: "with-info" }, el("label", { for: "check-plan", text: "Automatic check" }),
+    infoButton("the automatic check", "The same check as the button makes, only while the program is open. A check that could not be made is tried again after 6 hours.")), every), said];
 }

@@ -223,15 +223,15 @@ internal static class Native
         void GetDisplayName(uint form, [MarshalAs(UnmanagedType.LPWStr)] out string name);
     }
 
-    // The folder chosen in Windows' own dialog, or null.
-    public static string PickFolder(IntPtr owner)
+    // The folder, or the file, chosen in Windows' own dialog, or null.
+    public static string Pick(IntPtr owner, bool folder)
     {
         var dialog = (IFileDialog)new FileOpenDialog();
         try
         {
             int options;
             dialog.GetOptions(out options);
-            dialog.SetOptions(options | 0x20 | 0x40);         // folders, on a real drive only
+            dialog.SetOptions(options | (folder ? 0x20 : 0x1000) | 0x40);         // folders, or a file that is there; on a real drive only
             if (dialog.Show(owner) != 0) return null;
             IShellItem item;
             string path;

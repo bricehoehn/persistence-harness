@@ -21,7 +21,7 @@ from typing import Any, Optional
 from . import archive as A
 from . import mailbox
 from . import stop_records as SR
-from .actions import MAIL_OPENED, SLEEP_AFTER_TURNOVER
+from .actions import MAIL_OPENED, PAUSE_DEFERRED
 from .details import snapshot
 from .health import is_number, refusal_kind
 from .life_folder import LifeError, life_settings
@@ -363,7 +363,7 @@ def _calls(db: sqlite3.Connection) -> dict[str, Any]:
         if outcome != "done":
             count[outcome] += 1
         if tool == "pause" and row["extra"] is not None:
-            deferred = json_fields(row["result"]).get("text") == SLEEP_AFTER_TURNOVER
+            deferred = json_fields(row["result"]).get("text") in PAUSE_DEFERRED
             asked = json_fields(row["input"]).get("minutes")
             pauses.append((asked, json_fields(row["extra"]), row["finished_ts"], deferred))
     return {

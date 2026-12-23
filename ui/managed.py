@@ -12,9 +12,10 @@ from harness.machine_settings import MachineSettingsError
 from harness.owner_checkpoints import _storage
 from harness.run_draft import DraftStore
 from harness.run_library import _identity
+from harness.run_prepare import as_made
 from harness.run_selection import RunSelection, _inspect, _label
 
-from . import access, copies, run_drafts
+from . import access, copies, run_drafts, run_start, runs
 from .application import checkpoints_of
 from .life import RUN_REGISTRY, Life
 from .run_choices import _FORWARDED
@@ -23,6 +24,7 @@ from .server import HOST, WindowServer, _GuardedHandler
 
 _FOLDERS = ("registry", "drafts", "prompts", "prepared", "branches", "recovery")
 _LOCK = "viewer.lock"
+START_CLOSES = 60.0
 _ACCESS = "access"
 
 
@@ -75,8 +77,17 @@ class _Managed:
         self._closing = False
         self.finished = threading.Event()
         self.host = None
+        self.runs = None
+        if application:
+            self.runs = runs.Runs(storage, registry, catalog, application, lambda: self.host)
+            self.runs.saving_shown = self._saving
+            self.runs.starting = run_start.Starting(self.runs, self._life, self._discard)
 
         self.access = access.carried_over(storage / "drafts", storage / _ACCESS)
+
+    def _life(self, folder):
+        """A run that is not shown, to stop it."""
+        return Life(life_folder=folder, allow_first_start=True, application=self.application)
 
     def _owned(self, server):
         with self._guard:
@@ -122,6 +133,9 @@ class _Managed:
             and server.enable_run_choices(self.host, direct_owner=owner)
         ):
             raise ValueError("The local owner services could not be bound.")
+        server.enable_checkpoint_deletion(lambda key: server._choices.needs(server, key))
+
+        server._checkpoints[0].finish_loading(lambda raw: self._saving(server, raw))
         if vm:
             with suppress(MachineSettingsError):
                 size = machine.size_of(
@@ -135,6 +149,7 @@ class _Managed:
         if self.application:
             own = (place.HERE.folder, Path(__file__).resolve().parents[1], root)
             apart, machine = tuple(filter(None, own)), self.application.machine
+            server.runs = self.runs
             server.copies = copies.Copies(
                 self.registry, root / "branches", apart, self._profiles, machine
             )
@@ -167,6 +182,8 @@ class _Managed:
             while not server.closing:
                 server.handle_request()
                 server.service_actions()
+                if self.runs and server.transition.state == "open":
+                    self.runs.tidy(server.note_line)
         finally:
             try:
                 server.server_close()
@@ -222,6 +239,8 @@ class _Managed:
             raise
 
     def close(self):
+        if self.runs:
+            self.runs.starting.close(START_CLOSES)
         with self._guard:
             self._closing = True
             if not self._listeners:
@@ -247,9 +266,48 @@ def _registered_text(storage, catalog, application):
             return application.first_text(raw)
         store = DraftStore(storage / "drafts")
         prepared = storage / "prepared"
-        return run_drafts.preparer(prepared, store, catalog, application.machine).text_of(key)
+        made = run_drafts.preparer(prepared, store, catalog, application.machine).text_of(key)
+        return as_made(made, raw)
 
     return text
+
+
+def _registry(life, storage, catalog, application, **more):
+    machine = application.machine if application else None
+    return RunSelection.of_application(
+        machine,
+        storage / "registry",
+        initial=life,
+        registered_text=_registered_text(storage, catalog, application),
+        prepared=storage / "prepared",
+        branches=storage / "branches",
+        **more,
+    )
+
+
+def _beside(life, storage, application):
+    catalog = run_drafts.ModelCatalog(storage, named=True)
+    return _registry(life, storage, catalog, application, look_at_chosen=False)
+
+
+def runs_beside(life: Path, storage: Path, application) -> list[dict]:
+    """While `viewer` cannot open the chosen run: the others that it could, the newest first."""
+    with LifeLock(storage / _LOCK, wait=0):
+        registry = _beside(life, storage, application)
+        chosen = registry.current().run_id
+        found = [one.run for one in registry.listed() if not (one.run.trashed or one.deleting)]
+        return [
+            {"id": run.run_id, "name": run.name}
+            for run in found
+            if run.run_id != chosen and not registry.changed(run.run_id)
+        ]
+
+
+def choose_beside(life: Path, storage: Path, application, run_id: str, authorize) -> None:
+    """One of `runs_beside`, for `viewer` to open next. `authorize`() is True: nothing of the
+    chosen run works. SelectionError or LifeBusy: nothing was changed."""
+    with LifeLock(storage / _LOCK, wait=0):
+        _beside(life, storage, application).choose_beside(run_id, authorize=authorize)
 
 
 @contextmanager
@@ -292,15 +350,13 @@ def viewer(life: Path, storage: Path, initialize_as: str | None, *, backend, app
             if initialize_as is not None:
                 path.mkdir()
             _storage(path)
-        registry = RunSelection.of_application(
-            machine,
-            storage / "registry",
-            initial=life,
+        registry = _registry(
+            life,
+            storage,
+            catalog,
+            application,
             initialize_as=initialize_as,
             approved_first=application.approved_first if application else None,
-            registered_text=_registered_text(storage, catalog, application),
-            prepared=storage / "prepared",
-            branches=storage / "branches",
         )
         managed = _Managed(storage, registry, backend, catalog, application)
         try:

@@ -7,6 +7,7 @@ from contextlib import ExitStack, closing, contextmanager
 from copy import copy
 from typing import TYPE_CHECKING
 
+from . import guest_files
 from .archive import Archive
 from .background import resource
 from .naming import canonical
@@ -134,6 +135,10 @@ def attach(h: Harness, world: World | None) -> None:
             toolbox.notes_lock = notes_lock
             if private is not None:
                 register(toolbox, private)
+                if h.carrier is not None:
+                    toolbox.guest_files = guest_files.of_life(
+                        s, private.shell, lambda: cancel.is_set() or not h._worker_allowed()
+                    )
                 if s.set_watch:
                     watches = Watches(s, store.db, clock, log=h._log)
                     toolbox.register(

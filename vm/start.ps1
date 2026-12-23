@@ -2,7 +2,9 @@
 Start the model's virtual machine headless (no window) and wait until ssh answers.
 
     powershell -ExecutionPolicy Bypass -File vm\start.ps1
-    ... -Internet       also run the egress proxy and its tunnel (the model's only way out)
+    ... -Internet       also run the egress proxy and its tunnel (the model's only way out). What it
+                        lets out is the run's switch, internet.json in the machine's folder, which
+                        "Start the model.cmd" sets (harness\internet_switch.py). Without it: nothing
     ... -NormalIntegrity  run QEMU at the owner's normal (medium) integrity. Without it
                           QEMU runs at low integrity, the default: a bug
                           in QEMU then cannot write to the owner's files. The harness
@@ -241,11 +243,23 @@ if ($Internet) {
     if ($tunnel -and (Invoke-Guest $look $TunnelUser)) {
         Write-Output ("internet: the egress proxy's ssh tunnel runs (process $(($tunnel | ForEach-Object { $_.ProcessId }) -join ', ')), " +
                       "and port 3128 inside is listened on")
+        $on = $false
+        try { $on = (Get-Content -Raw "$VmRoot\internet.json" | ConvertFrom-Json).on } catch { }
+        if ($on -isnot [bool] -or -not $on) { Write-Output "The internet of this run is switched off: the proxy lets nothing out." }
     }
     else { Write-Output "WARNING: -Internet was asked for, but the tunnel and listener were not confirmed together; see $LogDir\egress-stderr.log" }
 } else {
     # Keep confirmed stop evidence even when another identity is uncertain.
     $inventory = @(Get-VmLeftovers -IncludeUnknown)
+    $unknown = @($inventory | Where-Object Role -eq 'unverified' | ForEach-Object ProcessId)
+    if ($unknown) {
+        # Any Python or ssh on this PC that is just closing is listed without its program and
+        # command line. Look once more: it counts while that very process still cannot be told.
+        Start-Sleep -Seconds 1
+        $inventory = @($inventory | Where-Object Role -ne 'unverified') +
+                     @(Get-VmLeftovers -IncludeUnknown |
+                       Where-Object { $_.Role -ne 'unverified' -or $unknown -contains $_.ProcessId })
+    }
     $proxies = @($inventory | Where-Object { 'proxy', 'tunnel' -contains $_.Role })
     if (-not $proxies) { $inside = Invoke-Guest -Detailed $look $TunnelUser }
     if ($proxies -or $inside.HasOutput) {

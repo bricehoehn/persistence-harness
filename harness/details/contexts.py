@@ -15,7 +15,7 @@ from typing import Any
 from .. import archive as A
 from ..health import is_number
 from ..journal import BY_LAST_REPLY, BY_TOOL
-from ..naming import SAVED
+from ..naming import KEPT, SAVED, UNSAID_LINES
 from ..stats import json_fields
 from ..text import marked
 from ..tools import END_CONTEXT
@@ -47,6 +47,7 @@ _CUT = re.compile(r"; the first [0-9,]+ of its [0-9,]+ characters, item [0-9]+ h
 
 
 REQUESTED = "Handover requested."
+_REQUESTED = (REQUESTED, UNSAID_LINES["requested"])
 WHOLE, CUT, LATER = "whole", "cut", "later_version"
 
 
@@ -145,6 +146,8 @@ def _shown(no: int, entry: sqlite3.Row, opening: str) -> str | None:
     if head.startswith("[most recent journal entry: "):
         where, end = f"context {no}" + (f", {span}" if span else ""), JOURNAL_END
         named = f" {where};" in head
+    elif head.startswith(f"[{KEPT.label_other}"):
+        named, end = True, KEPT.end
     else:
         where, end = f"context {no}" + (f" ({span})" if span else ""), SAVED.end
         named = head.startswith(
@@ -175,9 +178,9 @@ def _records(db: sqlite3.Connection, span: tuple[int, int]) -> dict[int, dict]:
         "WHERE context_no BETWEEN ? AND ? AND source=? AND (kind=? AND (text LIKE 'context %' "
         "OR text LIKE 'the last reply of context %' OR text LIKE 'the room left in context %' "
         "OR text LIKE 'the context filled up %') OR kind=? AND "
-        "(instr(meta, '\"handover\"') OR instr(meta, '\"opening\"')) OR kind=? AND text=?) "
+        "(instr(meta, '\"handover\"') OR instr(meta, '\"opening\"')) OR kind=? AND text IN (?,?)) "
         "ORDER BY id",
-        (A.SYSTEM, *span, A.HARNESS, A.SYSTEM, A.WAKE, A.OBSERVATION, REQUESTED),
+        (A.SYSTEM, *span, A.HARNESS, A.SYSTEM, A.WAKE, A.OBSERVATION, *_REQUESTED),
     ):
         found = out[no]
         meta = json_fields(raw)

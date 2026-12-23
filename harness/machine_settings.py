@@ -1,10 +1,12 @@
-"""Direct owner edits to the requested VM resources of one enrolled run.
+"""Direct owner edits to the settings of a run that may change: the requested VM resources of one
+enrolled run before its first start, and what is free after it (change_begun).
 
 The host keeps the run directory private (including inherited permissions),
 excludes independent writers and supplies any known defaults. No allocation measurements,
 power operations or machine access from client-provided paths.
 """
 
+import contextlib
 import hmac
 import json
 import os
@@ -15,9 +17,17 @@ from collections.abc import Callable
 from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import KW_ONLY, asdict, dataclass, field, replace
 
-from . import startguard
+from . import power, run_disks, startguard
+from .config import LONGEST_PAUSE
+from .control import held_retry
 from .fixture_targets import direct
-from .life_folder import LIFE_FILE, _check_locked_settings, target_settings
+from .life_folder import (
+    LIFE_FILE,
+    LifeBusy,
+    LifeLock,
+    _check_locked_settings,
+    target_settings,
+)
 from .machine_assignment import AssignmentUnavailable, MachineRegistry, MachineTarget
 from .machine_profile import MachineProfile
 from .run import _check_start_settings
@@ -113,6 +123,47 @@ def _rewrite(raw, profile):
     output = edited.encode()
     _check(len(output) <= _MAX_BYTES)
     return output
+
+
+def _with_pause(raw, seconds):
+    """The same settings with another longest pause, where one is named at the top."""
+    text = raw.decode("utf8")
+    expected = {**tomllib.loads(text), LONGEST_PAUSE: seconds}
+    line = re.compile(rf"(?m)^{LONGEST_PAUSE}(\s*=\s*)[0-9_]+(?=\s*(?:#|$))")
+    edited, found = line.subn(rf"{LONGEST_PAUSE}\g<1>{seconds}", text)
+    _check(found == 1 and tomllib.loads(edited) == expected)
+    return edited.encode()
+
+
+def change_begun(life, *, record, pause=None, size=None, machine=None):
+    """What the owner may change of a run after its first start: the longest pause at any time (a
+    run that works takes it over with its next context, turnover), and the processors and memory of
+    its `machine` (its folder) only while the run is stopped. `record`: as in MachineSettings.
+    MachineSettingsConflict: it works, or is being started. Nothing was changed then."""
+    path = life / LIFE_FILE
+    with contextlib.ExitStack() as held:
+        if size is not None:
+            _validate(size)
+            try:
+                held.enter_context(LifeLock(life / "data" / "harness.lock", wait=0))
+            except LifeBusy:
+                raise MachineSettingsConflict("This run is working. Stop it first.") from None
+            vm = power.VmPaths.at(machine)
+            if not held.enter_context(power.machine_transition(vm, seconds=1.0)):
+                raise MachineSettingsConflict("A start is under way. Try again in a moment.")
+            if why := run_disks.in_use(vm, life):
+                raise MachineSettingsConflict(why)
+        try:
+            identity, raw = _read(path)
+            wanted = raw if pause is None else _with_pause(raw, pause)
+            wanted = wanted if size is None else _rewrite(wanted, size)
+            if wanted == raw:
+                return
+            with _stage(path, wanted) as (temp, _), record(wanted):
+                _check(_read(path) == (identity, raw))
+                held_retry(lambda: temp.replace(path))
+        except Exception:
+            raise MachineSettingsError("The settings of this run could not be changed.") from None
 
 
 def _read(path):

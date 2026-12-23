@@ -10,7 +10,8 @@ internal sealed class Tray : IDisposable
     readonly BackHost host = new BackHost();
     readonly Window window;
     readonly NotifyIcon icon = new NotifyIcon();
-    readonly MenuItem line = new MenuItem { Enabled = false }, stopRun = new MenuItem("&Stop the run");
+    readonly MenuItem line = new MenuItem { Enabled = false }, stopRun = new MenuItem("&Stop"), newer = new MenuItem { Visible = false };
+    Action clicked;                                             // what a click on the note at the icon does, beside opening the window
 #if CHECK
     const int ProvingTime = 12000;
 #else
@@ -22,6 +23,7 @@ internal sealed class Tray : IDisposable
     RunState run = new RunState();
     bool fresh, leaving, asking, over;
     string shown = "";
+    long told, wished;                                          // the last notice and the last wish of the page
 
     public bool Back { get; private set; }                     // the version before is to be opened
     public bool Hidden { get { return !window.Visible; } }
@@ -30,24 +32,23 @@ internal sealed class Tray : IDisposable
     {
         this.fresh = fresh;
         window = new Window(host, Act) { Session = Session };
-        window.FirstClose += () => Tell(Product.Name + " stays open here", "A working run goes on. Click this icon to open the window again, right-click it to quit.");
+        window.CloseAsked += Closing;
+        window.FirstHidden += () => Tell(Product.Name + " stays open here", "Click this icon to open the window again, right-click it to quit.");
         var open = new MenuItem("&Open", (s, e) => window.Open()) { DefaultItem = true };
         stopRun.Click += (s, e) => StopRun();
         icon.ContextMenu = new ContextMenu(new[] {
-            line, new MenuItem("-"), open, new MenuItem("Open in the &browser", (s, e) => Act("browser")), new MenuItem("-"),
-            stopRun, new MenuItem("&Emergency stop (all runs on this PC)", (s, e) => Act("emergency")), new MenuItem("-"), new MenuItem("&Quit", (s, e) => Quit()) });
-        update = new Update(wentBack, Hinder, (title, words, choices) => Ask(title, words, choices), Tell);
-        if (update.Items.Length > 0)
-        {
-            int at = icon.ContextMenu.MenuItems.Count - 1;                // before Quit, with a line of their own
-            icon.ContextMenu.MenuItems.Add(at, new MenuItem("-"));
-            foreach (var item in update.Items) icon.ContextMenu.MenuItems.Add(at++, item);
-        }
+            line, new MenuItem("-"), open, stopRun, newer, new MenuItem("&Quit", (s, e) => Quit()),
+            new MenuItem("-"), new MenuItem("-"), new MenuItem("&Emergency stop…", (s, e) => Act("emergency")) });
         icon.MouseClick += (s, e) => { if (e.Button == MouseButtons.Left) window.Open(); };
-        icon.BalloonTipClicked += (s, e) => window.Open();
+        icon.BalloonTipClicked += (s, e) => { window.Open(); if (clicked != null) clicked(); };
         Microsoft.Win32.SystemEvents.DisplaySettingsChanged += Redraw;
         Show();
-        icon.Visible = true;
+        icon.Visible = true;                                    // (a note needs it, and Update may have one at once)
+        update = new Update(wentBack, Hinder, () => run.Working ? run.Run == "" ? "The run" : run.Run : "", StopFirst,
+                            (title, words, choices) => Ask(title, words, choices), Tell, host.Tell);
+        newer.Click += (s, e) => update.Asked();
+        icon.ContextMenu.Popup += (s, e) => { newer.Visible = update.Waiting != ""; newer.Text = "&Update to " + update.Waiting + "…"; };
+        window.Opened += () => { if (phase == Phase.Ready) update.Opened(run.LookForUpdates); };
         host.Changed += (to, state) => Later(() => Changed(to, state));
         proving.Tick += (s, e) => { proving.Stop(); if (host.Answered) NotWell(); else host.GiveUp(); };
         if (fresh) proving.Start();
@@ -83,7 +84,6 @@ internal sealed class Tray : IDisposable
     void Changed(Phase to, RunState state)
     {
         if (to == Phase.Over) { over = true; if (!leaving) End(); return; }
-        bool alarm = state != null && state.Attention && !run.Attention;
         bool turned = to != phase;
         phase = to;
         if (state != null) run = state;
@@ -93,7 +93,9 @@ internal sealed class Tray : IDisposable
         {
             if (turned) window.Ready();
             if (fresh && state.Healthy && host.HostVersion == Product.Version) Well();
-            if (alarm) Tell(Product.Name, state.Line == "" ? "The run needs attention." : state.Line);
+            if (state.Notice != told) { told = state.Notice; if (told != 0) Tell(state.NoticeTitle, state.NoticeText); }
+            if (turned) { wished = state.WishNumber; update.Again(); if (window.Visible) update.Opened(state.LookForUpdates); }
+            else if (state.WishNumber != wished) { wished = state.WishNumber; update.Wished(state.Wish, state.WishRun); }
         }
         else if (!turned) return;
         else if (to == Phase.Starting) window.Starting();
@@ -166,12 +168,12 @@ internal sealed class Tray : IDisposable
     }
 
     // Stops what works, then proves by the list of programs that nothing is left. Null when that is so.
-    async Task<string> Gone(string reason)
+    async Task<string> Gone(string reason, bool idle = false)
     {
         bool alone = phase == Phase.Down;
         string left = null;
         if (alone) await Task.Run(() => host.EndIfStartedHere());
-        else left = await Leave(reason);
+        else left = await Leave(reason, idle);
         if (left == null) left = await Task.Run(() => Programs.Left(Program.Root, Program.Data, Program.Version, alone, true));
         if (left == null || alone || !leaving) return left;
         // The background host ended when asked, yet something is left: it is needed again.
@@ -185,12 +187,12 @@ internal sealed class Tray : IDisposable
     void Show()
     {
         string words = phase == Phase.Starting ? "starting" : phase == Phase.Silent ? "does not answer" : phase == Phase.Down ? "not working"
-                     : run.Line != "" ? run.Line : run.Working ? "running" : "stopped";
+                     : run.Loading != "" && !run.Working ? run.Loading : run.Line != "" ? run.Line : run.Working ? "running" : "stopped";
         string text = Product.Name + ": " + words;
         icon.Text = text.Length > 63 ? text.Substring(0, 62) + "…" : text;
         line.Text = (run.Run == "" ? words : run.Run + ": " + words).Replace("&", "&&");
         stopRun.Enabled = phase == Phase.Ready && run.Working && !leaving;
-        string kind = phase == Phase.Down || phase == Phase.Silent || run.Attention ? "attention" : phase == Phase.Ready && run.Working ? "working" : "idle";
+        string kind = phase == Phase.Down || phase == Phase.Silent || run.Attention ? "attention" : phase == Phase.Ready && (run.Working || run.Loading != "") ? "working" : "idle";
         if (kind == shown) return;
         shown = kind;
         var old = icon.Icon;
@@ -200,7 +202,11 @@ internal sealed class Tray : IDisposable
 
     void Redraw(object sender, EventArgs e) { Later(() => { shown = ""; Show(); }); }
 
-    void Tell(string title, string text) { icon.ShowBalloonTip(10000, title, text, ToolTipIcon.None); }
+    void Tell(string title, string text, Action click = null)
+    {
+        clicked = click;
+        icon.ShowBalloonTip(10000, title, text, ToolTipIcon.None);
+    }
 
     // ---- what the user asks for --------------------------------------------------------------------
 
@@ -218,8 +224,11 @@ internal sealed class Tray : IDisposable
     }
 
     // Never asks the background host: this must work when nothing else does.
-    void Emergency()
+    void Emergency(bool sure = false)
     {
+        // (Nobody comes to this question by accident, and it is in a hurry: Enter confirms.)
+        if (!sure && Question.Ask(window.Visible ? window : null, window.Dark, 0, "Emergency stop?",
+                                  "Every run on this PC is ended at once, without saving first. To end one properly, use Stop.", "Emergency stop", "Cancel") != 0) return;
         string file = Path.Combine(Program.Root, "Emergency stop.cmd");
         if (!File.Exists(file)) file = Path.Combine(Program.Version, "Emergency stop.cmd");
         Start(file);
@@ -238,6 +247,29 @@ internal sealed class Tray : IDisposable
         if (!await host.StopRun()) Ask("Not every run could be asked to stop", "Look in the window what still works, or use the emergency stop.", "OK");
     }
 
+    // The X. It closes the program when nothing works. Whether something does, the background host is asked at
+    // this moment: a run that was started just now must not be ended by it.
+    async void Closing()
+    {
+        if (leaving || asking) return;
+        if (phase != Phase.Ready || update.Installing) { Quit(); return; }
+        asking = true;
+        bool quick = !run.Working && run.Loading == "";         // (nothing is to be waited for, as far as is known)
+        if (quick) window.Hide();
+        try
+        {
+            string left = await Gone("quit", true);
+            if (left == null) { Closed(); return; }
+            if (quick) window.Open();
+            string what = run.Working ? (run.Run == "" ? "The run" : "\"" + run.Run + "\"") + " is working."
+                        : run.Loading != "" ? "A download is not finished. If you quit, it goes on from here the next time." : Known(left);
+            int answer = Ask("Keep it running?", what, "Keep it running", "Stop and quit");
+            if (answer == 0) window.PutAway();
+            else if (answer == 1) await StopAndQuit();
+        }
+        finally { asking = false; }
+    }
+
     async void Quit()
     {
         if (leaving) { window.Open(); return; }
@@ -250,42 +282,66 @@ internal sealed class Tray : IDisposable
             End();
             return;
         }
+        if (update.Installing && Ask("An update is being installed", "If you quit, it is not installed. It is offered again the next time.", "Quit", "Cancel") != 0) return;
         if (run.Working && Ask("A run is working", (run.Run == "" ? "The run" : "\"" + run.Run + "\"") + " and its machine are stopped properly first. This can take a few minutes. "
-                               + "To let it go on, only close the window.", "Stop the run and quit", "Cancel") != 0) return;
+                               + "To let it go on without this window, close the window and choose \"Keep it running\".", "Stop the run and quit", "Cancel") != 0) return;
+        if (!run.Working && run.Loading != "" && Ask("A download is not finished", "If you quit, it goes on from here the next time.", "Quit", "Cancel") != 0) return;
+        await StopAndQuit();
+    }
+
+    async Task StopAndQuit()
+    {
         string left = await Gone("quit");
-        if (left == null)
-        {
-            if (!string.IsNullOrEmpty(host.Note)) Ask("Closed, with one thing left", host.Note, "OK");
-            End();
-            return;
-        }
-        if (Ask("Not everything could be stopped", Known(left) + "\n\nThe program stays open. The emergency stop ends everything at once.", "OK", "Emergency stop") == 1) Emergency();
+        if (left == null) Closed();
+        else if (Ask("Not everything could be stopped", Known(left) + "\n\nThe program stays open. The emergency stop ends everything at once.", "OK", "Emergency stop") == 1) Emergency(true);
+    }
+
+    void Closed()
+    {
+        if (!string.IsNullOrEmpty(host.Note)) Ask("Closed, with one thing left", host.Note, "OK");
+        End();
     }
 
     // Null when run, machine and background host are gone.
-    async Task<string> Leave(string reason)
+    async Task<string> Leave(string reason, bool idle = false)
     {
         leaving = true;
-        window.Leaving(run.Working ? "The run is being stopped. This can take a few minutes." : "");
+        if (!idle) window.Leaving(run.Working ? "The run is being stopped and saved. This can take a few minutes." : "");
         Show();
-        string left = await Task.Run(() => host.Quit(reason));
+        string left = await Task.Run(() => host.Quit(reason, idle));
         if (left == null) return null;
         leaving = false;
         Show();
+        if (idle) return left;                                  // (the page never went)
         if (phase == Phase.Ready) window.Ready(); else window.NoAnswer();
         return left;
     }
 
-    // Why no update may be put in now, or null. Asked from the background host at this moment: a run must
-    // never be stopped by an update.
+    // Why no update may be put in now, or null. Asked from the background host at this moment. A run that works
+    // is none of the reasons: the user's yes was to stop it (Update.Hindered, StopFirst).
     async Task<string> Hinder()
     {
         if (fresh) return "This version is itself new and still has to show that it works.";
         if (leaving) return "The program is just closing.";
         if (phase != Phase.Ready) return "It is not known whether a run works.";
         string work = await Task.Run(() => host.AtWork());
-        if (work == null) return leaving ? "The program is just closing." : null;
-        return work == BackHost.Silent ? "It is not known whether a run works." : "Still at work: " + work + ".";
+        if (work == BackHost.Silent) return "It is not known whether a run works.";
+        if (run.Loading != "") return "A download is still going on. The update can wait for its end.";
+        return leaving ? "The program is just closing." : null;
+    }
+
+    // Stops and saves the run that works. Null when none works any more, else what is still there.
+    async Task<string> StopFirst()
+    {
+        string left = await Task.Run(() => host.AtWork());
+        if (left == null) return null;
+        await host.StopRun();
+        for (var until = DateTime.UtcNow.AddMinutes(5); left != null && !leaving && DateTime.UtcNow < until; )
+        {
+            await Task.Delay(1000);
+            left = await Task.Run(() => host.AtWork());
+        }
+        return left;
     }
 
     // ---- sign-out and shutdown -----------------------------------------------------------------------

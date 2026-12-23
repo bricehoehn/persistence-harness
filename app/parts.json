@@ -154,7 +154,7 @@
     "vision"
    ],
    "measured": true,
-   "remark": "recommended with 48 GB memory and a 12 GB card",
+   "remark": "about 35 GB, shared between graphics card and memory",
    "files": [
     {
      "name": "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
@@ -333,7 +333,7 @@
   },
   {
    "id": "qemu",
-   "title": "QEMU, runs the model's machine",
+   "title": "QEMU, runs the AI's own computer",
    "maker": "QEMU project; Windows build by Stefan Weil",
    "version": "11.1.0 (20260811)",
    "licence": {
@@ -404,7 +404,7 @@
   },
   {
    "id": "debian-dvd",
-   "title": "Debian installation disc, to build the model's machine",
+   "title": "Debian installation disc, to build the AI's own computer",
    "maker": "Debian project",
    "version": "13.8.0",
    "licence": {
@@ -578,7 +578,7 @@
    "measured": false,
    "held_gb": 24.3,
    "beside_gb": 10.1,
-   "card_gb": 22.0,
+   "card_gb": 23.5,
    "made_bytes": 6400000000,
    "remark": "for a card with 24 GB or more",
    "files": [
@@ -705,6 +705,112 @@
      "size": 201,
      "sha256": "fd7aeda4b1c5c23c80381ab32a06bde66a1da9a0266a3ae75eff7395c83a09fc",
      "hash_from": "published by the maker (in the source of its release 0.2.38)"
+    }
+   ]
+  },
+  {
+   "id": "speech-engine",
+   "title": "Speech program for dictation",
+   "maker": "handy-computer (transcribe.cpp)",
+   "version": "0.6.0",
+   "licence": {
+    "name": "MIT",
+    "url": "https://github.com/handy-computer/transcribe.cpp/blob/v0.6.0/LICENSE"
+   },
+   "kind": "zip",
+   "files": [
+    {
+     "name": "transcribe_cpp_native-0.6.0-py3-none-win_amd64.whl",
+     "urls": [
+      "https://files.pythonhosted.org/packages/c1/f5/ec28c26e2b922bf108620beff7526b222820f6ed9608ab3216de38f7cb8f/transcribe_cpp_native-0.6.0-py3-none-win_amd64.whl"
+     ],
+     "size": 18283895,
+     "sha256": "962831b15077339d2b2fbf3a70d8ade163e67941577f5ffbee3797e5a7d20d4f",
+     "hash_from": "published by the maker (PyPI)"
+    },
+    {
+     "name": "transcribe_cpp-0.6.0-py3-none-any.whl",
+     "urls": [
+      "https://files.pythonhosted.org/packages/a0/92/2350316ca99dde116d9e596161ad06df46899e982db027a5da379b22cb34/transcribe_cpp-0.6.0-py3-none-any.whl"
+     ],
+     "size": 53215,
+     "sha256": "332a5bd73a62b6d63d6b2f06e4b52d9b3c2322de3674ba34609e75947cfae6b1",
+     "hash_from": "published by the maker (PyPI)"
+    }
+   ]
+  },
+  {
+   "id": "speech-cohere",
+   "title": "Cohere Transcribe 2.0",
+   "maker": "Cohere, converted by handy-computer",
+   "version": "c5ee570b152bafdede71a08da15a10526d889209",
+   "licence": {
+    "name": "Apache-2.0",
+    "url": "https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf/blob/c5ee570b152bafdede71a08da15a10526d889209/README.md"
+   },
+   "kind": "files",
+   "needs": [
+    "speech-engine"
+   ],
+   "files": [
+    {
+     "name": "cohere-transcribe-2.0-Q8_0.gguf",
+     "urls": [
+      "https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf/resolve/c5ee570b152bafdede71a08da15a10526d889209/cohere-transcribe-2.0-Q8_0.gguf"
+     ],
+     "size": 2352361856,
+     "sha256": "5541edf296d1c2eac72aa299d653ad750dc1161c8986e1a3df560c3f1507d9ca",
+     "hash_from": "published by the maker (LFS object id in the revision's file list)"
+    }
+   ]
+  },
+  {
+   "id": "speech-nano",
+   "title": "Cohere Transcribe 2.0 Nano",
+   "maker": "Cohere, converted by handy-computer",
+   "version": "e964315c3683c5c767418452ccce0819f455ac11",
+   "licence": {
+    "name": "Apache-2.0",
+    "url": "https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf/blob/e964315c3683c5c767418452ccce0819f455ac11/README.md"
+   },
+   "kind": "files",
+   "needs": [
+    "speech-engine"
+   ],
+   "files": [
+    {
+     "name": "cohere-transcribe-2.0-nano-Q8_0.gguf",
+     "urls": [
+      "https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf/resolve/e964315c3683c5c767418452ccce0819f455ac11/cohere-transcribe-2.0-nano-Q8_0.gguf"
+     ],
+     "size": 527797280,
+     "sha256": "2afb16bce03e75f2c25aefc3dbc0eaba8734a98a6ddb3bba50147d6b6fcbcd89",
+     "hash_from": "published by the maker (LFS object id in the revision's file list)"
+    }
+   ]
+  },
+  {
+   "id": "speech-whisper",
+   "title": "Whisper large-v3-turbo",
+   "maker": "OpenAI, converted by handy-computer",
+   "version": "18ada752005f5fddef499256f9a458d0b37a203a",
+   "licence": {
+    "name": "MIT",
+    "url": "https://huggingface.co/handy-computer/whisper-large-v3-turbo-gguf/blob/18ada752005f5fddef499256f9a458d0b37a203a/README.md"
+   },
+   "kind": "files",
+   "needs": [
+    "speech-engine"
+   ],
+   "files": [
+    {
+     "name": "whisper-large-v3-turbo-Q8_0.gguf",
+     "urls": [
+      "https://huggingface.co/handy-computer/whisper-large-v3-turbo-gguf/resolve/18ada752005f5fddef499256f9a458d0b37a203a/whisper-large-v3-turbo-Q8_0.gguf"
+     ],
+     "size": 886381728,
+     "sha256": "257aa7ec9121c22c167d5e2c49e3e76b4ba0e6e27ebc13074eba0a80f8190220",
+     "hash_from": "published by the maker (LFS object id in the revision's file list)"
     }
    ]
   }

@@ -1,6 +1,7 @@
 /* "Help": the how-to, in the page's own colours (style.css), readable on a phone. */
 .help { max-width: 640px; line-height: 1.55; overflow-wrap: anywhere; }
 .help h3 { font-size: 19px; line-height: 1.3; margin: 10px 0 12px; outline: none; }
+#panel .help > h3:first-child { position: absolute; opacity: 0; }      /* (the page says "Help" already) */
 .help h4 { font-size: 16px; margin: 18px 0 8px; }
 .help p { margin: 0 0 8px; }
 .help ol, .help ul { margin: 0 0 12px; padding-left: 26px; }

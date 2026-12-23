@@ -1,4 +1,8 @@
-"""Owner-only plans for fresh runs. A draft never identifies a life or a machine."""
+"""Owner-only plans: runs that were never started, the templates, and the settings chosen anew for a
+prepared run before its first start (`stands_for`). A draft never identifies a life or a machine.
+
+For the owner a draft is a run that was not started. What was prepared from it (run_prepare) is
+that run from then on, and the draft is only what it was made of."""
 
 import hashlib
 import json
@@ -6,24 +10,28 @@ import re
 import secrets
 import sqlite3
 from collections.abc import Callable
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
 
 from .approval_session import NO_ASK
+from .config import Settings
 from .fixture_targets import direct
 from .life_folder import LIFE_FILE
+from .machine_profile import MachineProfile
 from .model_choices import _MAX_PROFILES, ModelChoiceError, ModelChoices
-from .prompt_library import Prompt, free_name
-from .run_options import RunOptions
+from .prompt_library import NAME_LIMIT, Prompt, free_name, name_ok
+from .run_library import check_store
+from .run_options import OptionError, RunOptions
 from .tool_policy import ToolPolicy
+from .trash import overdue, stamped
 
-NAME_LIMIT = 120
 DESCRIPTION_LIMIT = 4096
 PAGE_LIMIT = 50
 MINUTE = 60
-
-MAX_PAUSE = 60 * MINUTE
+MAX_PAUSE = 24 * 60 * MINUTE
+PAUSE_RANGE = "The longest pause is from 00:01:00 to 24:00:00."
+RUN, TEMPLATE = "run", "template"
 
 
 COMMUNICATION = {
@@ -34,9 +42,12 @@ COMMUNICATION = {
         "post_first_message_help": True,
         "post_arrival_once": True,
     },
-    "start": {"door": "mailbox"},
+
+    "start": {"door": "mailbox", "mail_delivery": "shown"},
     "none": {"door": "none"},
 }
+
+CONTEXTS_UNSAID = "contexts_unsaid"
 PORTABLE_COMMUNICATION = tuple(COMMUNICATION)
 _SCHEMA = 6
 _DEFAULTS = RunOptions()
@@ -46,8 +57,25 @@ _BAD_TEXT = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff]")
 _SELECT = """SELECT draft_id, draft_version, name, description, pause_seconds, communication,
                     opening_sha256 IS NOT NULL OR
                     EXISTS(SELECT 1 FROM draft_openings WHERE draft_id=drafts.draft_id),
-                    model_id, model_revision, model_options, tool_policy, machine
+                    model_id, model_revision, model_options, tool_policy, machine,
+                    machine_cpus, machine_memory_mb, context_hidden, internet,
+                    role, stands_for, trashed_at, end_early
              FROM drafts"""
+
+
+
+_LATER_COLUMNS = {
+    "machine": "INTEGER NOT NULL DEFAULT 0",
+    "machine_cpus": "INTEGER",
+    "machine_memory_mb": "INTEGER",
+    "context_hidden": "INTEGER NOT NULL DEFAULT 0",
+    "end_early": "INTEGER NOT NULL DEFAULT 0",
+    "internet": "INTEGER NOT NULL DEFAULT 1",
+    "role": "TEXT NOT NULL DEFAULT 'run'",
+    "stands_for": "TEXT",
+    "trashed_at": "REAL",
+    "found_due": "REAL",
+}
 
 
 class DraftError(Exception):
@@ -68,19 +96,19 @@ class DraftValues:
 
     name: str
     description: str = ""
-    max_sleep_seconds: int = MINUTE
+    max_sleep_seconds: int = Settings.max_sleep_seconds
     communication: str = "start"
     machine: bool = False
+    size: MachineProfile | None = None
+    context_hidden: bool = False
+    internet: bool = True
+    end_early: bool = False
 
     def __post_init__(self) -> None:
-        if (
-            type(self.name) is not str
-            or len(self.name) > NAME_LIMIT
-            or not self.name.strip()
-            or _BAD_TEXT.search(self.name)
-            or re.search(r"[\t\r\n\u2028\u2029]", self.name)
-        ):
-            raise DraftError(f"A draft needs a single-line name of up to {NAME_LIMIT} characters.")
+        if not name_ok(self.name):
+            raise DraftError(
+                f"A name is one line of up to {NAME_LIMIT} characters, not only blanks."
+            )
         if (
             type(self.description) is not str
             or len(self.description) > DESCRIPTION_LIMIT
@@ -88,13 +116,20 @@ class DraftValues:
         ):
             raise DraftError(f"A description can contain up to {DESCRIPTION_LIMIT} characters.")
         seconds = self.max_sleep_seconds
-        if type(seconds) is not int or not MINUTE <= seconds <= MAX_PAUSE or seconds % MINUTE:
-            raise DraftError("The maximum pause must be a whole number of minutes from 1 to 60.")
-
+        if type(seconds) is not int or not MINUTE <= seconds <= MAX_PAUSE:
+            raise DraftError(PAUSE_RANGE)
         if type(self.communication) is not str or self.communication not in PORTABLE_COMMUNICATION:
             raise DraftError("This run cannot have that kind of communication.")
         if type(self.machine) is not bool:
             raise DraftError("Invalid choice of a machine.")
+        if self.size is not None and (type(self.size) is not MachineProfile or not self.machine):
+            raise DraftError("Processors and memory belong to a run with its own machine.")
+        if type(self.context_hidden) is not bool:
+            raise DraftError("Invalid choice whether the context size is hidden.")
+        if type(self.end_early) is not bool:
+            raise DraftError("Invalid choice whether a context can be ended early.")
+        if type(self.internet) is not bool:
+            raise DraftError("The internet is on or off.")
         if self.communication == "first_message" and not self.machine:
             raise DraftError(
                 'Communication "After the first message" needs a run with its own machine. '
@@ -107,6 +142,9 @@ class DraftValues:
             "lock_settings": True,
             "max_sleep_seconds": self.max_sleep_seconds,
             **COMMUNICATION[self.communication],
+            CONTEXTS_UNSAID: True,
+            **({"context_size_hidden": True} if self.context_hidden else {}),
+            **({"voluntary_handover": True} if self.end_early else {}),
         }
 
 
@@ -232,6 +270,17 @@ class RunDraft:
             raise DraftConflict(NO_ASK)
 
 
+@dataclass(frozen=True)
+class Kept:
+    """A draft as the owner's list needs it. `stands_for`: the prepared, never started run that is
+    to have these settings. The draft is made into a run in its place when that is started."""
+
+    draft: RunDraft
+    role: str = RUN
+    stands_for: str | None = None
+    trashed_at: float | None = None
+
+
 def _encode(options: RunOptions | ToolPolicy) -> str:
     values = dict(options.rules) if type(options) is ToolPolicy else options.as_dict()
     return json.dumps(values, sort_keys=True, separators=(",", ":"), allow_nan=False)
@@ -255,11 +304,21 @@ def _flag(value) -> bool:
     return bool(value)
 
 
+def _size(cpus, memory_mb) -> MachineProfile | None:
+    if cpus is None and memory_mb is None:
+        return None
+    try:
+        return MachineProfile(cpus, memory_mb)
+    except ValueError:
+        raise DraftUnavailable("Invalid saved draft settings.") from None
+
+
 def _read(row: tuple) -> RunDraft:
     return RunDraft(
         row[0],
         row[1],
-        DraftValues(*row[2:6], _flag(row[11])),
+        DraftValues(*row[2:6], _flag(row[11]), _size(*row[12:14]), _flag(row[14]), _flag(row[15]),
+                    _flag(row[19])),
         bool(row[6]),
         row[7],
         row[8],
@@ -284,6 +343,16 @@ def _put_opening(db, draft_id: str, prompt: Prompt) -> None:
     )
 
 
+def _columns(size: MachineProfile | None) -> tuple:
+    return (None, None) if size is None else (size.cpus, size.memory_mb)
+
+
+def _names(db, role: str, but: str = ""):
+    return db.execute(
+        "SELECT name FROM drafts WHERE role=? AND stands_for IS NULL AND draft_id<>?", (role, but)
+    )
+
+
 def _insert(
     db,
     values: DraftValues,
@@ -291,12 +360,15 @@ def _insert(
     *,
     options: RunOptions = _DEFAULTS,
     tool_policy: ToolPolicy = _NO_POLICY,
+    role: str = RUN,
+    stands_for: str | None = None,
     **model,
 ) -> RunDraft:
     """A name that another draft has gets a number."""
     if model.keys() - {"model_id", "model_revision"}:
         raise DraftError("Invalid model selection.")
-    values = replace(values, name=free_name(values.name, db.execute("SELECT name FROM drafts")))
+    if stands_for is None:
+        values = replace(values, name=free_name(values.name, _names(db, role)))
     draft = RunDraft(
         secrets.token_hex(16),
         1,
@@ -310,8 +382,10 @@ def _insert(
     db.execute(
         """INSERT INTO drafts
            (draft_id, draft_version, name, description, pause_seconds, communication,
-            opening_sha256, model_id, model_revision, model_options, tool_policy, machine)
-           VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            opening_sha256, model_id, model_revision, model_options, tool_policy, machine,
+            machine_cpus, machine_memory_mb, context_hidden, internet, role,
+            stands_for, end_early)
+           VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (
             draft.draft_id,
             values.name,
@@ -324,6 +398,12 @@ def _insert(
             _encode(options),
             _encode(tool_policy),
             values.machine,
+            *_columns(values.size),
+            values.context_hidden,
+            values.internet,
+            role,
+            stands_for,
+            values.end_early,
         ),
     )
     if opening is not None:
@@ -331,11 +411,69 @@ def _insert(
     return draft
 
 
-def _add_machine(db) -> None:
-    """No new schema number: an older program reads and writes its own columns only, so its owner
-    can go back to it. There a draft has no machine."""
-    if "machine" not in {row[1] for row in db.execute("PRAGMA table_info(drafts)")}:
-        db.execute("ALTER TABLE drafts ADD COLUMN machine INTEGER NOT NULL DEFAULT 0")
+def _erase(db, draft_id: str) -> None:
+    db.execute("DELETE FROM draft_openings WHERE draft_id=?", (draft_id,))
+    db.execute("DELETE FROM drafts WHERE draft_id=?", (draft_id,))
+
+
+def _add_columns(db) -> None:
+    there = {row[1] for row in db.execute("PRAGMA table_info(drafts)")}
+    for name in _LATER_COLUMNS.keys() - there:
+        db.execute(f"ALTER TABLE drafts ADD COLUMN {name} {_LATER_COLUMNS[name]}")
+
+
+def _replace(
+    db,
+    draft_id: str,
+    version: int,
+    values: DraftValues,
+    opening: Prompt | None,
+    *,
+    options: RunOptions = _DEFAULTS,
+    tool_policy: ToolPolicy = _NO_POLICY,
+    model_id: str | None = None,
+    model_revision: str | None = None,
+) -> RunDraft:
+    draft = RunDraft(
+        draft_id,
+        version + 1,
+        values,
+        opening is not None,
+        model_id,
+        model_revision,
+        options,
+        tool_policy,
+    )
+    digest = hashlib.sha256(opening.text.encode()).hexdigest() if opening is not None else None
+    db.execute(
+        """UPDATE drafts SET draft_version=?, name=?, description=?, pause_seconds=?,
+                  communication=?, opening_sha256=?, model_id=?, model_revision=?,
+                  model_options=?, tool_policy=?, machine=?, machine_cpus=?, machine_memory_mb=?,
+                  context_hidden=?, internet=?, end_early=?
+           WHERE draft_id=?""",
+        (
+            draft.version,
+            values.name,
+            values.description,
+            values.max_sleep_seconds,
+            values.communication,
+            digest,
+            model_id,
+            model_revision,
+            _encode(options),
+            _encode(tool_policy),
+            values.machine,
+            *_columns(values.size),
+            values.context_hidden,
+            values.internet,
+            values.end_early,
+            draft_id,
+        ),
+    )
+    db.execute("DELETE FROM draft_openings WHERE draft_id=?", (draft_id,))
+    if opening is not None:
+        _put_opening(db, draft_id, opening)
+    return draft
 
 
 class DraftStore:
@@ -346,7 +484,7 @@ class DraftStore:
         with self._connect(create=True) as db:
             schema = db.execute("PRAGMA user_version").fetchone()[0]
             if schema == _SCHEMA:
-                _add_machine(db)
+                _add_columns(db)
                 return
             if schema not in (0, 1, 2, 3, 4, 5):
                 raise DraftUnavailable("Unsupported draft storage version.")
@@ -389,7 +527,7 @@ class DraftStore:
                     model_id TEXT, model_revision TEXT, hidden TEXT NOT NULL)""")
                 db.execute("INSERT INTO preferences VALUES (1, 1, NULL, NULL, '[]')")
             db.execute("ALTER TABLE drafts ADD COLUMN tool_policy TEXT NOT NULL DEFAULT '{}'")
-            _add_machine(db)
+            _add_columns(db)
             db.execute(_SELECT + " LIMIT 0")
             db.execute(f"PRAGMA user_version={_SCHEMA}")
 
@@ -404,8 +542,7 @@ class DraftStore:
                 or (directory / "life.db").exists()
             ):
                 raise DraftUnavailable("Drafts need separate storage outside the run.")
-            for suffix in ("", "-journal", "-wal", "-shm"):
-                direct(directory / (self._path.name + suffix), optional=True)
+            check_store(self._path)
             mode = "rwc" if create else "rw"
             with closing(sqlite3.connect(f"{self._path.as_uri()}?mode={mode}", uri=True)) as db, db:
                 db.execute("BEGIN" if read else "BEGIN IMMEDIATE")
@@ -416,17 +553,103 @@ class DraftStore:
             raise DraftUnavailable("Draft storage is unavailable.") from None
 
     def list_drafts(self, *, before: str | None = None, limit: int = PAGE_LIMIT) -> list[RunDraft]:
-        """Newest first. Continue with the last draft ID even if new drafts have arrived."""
+        """Newest first, without the templates and what is in the trash. Continue with the last
+        draft ID even if new drafts have arrived."""
         if type(limit) is not int or not 1 <= limit <= PAGE_LIMIT:
             raise DraftError("Invalid draft page size.")
-        query, args = _SELECT, []
+        query = _SELECT + " WHERE role='run' AND trashed_at IS NULL AND stands_for IS NULL"
+        args = []
         if before is not None:
             _check_id(before)
-            query += " WHERE rowid < (SELECT rowid FROM drafts WHERE draft_id = ?)"
+            query += " AND rowid < (SELECT rowid FROM drafts WHERE draft_id = ?)"
             args.append(before)
         with self._connect(read=True) as db:
             rows = db.execute(query + " ORDER BY rowid DESC LIMIT ?", (*args, limit))
             return [_read(row) for row in rows]
+
+    def kept(self, role: str = RUN) -> list[Kept]:
+        """Every one of this kind, newest first, also in the trash. One that cannot be read is left
+        out, and does not hide the others: `unread` counts them."""
+        return self._kept(role)[0]
+
+    def unread(self, role: str = RUN) -> int:
+        return self._kept(role)[1]
+
+    def unread_for(self) -> set[str]:
+        """The prepared runs for which settings were chosen anew that cannot be read."""
+        read = {one.draft.draft_id for one in self.kept()}
+        with self._connect(read=True) as db:
+            rows = db.execute("SELECT draft_id, stands_for FROM drafts WHERE stands_for NOT NULL")
+            return {stands_for for draft_id, stands_for in rows if draft_id not in read}
+
+    def _kept(self, role: str) -> tuple[list[Kept], int]:
+        with self._connect(read=True) as db:
+            rows = db.execute(_SELECT + " WHERE role=? ORDER BY rowid DESC", (role,)).fetchall()
+        found = []
+        for row in rows:
+            with suppress(DraftError, OptionError, TypeError, ValueError):
+                found.append(Kept(_read(row), *row[16:19]))
+        return found, len(rows) - len(found)
+
+    def put(
+        self,
+        values: DraftValues,
+        opening: Prompt | None,
+        *,
+        draft_id: str | None = None,
+        version: int | None = None,
+        role: str = RUN,
+        stands_for: str | None = None,
+        check: Callable[[RunDraft], None] = lambda _draft: None,
+        **choices,
+    ) -> RunDraft:
+        """A whole draft at once: a new one, or this version of one replaced. `choices`: as for
+        _insert. `check`(draft) refuses the draft as it would be, and then nothing is written."""
+        with self._connect() as db:
+            if draft_id is None:
+                draft = _insert(db, values, opening, role=role, stands_for=stands_for, **choices)
+            else:
+                _check_revision(draft_id, version)
+                _current(db, draft_id, version)
+                draft = _replace(db, draft_id, version, values, opening, **choices)
+            check(draft)
+            return draft
+
+    def _mark(self, draft_id: str, version: int, change: str, *args) -> None:
+        _check_revision(draft_id, version)
+        with self._connect() as db:
+            if not db.execute(
+                f"UPDATE drafts SET {change} WHERE draft_id=? AND draft_version=?",
+                (*args, draft_id, version),
+            ).rowcount:
+                raise DraftConflict("The draft has changed or is missing.")
+
+    def trash(self, draft_id: str, version: int, when: float | None) -> None:
+        """Into the trash at this time, or with None out of it."""
+        if when is not None:
+            with self._connect() as db:
+                when = stamped(db, when)
+        self._mark(draft_id, version, "trashed_at=?, found_due=NULL", when)
+
+    def tidy(self, now: float) -> None:
+        """What has been in the trash long enough is deleted. The look and the deletion are one
+        step, so one that is taken out meanwhile stays."""
+        with self._connect() as db:
+            for key in overdue(db, "drafts", "draft_id", now):
+                _erase(db, key)
+
+    def rename(self, draft_id: str, version: int, name: str) -> RunDraft:
+        """The name alone is no other version: what was prepared from this one stays its run."""
+        DraftValues(name)
+        self._mark(draft_id, version, "name=?", name)
+        return self.get(draft_id)
+
+    def remove(self, draft_id: str, version: int) -> None:
+        """For good."""
+        _check_revision(draft_id, version)
+        with self._connect() as db:
+            _current(db, draft_id, version)
+            _erase(db, draft_id)
 
     def get(self, draft_id: str) -> RunDraft | None:
         _check_id(draft_id)
@@ -550,11 +773,12 @@ class DraftStore:
         RunDraft(draft_id, version, values)
         with self._connect() as db:
             if _current(db, draft_id, version).values.name != values.name:
-                others = db.execute("SELECT name FROM drafts WHERE draft_id<>?", (draft_id,))
+                others = _names(db, RUN, draft_id)
                 values = replace(values, name=free_name(values.name, others))
             changed = db.execute(
                 """UPDATE drafts SET name=?, description=?, pause_seconds=?, communication=?,
-                          machine=?, draft_version=draft_version+1
+                          machine=?, machine_cpus=?, machine_memory_mb=?,
+                          context_hidden=?, internet=?, end_early=?, draft_version=draft_version+1
                    WHERE draft_id=? AND draft_version=?""",
                 (
                     values.name,
@@ -562,6 +786,10 @@ class DraftStore:
                     values.max_sleep_seconds,
                     values.communication,
                     values.machine,
+                    *_columns(values.size),
+                    values.context_hidden,
+                    values.internet,
+                    values.end_early,
                     draft_id,
                     version,
                 ),

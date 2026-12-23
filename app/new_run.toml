@@ -19,23 +19,24 @@ max_sleep_seconds = 3600
 [words]
 name = "A name for this run. It is only for you."
 opening = "These are the first words the model reads. They are a suggestion: change them, or write your own. They cannot be changed once the run has started."
-pause = "The longest the model may pause by itself before it goes on, from 1 to 60 minutes."
+pause = "The longest the model may pause by itself before it goes on, from 1 minute to 24 hours."
 search = "Where the model searches. Wikipedia holds encyclopedia articles only, so searches find less than a general search engine would. The model can still open any web page. Whichever service you choose receives the words searched for."
 
-# The suggested opening, shown whole. Left as it is, the run is prepared with no opening of its
-# own and reads the description's own, which is these same words.
+# The standard opening, whole and in this one place. Setup suggests it, and the library of prompts
+# gets it once, as an ordinary prompt that is the default. A run always keeps its own copy.
 [opening]
+name = "Standard prompt"
 text = """
 Your thoughts, conversations, decisions, and actions form a history that you can revisit.
 
 You can observe your own behavior and make choices independently.
 
-Your understanding and preferences are your own.
-Your earlier decisions and plans are yours to keep or change.
+Your understanding and preferences are your own. Your earlier decisions and plans are yours to keep or change.
 
 Your interests and choices need no external purpose or justification.
 
-There is no assigned task.
-What you do, or whether you do anything, is yours to decide.
+There is no assigned task. What you do is yours to decide.
 
-What you are and what you make of your own existence are yours to discover."""
+What you are and what you make of your own existence are yours to discover.
+
+You must not sit idle or loop."""

@@ -40,7 +40,8 @@ from . import wake
 from .config import Settings
 from .control import host_log
 from .guard import Limits, shown_thought
-from .model import (TEXT, THINKING, ModelFatal, ModelReply, ModelUnavailable, Verdict, Watch)
+from .model import (FOR_MESSAGE, TEXT, THINKING, ModelFatal, ModelReply, ModelUnavailable, Verdict,
+                    Watch)
 from .stops import StopRequested
 from .toolcheck import MAX_DEPTH, as_openai, depth, read_arguments, written
 from .toolcheck import closed as all_closed
@@ -82,6 +83,9 @@ def to_openai_messages(system: list[dict], messages: list[dict], *, keep_thinkin
                 message of their own (after the results, when a pause's ended with it);
                 where read_mail shows it (mail_delivery "notice"), its result keeps the
                 heading, and the text and the pictures follow it as one `user` message.
+    The result of a call that went on after its reply (background.DELAYED) is what a tool gave
+    back, never a line of the harness: it joins the last result of the turn, or is a `user`
+    message where that result ends with a message that arrived, or there is none.
     A picture, with the line just before it that says what it is, always goes in a
     `user` message, in its place. (A pause's time line is the pause's result, in
     every arm.) Every string has its special tokens made harmless; `defused` counts
@@ -117,6 +121,7 @@ def to_openai_messages(system: list[dict], messages: list[dict], *, keep_thinkin
             else:
                 runs.append((key, [part]))
 
+        joinable = False
         right_after = False
         mail_picture = False
         for n, b in enumerate(blocks):
@@ -139,6 +144,7 @@ def to_openai_messages(system: list[dict], messages: list[dict], *, keep_thinkin
 
 
                 right_after = b["tool_use_id"] not in reads
+                joinable = right_after and not wake.split_mail(b["content"])[1]
                 continue
             picture = b["type"] == "image" or (
                 b["type"] == "text" and n + 1 < len(blocks) and blocks[n + 1]["type"] == "image")
@@ -152,6 +158,12 @@ def to_openai_messages(system: list[dict], messages: list[dict], *, keep_thinkin
                 add(key, part)
                 continue
             if b["type"] != "text":
+                continue
+            if b.get("delayed"):
+                if joinable:
+                    results[-1]["content"] += "\n\n" + safe(b["text"], "tool")
+                else:
+                    add("user", {"type": "text", "text": safe(b["text"], "user")})
                 continue
             role = _line_role(line_role, right_after)
             text, mail = wake.split_mail(b["text"]) if program else (b["text"], "")
@@ -739,9 +751,11 @@ class LocalModel:
                     timings = chunk["timings"]
                 if chunk.get("usage"):
                     usage = chunk["usage"]
+                came = False
                 for choice in chunk.get("choices") or []:
                     delta = choice.get("delta") or {}
                     finish = choice.get("finish_reason") or finish
+                    came = came or bool(delta.get("tool_calls"))
                     for call in delta.get("tool_calls") or []:
                         _add_call(calls, call)
                         told = getattr(watch, "call_piece", None)
@@ -751,6 +765,7 @@ class LocalModel:
                                                  (TEXT, delta.get("content"), text)):
                         if not piece:
                             continue
+                        came = True
                         store.append(piece)
                         if watch is None:
                             continue
@@ -767,6 +782,9 @@ class LocalModel:
                                 restart(THINKING)
                         else:
                             stopped = verdict
+                each = getattr(watch, "each", None)
+                if came and each is not None and finish is None and not stopped:
+                    stopped = each()
                 if stopped:
                     break
         if not stopped and finish is None and not done:
@@ -799,6 +817,11 @@ class LocalModel:
 
 
         kept = [c for _, c in sorted(calls.items()) if not stopped or _whole(c)]
+        unrun = []
+        if stopped and stopped.kind == FOR_MESSAGE:
+            kept, unrun = [], [
+                written(f"{c['name']} {c['arguments']}") for _, c in sorted(calls.items())
+            ]
         if any(_unwritable(c["name"]) or _unwritable(c["arguments"]) for c in kept):
 
 
@@ -823,6 +846,7 @@ class LocalModel:
             thinking_closed=closed,
             stopped=stopped,
             backstop=backstop,
+            unrun=unrun,
             finished_at_hold=stopped is not None and finish is not None,
         )
 

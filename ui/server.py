@@ -22,6 +22,7 @@ import hashlib
 import hmac
 import html as markup
 import json
+import os
 import re
 import secrets
 import socket
@@ -42,6 +43,7 @@ from harness.approval_session import ApprovalSession
 from harness.backup_places import PlaceUnknown
 from harness.backup_return import ReturnRefused
 from harness.control import host_log
+from harness.mail_files import FilesRefused
 from harness.owner_checkpoints import (
     CheckpointConflict,
     CheckpointError,
@@ -83,10 +85,13 @@ from . import (
     checkpoints,
     copies,
     identity,
+    internet,
     machine,
+    message_files,
     prompts,
     run_choices,
     run_drafts,
+    runs,
     storage,
 )
 from .life import Life, WindowError
@@ -98,18 +103,13 @@ HOST = "127.0.0.1"
 DEFAULT_PORT = 8770
 STATIC = Path(__file__).resolve().parent / "static"
 STATIC_FILES = {
-    "app.js": "text/javascript; charset=utf-8",
-    "flow.js": "text/javascript; charset=utf-8",
+    **{f"{name}.js": "text/javascript; charset=utf-8" for name in access.PAGE_SCRIPTS},
+    "whole.js": "text/javascript; charset=utf-8",
     "theme.js": "text/javascript; charset=utf-8",
-    "notices.js": "text/javascript; charset=utf-8",
     "change.js": "text/javascript; charset=utf-8",
     "connection.js": "text/javascript; charset=utf-8",
-    "access.js": "text/javascript; charset=utf-8",
-    "automation.js": "text/javascript; charset=utf-8",
-    "machine.js": "text/javascript; charset=utf-8",
-    "qr.js": "text/javascript; charset=utf-8",
     "phone.js": "text/javascript; charset=utf-8",
-    "remote.js": "text/javascript; charset=utf-8",
+    "dictation-worklet.js": "text/javascript; charset=utf-8",
     "view.js": "text/javascript; charset=utf-8",
     "style.css": "text/css; charset=utf-8",
 
@@ -139,12 +139,24 @@ FAULT_AGAIN = 3600.0
 APPROVAL_ROUTE = "/api/approval"
 _INTERVENTIONS = {
     "/api/send",
+    "/api/mail/change",
+    "/api/mail/withdraw",
+    "/api/mail/now",
+    "/api/files/begin",
+    "/api/files/piece",
+    "/api/files/drop",
+    "/api/files/forget",
     "/api/pc",
+    internet.ROUTE,
     "/api/power/start",
     ALLOW_ROUTE,
+    runs.START,
+    runs.DELETE,
     run_choices.ROUTE,
     checkpoints.RESTORE_ROUTE,
     checkpoints.DELETE_ROUTE,
+    checkpoints.LOAD_ROUTE,
+    checkpoints.LEFTOVERS_ROUTE,
     APPROVAL_ROUTE,
     application.OFF,
     *automation.SENDS,
@@ -172,7 +184,8 @@ OWNER_POST_LIMITS = {
     run_drafts.PREPARE_ROUTE: run_drafts.BODY_LIMIT,
     run_drafts.OPENING_ROUTE: run_drafts.BODY_LIMIT,
     prompts.ROUTE: prompts.BODY_LIMIT,
-    prompts.HIDE_ROUTE: prompts.BODY_LIMIT,
+    **dict.fromkeys(prompts.CHANGES, prompts.BODY_LIMIT),
+    **dict.fromkeys(runs.WRITES, runs.BODY_LIMIT),
     checkpoints.ROUTE: checkpoints.BODY_LIMIT,
     checkpoints.BRANCH_ROUTE: checkpoints.BODY_LIMIT,
     checkpoints.RESTORE_ROUTE: checkpoints.BODY_LIMIT,
@@ -218,6 +231,8 @@ SAFETY_HEADERS = {
     "Cross-Origin-Resource-Policy": "same-origin",
     "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
 }
+
+LISTENS = SAFETY_HEADERS["Permissions-Policy"].replace("microphone=()", "microphone=(self)")
 
 CLOSED_STYLE = (
     ":root{color-scheme:light dark}body{font:17px/1.5 system-ui,sans-serif;max-width:32em;"
@@ -320,6 +335,7 @@ class WindowServer(ThreadingHTTPServer):
     moves = False
     automation: automation.Automation | None = None
     machine: machine.Machine | None = None
+    runs: runs.Runs | None = None
     _checkpoints: tuple[checkpoints.CheckpointView, Callable[[Handler], bool], Path] | None = None
 
     def __init__(
@@ -353,7 +369,8 @@ class WindowServer(ThreadingHTTPServer):
         self.view_page = access.ViewPage(life)
         self.look_key = secrets.token_urlsafe(32)
         self.opened_ts = time.time()
-        self.started = secrets.token_hex(8)
+        self._start = secrets.token_hex(8)
+        self._files = 0
         self.token = token or secrets.token_urlsafe(32)
         super().__init__((HOST, port), _GuardedHandler if self.transition else Handler)
         bound = self.server_address[0]
@@ -366,6 +383,14 @@ class WindowServer(ThreadingHTTPServer):
         if self.transition:
             self._model_check = threading.Lock()
             self.life._track_command = self.transition.track
+
+    @property
+    def started(self) -> str:
+        """The mark of this start and of the folder with the page's files. Another folder can be
+        put in its place at any time: the pages open then load themselves again."""
+        with suppress(OSError):
+            self._files = STATIC.stat().st_ino
+        return f"{self._start}{self._files:x}"
 
     @property
     def life(self) -> Life:
@@ -530,6 +555,8 @@ class WindowServer(ThreadingHTTPServer):
         """For a host without run choices, after enable_checkpoints. `needed(checkpoint_id)`:
         whether another run needs it. Without either, no checkpoint can be deleted here."""
         self._needed = needed
+        if self._checkpoints:
+            self._checkpoints[0].deletes_with(needed)
 
     def enable_prompt_library(self, directory: Path, authorized: Callable[[Handler], bool]) -> bool:
         """Host opt-in before serving, with a dedicated private folder outside all runs."""
@@ -615,7 +642,7 @@ class WindowServer(ThreadingHTTPServer):
 
     def _close_checkpoints(self) -> None:
         if self._checkpoints:
-            self._checkpoints[0].schedule.close()
+            self._checkpoints[0].close()
         self._checkpoints = self._needed = None
 
     def _owners_run(self) -> bool:
@@ -825,8 +852,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def _caller(self) -> access.Caller:
         """The bridge passes no Sec-Fetch-Site on, and every browser of today sends it to this
-        address: without it the request came by the bridge, or from a program."""
-        entry = "This PC" if self.headers.get("Sec-Fetch-Site") else "Remote entry"
+        address: without it the request came by the bridge, or from a program. The application's
+        entry for added devices names the device."""
+        here = self.headers.get("Sec-Fetch-Site") and not self._from_afar()
+        entry = "This PC" if here else "Remote entry"
         device = access.device_of(self.headers.get("User-Agent", ""))
         if self._view:
             return access.Caller(access.VIEW, self._view.name, entry, device, view=self._view.id)
@@ -942,8 +971,8 @@ class Handler(BaseHTTPRequestHandler):
     def _json(self, value: Any, status: int = 200, extra: Optional[dict[str, str]] = None) -> None:
         self._send(status, to_json(value), "application/json; charset=utf-8", extra)
 
-    def _refuse(self, status: int, why: str) -> None:
-        self._json({"error": why}, status)
+    def _refuse(self, status: int, why: str, **more) -> None:
+        self._json({"error": why, **more}, status)
 
     def _refuse_foreign(self, why: str) -> None:
         """Refused either way. Whoever would see it as a page is told what to do."""
@@ -986,6 +1015,7 @@ class Handler(BaseHTTPRequestHandler):
             *copies.READS,
             *access.READS,
             *automation.READS,
+            *runs.READS,
             machine.ROUTE,
         )
         q = parse_qs(url.query, keep_blank_values=keep_blank)
@@ -1035,12 +1065,15 @@ class Handler(BaseHTTPRequestHandler):
             return self._live(_Query(query))
         if path.startswith(identity.PICTURES):
             return self._picture(path[len(identity.PICTURES) :])
+        if path.startswith(identity.FILES):
+            return self._message_file(path)
         reads = {
             access.VIEW_ROUTE: self._view_status,
             **dict.fromkeys(access.READS, self._access_read),
             **dict.fromkeys(storage.READS, self._storage_request),
             **dict.fromkeys(copies.READS, self._copies_request),
             **dict.fromkeys(automation.READS, self._automation_request),
+            **dict.fromkeys(runs.READS, self._runs_request),
             machine.ROUTE: self._machine_request,
         }
         return reads.get(path, self._get_api)(path, query)
@@ -1153,7 +1186,7 @@ class Handler(BaseHTTPRequestHandler):
                 "draft_options_preview": options,
                 "draft_policy": options and self._policy_selection(choices) is not None,
                 "draft_communication": self._communication() if drafts is not None else (),
-                "run_prepare": preparer is not None and not self._from_afar(),
+                "run_prepare": preparer is not None,
                 "run_library": self.server.run_library(self) is not None,
                 "prompt_library": library is not None,
                 "draft_openings": drafts is not None and library is not None,
@@ -1166,8 +1199,8 @@ class Handler(BaseHTTPRequestHandler):
                 result["app"] = app.info(self.server.life)
             if application.of(self.server.life):
                 result["help"] = True
-            if self._from_afar():
-                result["afar"] = True
+            if device := self._from_afar():
+                result |= {"afar": True, "device": device}
                 if app := application.of(self.server.life):
                     result["app_version"] = app.version
         return self._json(result)
@@ -1220,6 +1253,26 @@ class Handler(BaseHTTPRequestHandler):
             return self._refuse(409, str(error))
         except Exception:
             return self._refuse(503, "Not confirmed. Load the page again to see how it stands.")
+
+    def _runs_request(self, path: str, body: dict) -> None:
+        """The one list of runs. The same for the owner at this PC and on an added device: who has
+        no key of the owner's never comes here."""
+        found = self.server.runs
+        if found is None or not self.server.owner_run(self):
+            return self._refuse(404, "there is nothing here")
+        try:
+            if self.command != "POST":
+                if any(len(values) != 1 for values in body.values()):
+                    raise runs.Refused(400, "Choose one run.")
+                given = {name: values[0] for name, values in body.items()}
+                return self._json(found.read(path, given))
+            return self._json(found.write(path, body), 202 if path == runs.START else 200)
+        except runs.Refused as refused:
+            return self._json(refused.answer, refused.status)
+        except SelectionConflict:
+            return self._refuse(409, runs.CHANGED)
+        except (SelectionError, DraftError, PromptError):
+            return self._refuse(503, "The runs of this program could not be read now. Try again.")
 
     def _approval_session(self) -> ApprovalSession | None:
         server = self.server
@@ -1370,10 +1423,10 @@ class Handler(BaseHTTPRequestHandler):
             if not write and view.branch_directory and (choices := self.server.run_choices(self)):
                 choices.offer_restore(self.server, view, result)
             if not write:
-                result["delete_available"] = not self._from_afar() and bool(
+                result["delete_available"] = bool(
                     self.server._needed or self.server.run_choices(self)
                 )
-            self._json(result, 201 if write else 200)
+            self._json(result, 200 if not write else 202 if "work" in result else 201)
 
     def _checkpoint_change(self, path: str, body: dict) -> None:
         """Rename, delete or schedule. Every reason given here is a fixed sentence."""
@@ -1395,7 +1448,8 @@ class Handler(BaseHTTPRequestHandler):
             )
 
         try:
-            return self._json(view.change(path, body, needed=needed))
+            result = view.change(path, body, needed=needed)
+            return self._json(result, 202 if "work" in result else 200)
         except CheckpointError as error:
             status = next(code for kind, code in _CHECKPOINT_STATUS if isinstance(error, kind))
             return self._refuse(status, str(error))
@@ -1652,8 +1706,7 @@ class Handler(BaseHTTPRequestHandler):
                 draft = store.get(body.get("draft_id"))
                 if not draft or draft.version != version:
                     raise DraftConflict
-            if selected:
-                catalog.current()
+            models = catalog.current() if selected else None
             self.server.preparing.add(self)
             result = run_drafts.prepare(
                 preparer,
@@ -1664,7 +1717,7 @@ class Handler(BaseHTTPRequestHandler):
                     and self.server.run_choices(self) is choices
                     and (library is None or self.server.prompt_library(self) is library)
                     and self.server._catalog is catalog
-                    and (not selected or catalog.current() is catalog.snapshot)
+                    and (not selected or catalog.current() is models)
                     and (current is None or self._policy_selection(choices) == current)
                 ),
             )
@@ -1709,7 +1762,8 @@ class Handler(BaseHTTPRequestHandler):
         ):
             html = html.replace("{{" + mark + "}}", value)
         html = _named(html, markup.escape)
-        self._send(200, html.encode("utf-8"), "text/html; charset=utf-8")
+        extra = {} if self._view else {"Permissions-Policy": LISTENS}
+        self._send(200, html.encode("utf-8"), "text/html; charset=utf-8", extra)
 
     def _worker(self) -> None:
         body = (STATIC / "sw.js").read_text(encoding="utf-8")
@@ -1803,6 +1857,26 @@ class Handler(BaseHTTPRequestHandler):
             return self._refuse(400, "a picture is asked for by item number only")
         data, media = self.server.life.picture(int(item), int(n or 0))
         self._send(200, data, media)
+
+    def _message_file(self, path: str) -> None:
+        """A file that came with a message: a small picture to be shown, or a download."""
+        life = self.server.life
+        try:
+            if path.startswith(message_files.SHOW):
+                file, media = message_files.to_show(life, path[len(message_files.SHOW) :])
+                return self._send(200, file.read_bytes(), media, message_files.LOCKED)
+            file, head = message_files.to_save(life, path[len(message_files.GET) :])
+            source = file.open("rb")
+        except (FilesRefused, OSError) as e:
+            words = str(e) if isinstance(e, FilesRefused) else "The file could not be read."
+            return self._refuse(404, words)
+        with source:
+            size = os.fstat(source.fileno()).st_size
+            self.close_connection = True
+            with suppress(OSError):
+                self._head(200, size, "application/octet-stream", head)
+                while self._serving() and (piece := source.read(message_files.PIECE)):
+                    self.wfile.write(piece)
 
 
 
@@ -1907,6 +1981,7 @@ class Handler(BaseHTTPRequestHandler):
                 ((machine.ROUTE,), self._machine_request),
                 ((application.OFF, application.OFF_PROGRESS), self._application_request),
                 (copies.WRITES, self._copies_request),
+                (runs.WRITES, self._runs_request),
             ):
                 if url.path in writes:
                     return change(url.path, body)
@@ -1934,8 +2009,8 @@ class Handler(BaseHTTPRequestHandler):
             self._choice_request(body)
         elif url.path == prompts.ROUTE:
             self._prompt_request(prompts.save, body)
-        elif url.path == prompts.HIDE_ROUTE:
-            self._prompt_request(prompts.hide, body)
+        elif url.path in prompts.CHANGES:
+            self._prompt_request(prompts.CHANGES[url.path], body)
         elif url.path == run_drafts.OPENING_ROUTE:
             self._opening_request(run_drafts.choose, body)
         elif url.path in (
@@ -1985,16 +2060,19 @@ class Handler(BaseHTTPRequestHandler):
         if route is None:
             return self._refuse(404, "there is nothing here")
         try:
-            if not path.startswith("/api/power/") and self.server.life.db.waiting:
+            at_any_time = path == internet.ROUTE or path.startswith("/api/power/")
+            if not at_any_time and self.server.life.db.waiting:
                 raise WindowError("Start the run first.")
             life = self.server.life
+            if path == "/api/power/start":
+                runs.startable(self.server)
             result = route(life, body)
             if path in identity.ALWAYS:
                 run_id = self.server.identity.known()
                 result = {**result, "run": getattr(life, "name", ""), "run_id": run_id}
             return self._json(result)
         except WindowError as e:
-            return self._refuse(400, str(e))
+            return self._refuse(e.status, str(e), **e.more)
         except Exception as e:
             return self._refuse(500, f"the window could not do that: {type(e).__name__}: {e}")
 
@@ -2042,6 +2120,10 @@ class _GuardedHandler(Handler):
         return self._send(200, body, "text/html; charset=utf-8", {"Set-Cookie": self._cookie()})
 
     def _get_page(self, path, query):
+
+
+        if path in (runs.START, runs.SIZE):
+            return super()._get_page(path, query)
         return self._admit(super()._get_page, path, query)
 
     def _post_body(self):
@@ -2102,6 +2184,7 @@ GET_ROUTES: dict[str, Callable[[Life, _Query], Any]] = {
     "/api/item": lambda life, q: life.item(q.int("id", 0)),
     "/api/search": lambda life, q: life.search_page(q.text("q"), q.groups(), q.int("before")),
     "/api/mail": lambda life, q: life.conversation(q.int("before")),
+    "/api/files": lambda life, _q: {"batches": message_files.begun(life)},
     "/api/notes": lambda life, q: {"versions": life.notes_versions()},
     "/api/notes/text": lambda life, q: life.notes_text(q.int("id", 0)),
     "/api/notes/diff": lambda life, q: {"lines": life.notes_diff(q.int("a", 0), q.int("b", 0))},
@@ -2110,6 +2193,7 @@ GET_ROUTES: dict[str, Callable[[Life, _Query], Any]] = {
     "/api/health": lambda life, q: life.health(),
     "/api/stats": lambda life, q: life.stats(fresh=q.text("fresh") == "1"),
     "/api/hostlog": lambda life, q: {"lines": life.host_log()},
+    internet.ROUTE: lambda life, _q: internet.read(life),
     "/api/egress": lambda life, q: life.egress(
         q.text("host"), paged=q.text("paged") == "1", before=q.text("before")
     ),
@@ -2125,8 +2209,64 @@ GET_ROUTES: dict[str, Callable[[Life, _Query], Any]] = {
 }
 
 
+
+COMMANDS = frozenset(
+    ("/help", "/status", "/stop", "/start", "/find", "/rename", "/save", "/switch", "/new")
+)
+
+
+def _no_command(body: dict) -> None:
+    first = str(body.get("text", "")).split(maxsplit=1)[:1]
+    if first and first[0].lower() in COMMANDS and body.get("as_message") is not True:
+        raise WindowError("This is a command, not a message.", status=409, reason="command")
+
+
 def _send_mail(life: Life, body: dict) -> dict:
-    return life.send(str(body.get("text", "")), _attachment(body), body.get("pictures") or None)
+    _no_command(body)
+    return life.send(str(body.get("text", "")), _attachment(body), body.get("pictures") or None,
+                     message_id=body.get("message_id"), at_once=body.get("now") is True,
+                     files=body.get("files"))
+
+
+def _for_files(act: Callable[[Life, dict], dict]) -> Callable[[Life, dict], dict]:
+    def answer(life: Life, body: dict) -> dict:
+        try:
+            return act(life, body)
+        except FilesRefused as e:
+            status = 409 if e.reason == "at" else 400
+            raise WindowError(str(e), status=status, reason=e.reason, **e.more) from None
+
+    return answer
+
+
+def _piece(life: Life, body: dict) -> dict:
+    try:
+        data = base64.b64decode(str(body.get("data", "")), validate=True)
+    except ValueError:
+        raise FilesRefused("The piece could not be read.") from None
+    return message_files.uploads(life).piece(body.get("batch"), body.get("n"), body.get("at"), data)
+
+
+def _drop_files(life: Life, body: dict) -> dict:
+    numbers = body.get("n")
+    if numbers is not None and type(numbers) is not list:
+        raise FilesRefused("Name the files by their numbers.")
+    return message_files.uploads(life).drop(body.get("batch"), numbers)
+
+
+def _of_waiting(body: dict) -> tuple[str, str]:
+    """Which waiting message, and the mark of the text that the page showed."""
+    name, mark = body.get("file"), body.get("revision")
+    if type(name) is not str or type(mark) is not str:
+        raise WindowError("Name the waiting message and its revision.")
+    return name, mark
+
+
+def _change_mail(life: Life, body: dict) -> dict:
+    if type(body.get("text")) is not str:
+        raise WindowError("Write the message as text.")
+    _no_command(body)
+    return life.change_mail(*_of_waiting(body), body["text"])
 
 
 def _attachment(body: dict) -> Optional[dict]:
@@ -2146,12 +2286,27 @@ def _pc(life: Life, body: dict) -> dict:
     return life.set_pc(body["on"])
 
 
+def _start(life: Life, _body: dict) -> dict:
+    app = application.of(life)
+    return app.launch(life.power_start) if app else life.power_start()
+
+
 POST_ROUTES: dict[str, Callable[[Life, dict], Any]] = {
     "/api/send": _send_mail,
+    "/api/files/begin": _for_files(
+        lambda life, body: message_files.uploads(life).begin(body.get("batch"), body.get("files"))
+    ),
+    "/api/files/piece": _for_files(_piece),
+    "/api/files/drop": _for_files(_drop_files),
+    "/api/files/forget": _for_files(message_files.forget),
     "/api/compose": _compose,
+    "/api/mail/change": _change_mail,
+    "/api/mail/withdraw": lambda life, body: life.withdraw_mail(*_of_waiting(body)),
+    "/api/mail/now": lambda life, body: life.deliver_now(*_of_waiting(body)),
     "/api/mail/read": lambda life, body: {"marked": life.mark_seen(body.get("items"))},
     "/api/pc": _pc,
-    "/api/power/start": lambda life, body: life.power_start(),
+    internet.ROUTE: internet.change,
+    "/api/power/start": _start,
     STOP_MODEL: lambda life, _body: life.stop_model(),
     "/api/power/stop": lambda life, body: life.power_stop(body.get("machine") is True),
     "/api/power/emergency": lambda life, body: life.power_emergency(),

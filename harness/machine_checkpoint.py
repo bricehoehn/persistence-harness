@@ -10,11 +10,11 @@ import hashlib
 import re
 import secrets
 from collections.abc import Callable
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import KW_ONLY, dataclass
 from pathlib import Path
 
-from . import place, power, run_disks, startwindow
+from . import disk_image, place, power, run_disks, startwindow
 from .config import Settings
 from .control import EMERGENCY_FILE, GENERATION_FILE
 from .fixture_targets import direct
@@ -27,6 +27,9 @@ from .owner_checkpoints import (
     _private,
 )
 from .run_library import _identity
+
+
+_NOT_HERE = "The computer of this run cannot be taken back here. Nothing was changed."
 
 
 def _require(ok):
@@ -106,7 +109,7 @@ def _no_processes(s, vm):
     _require(not _held(s.lock_path))
     _require(power._machine_processes(vm).absent)
     _require(power.supervisor_absent(vm))
-    _require(power._vm_processes(vm) == [])
+    _require(power.way_out_absent(vm))
 
 
 def _settings_of(life, machine):
@@ -138,6 +141,8 @@ class MachineCheckpoint:
 
     Where each run has a disk of its own (run_disks), the disk is known only once it is reserved:
     this run's is brought into the slot first, and no snapshot is ever taken of another run's.
+    `image`: the machine's qemu-img. Only with it, and only where each run has a disk of its own,
+    can a snapshot be gone back to or deleted here.
     """
 
     life: Path
@@ -148,6 +153,7 @@ class MachineCheckpoint:
     stopped: Callable[[Path, Path, Path, Path], bool]
     capture: Callable[[Path, str], bool]
     verify: Callable[[Path, str], bool]
+    image: disk_image.QemuImg | None = None
 
     def __post_init__(self):
         life, machine, scripts, disk = self.life, self.machine, self.scripts, self.disk
@@ -162,6 +168,7 @@ class MachineCheckpoint:
             self._separate = run_disks.separate(machine)
             self._binding = self._registration()
             self._vm = power.VmPaths.at(machine)
+            self._held = None
             _route_settings(life, machine, scripts)
 
     def _registration(self):
@@ -239,7 +246,8 @@ class MachineCheckpoint:
         _require(self._stamp(self.life) == stamp and self._registration() == self._binding)
 
     @contextmanager
-    def __call__(self, life: Path):
+    def _reserved(self, life):
+        """Until the block ends: the machine off, no start of it, this run's disk in the slot."""
         with ExitStack() as reservation:
             with _private():
                 _require(life == self.life and self._registration() == self._binding)
@@ -249,6 +257,12 @@ class MachineCheckpoint:
                     raise CheckpointConflict("The machine is busy.")
                 disk = self._reserve()
                 self._confirm(stamp, disk)
+            yield stamp, disk
+
+    @contextmanager
+    def __call__(self, life: Path):
+        with self._reserved(life) as (stamp, disk):
+            with _private():
                 name = "checkpoint-" + secrets.token_hex(16)
                 _require(self.capture(self.disk, name))
                 _require(self._stamp(life) == stamp and self._registration() == self._binding)
@@ -262,7 +276,94 @@ class MachineCheckpoint:
                     _require(self.verify(self.disk, name))
                     return self._stamp(life) == stamp and self._registration() == self._binding
 
+            def dropped():
+                _require(active)
+                if self.image is not None:
+                    self.image.drop(name, self.disk)
+
             try:
-                yield VerifiedSnapshot(name, self.scripts, verified)
+                yield VerifiedSnapshot(name, self.scripts, verified, dropped)
             finally:
                 active = False
+
+
+
+    @property
+    def goes_back(self) -> bool:
+        return self.image is not None and self._separate
+
+    def is_its_own(self) -> bool:
+        """Whether this run's disk is the one in the machine."""
+        return run_disks.not_mine(self.machine, self.life) == ""
+
+    def snapshots(self) -> dict[str, disk_image.Snapshot] | None:
+        """Those in this run's disk, wherever it is now. None: not known now. Only looks."""
+        try:
+            return disk_image.snapshots(run_disks.disk_of(self.machine, self.life))
+        except (disk_image.ImageError, run_disks.DiskError):
+            return None
+
+    def held_by(self) -> tuple[dict[str, int], int] | None:
+        """disk_image.held_by for this run's disk while nothing writes it, else None."""
+        try:
+            path = run_disks.disk_of(self.machine, self.life)
+            info = path.stat()
+            now = path, info.st_size, info.st_mtime_ns
+            if self._held is None or self._held[0] != now:
+                if path == self.disk and not power._machine_processes(self._vm).absent:
+                    return None
+                self._held = now, disk_image.held_by(path)
+            return self._held[1]
+        except (OSError, disk_image.ImageError, run_disks.DiskError):
+            return None
+
+    def drop(self, names: list[str]) -> None:
+        """Delete these snapshots from this run's disk. One that is not there counts as deleted."""
+        if not self.goes_back:
+            raise CheckpointUnavailable(_NOT_HERE)
+        with self._reserved(self.life):
+            with _private():
+                there = self.snapshots()
+                if there is None:
+                    raise CheckpointUnavailable("The disk of the run's computer could not be read.")
+                try:
+                    for name in names:
+                        if name in there:
+                            self.image.drop(name, self.disk)
+                except disk_image.ImageError as error:
+                    raise CheckpointUnavailable(str(error)) from None
+
+    @contextmanager
+    def beside(self, life: Path, name: str, say, called_off):
+        """Lays a copy of this run's disk, as it was at that snapshot, ready beside it, checked. It
+        has every snapshot that the disk has. The machine cannot be started until the block ends."""
+        if not self.goes_back:
+            raise CheckpointUnavailable(_NOT_HERE)
+        with self._reserved(life):
+            with _private():
+                try:
+                    ready = run_disks.copy_beside(self.machine, life, say, called_off)
+                    say("Taking the computer's disk back to that moment")
+                    self.image.go_to(name, ready)
+                    say("Checking the computer's disk")
+                    if not self.image.sound(ready, mend=True) or (
+                        disk_image.snapshots(ready).keys() != disk_image.snapshots(self.disk).keys()
+                    ):
+                        raise CheckpointUnavailable(
+                            "The disk of the run's computer is damaged in this checkpoint. "
+                            "Nothing was changed."
+                        )
+                    disk_image.flushed(ready)
+                except (run_disks.DiskError, disk_image.ImageError) as error:
+                    raise CheckpointUnavailable(f"{error} Nothing was changed.") from None
+            yield lambda: run_disks.take_beside(self._vm, self.life, locked=True)
+
+    def clear_beside(self) -> None:
+        """A copy that was not used, or is left of a break."""
+        with suppress(OSError, run_disks.DiskError):
+            run_disks.clear_beside(self.machine, self.life)
+
+    def take_beside(self) -> bool:
+        """At the next opening after a break: the copy of `beside` in place of the disk. False: the
+        machine is on or being started, so not now."""
+        return run_disks.take_beside(self._vm, self.life)

@@ -11,11 +11,15 @@ if ($info.id -notmatch '^[A-Za-z0-9][A-Za-z0-9.-]{0,99}$') { throw "product.json
 $publisher = [string]$info.publisher
 if ($publisher -match '["\\{}\x00-\x1f]') { throw "product.json: 'publisher' may hold no quotes, backslashes or braces" }
 if ($info.version -notmatch '^\d+\.\d+\.\d+$') { throw "product.json: 'version' must be like 1.0.0" }
-# Updates exist only with both an address and the maker's public key (see app/release/sign.ps1); a second key may stand ready.
+# Updates exist only with an address, update.json of the newest release of the product's page, AND the maker's public
+# key: no text without its signature counts (see app/release/sign.ps1). A second key may stand ready.
 $update = [string]$info.update_address
 $keys = @($info.update_keys | Where-Object { $_ })
-if ([bool]$update -ne [bool]$keys.Count) { throw "product.json: 'update_address' and 'update_keys' go together, or both are left out" }
+if ([bool]$keys.Count -ne [bool]$update) { throw "product.json: 'update_address' and 'update_keys' only together: an update without a signature is never believed" }
 if ($update -and $update -notmatch $(if ($Check) { '^(https|http://127\.0\.0\.1:\d+/)[!-~]*$' } else { '^https://[A-Za-z0-9.-]+(:\d+)?/[A-Za-z0-9/_.~%+-]+$' })) { throw "product.json: 'update_address' must be a plain https address" }
+# An installer is loaded from a release of the same page, and from nowhere else.
+$from = $update -creplace '/releases/latest/download/[A-Za-z0-9._-]+$', '/releases/download/'
+if ($update -and $from -ceq $update) { throw "product.json: 'update_address' must end with /releases/latest/download/<file>" }
 if ($keys.Count -gt 2) { throw "product.json: at most two 'update_keys'" }
 foreach ($key in $keys) {
     if ($key -notmatch '^[A-Za-z0-9+/]{512}$' -or [Convert]::FromBase64String($key)[0] -lt 128) { throw "product.json: an update key is the modulus of an RSA key of 3072 bits, in base64" }
@@ -38,7 +42,7 @@ using System.Runtime.Versioning;
 internal static class Product
 {
     public const string Name = "$($info.name)", Id = "$($info.id)", Version = "$($info.version)";
-    public const string UpdateAddress = "$update", UpdateKey = "$($keys[0])", SecondUpdateKey = "$($keys[1])";
+    public const string UpdateAddress = "$update", UpdateFrom = "$from", UpdateKey = "$($keys[0])", SecondUpdateKey = "$($keys[1])";
 }
 "@
 $made = Join-Path $work 'Product.cs'

@@ -1,4 +1,4 @@
-// Settings, Remote Access: the page on the owner's other devices, through Tailscale Serve. Only at the PC;
+// Settings, Devices: the page on the owner's other devices, through Tailscale Serve;
 // app/remote.py does it and says how it stands. While something is under way the open page asks every two
 // seconds, otherwise only when it is opened or something is pressed.
 "use strict";
@@ -77,19 +77,21 @@ async function remotePage() {
     if (busy) timer = setTimeout(() => { if (page.isConnected) check(); }, 2000);
   }
   show(await api(REMOTE, 60000));
-  page.append(el("button", { type: "button", class: "quiet", text: "Back to Settings", onclick: () => openDrawer("settings") }), shown, said);
+  page.append(shown, said);
   return [page];
 }
 
 function remoteLink(href, text) { return el("a", { class: "button", href, target: "_blank", rel: "noopener noreferrer", text }); }
 
 function remoteNodes(now, check) {
-  const button = (text, act, attrs) => el("button", { type: "button", text, onclick: () => check(act), ...attrs });
+  const button = (text, act, attrs) => el("button", { type: "button", text, onclick: async () => {
+    if (act === "off" && S.info.afar && !await askFirst("Switch off remote access? It closes the page on this device too. Only at the PC can it be switched on again.", "Switch off")) return;
+    check(act);
+  }, ...attrs });
   const [title, words] = REMOTE_STATES[now.state] || REMOTE_STATES.not_known;
   const problem = now.problem, kind = problem && (problem.kind === "tailscale" ? null : problem.kind);
   const nodes = [el("h3", {}, "Remote Access", infoButton("remote access", "Opens this page on your own phone, tablet or laptop. The way there is private and encrypted, " +
-    "through your Tailscale network. A new device also has to be added here before it can see anything. Switching, preparing and trashing runs, private exports, " +
-    "deleting checkpoints and everything on this page can only be done at this PC.")),
+    "through your Tailscale network. A new device asks first, and sees nothing until you allow it.")),
   el("p", { id: "remote-state" }, el("strong", { text: title }))];
   if (words) nodes.push(el("p", { text: words }));
   if (kind) nodes.push(el("p", { class: "problem", text: REMOTE_PROBLEMS[kind] || REMOTE_PROBLEMS.failed }));
@@ -119,7 +121,7 @@ function remoteBefore(now, check) {
   return [el("p", {}, "This will be the address: ", el("strong", { id: "remote-address", text: now.address })),
     el("ul", {},
       el("li", { text: `The name of this PC in Tailscale, "${now.name}", goes into a public list of certificates, together with the name of your network. Anyone can read that list. If you do not want this, change the name in Tailscale first.` }),
-      el("li", { text: "Only devices in your Tailscale network, and people you shared this PC with there, can reach the address. They see nothing until you add them here." }),
+      el("li", { text: "Only devices in your Tailscale network, and people you shared this PC with there, can reach the address. They see nothing until you allow them here." }),
       ...(now.address.endsWith(":8443") ? [el("li", { text: "Something else is served at the ordinary address of this PC. A browser sends it the key of your device, too. Switch on only if you trust it." })] : []),
       el("li", { text: "When this program is closed, the address is taken away. It comes back at the next start." })),
     el("div", { class: "row" }, el("button", { type: "button", id: "remote-on", class: "primary", text: "Switch on", onclick: () => check("on", { address: now.address }) }))];
@@ -138,16 +140,15 @@ function remoteOn(now, button) {
   return nodes;
 }
 
-// ---- the devices that were added (app/devices.py)
+// ---- the devices that were added (app/devices.py): each can do everything that can be done at the PC
 
 const DEVICES = "/api/devices";
-const DEVICE_ROLES = { owner: "Can do what you can, except what only this PC may", "view-only": "Only looks" };
 
 // `address`: where a new device goes, or false while remote access is off. While a code is open, the list is read
 // again every two seconds, to see the device come.
 async function remoteDevices(box, address) {
-  const list = el("ul", { class: "event-list" }), adding = el("div", { id: "device-adding" }), said = el("div", { id: "device-said", role: "status" });
-  let timer = 0, last = "";
+  const list = el("ul", { id: "device-list", class: "event-list" }), adding = el("div", { id: "device-adding" }), said = el("div", { id: "device-said", role: "status" });
+  let timer = 0, last = "", listed = "", looks = 0;
   async function get(act, body) {
     clearTimeout(timer);
     try {
@@ -158,33 +159,40 @@ async function remoteDevices(box, address) {
     } catch (e) { sayAt(said, e.status ? e.message : "No answer from the PC. Open this page again.", true); return false; }
   }
   function show(now) {
-    list.replaceChildren(...now.devices.map((device) => deviceRow(device, now.now, get, said)));
-    if (!now.devices.length) list.append(el("li", { class: "muted", text: "None. Only this PC can open the page." }));
+    // (only when it is another one: a question open in it stays)
+    const rows = JSON.stringify(now.devices.map(({ last: _, ...device }) => device));
+    if (rows !== listed) {
+      list.replaceChildren(...now.devices.map((device) => deviceRow(device, now.now, get, said)));
+      if (!now.devices.length) list.append(el("li", { class: "muted", text: "No devices yet." }));
+    }
+    listed = rows;
     const key = JSON.stringify([now.offer?.code, now.added]);
     if (key !== last) {
       const held = adding.contains(document.activeElement);
-      adding.replaceChildren(...(now.offer && address ? deviceCode(now.offer, address, get) : address ? deviceForm(get) : []));
+      adding.replaceChildren(...(!address ? [] : now.offer ? deviceCode(now.offer, address, get) : deviceAdd(get)));
       if (held) adding.querySelector("button")?.focus();
-      if (now.added) sayAt(said, `${now.added} was added.`);
+      if (now.added && last) sayAt(said, `${now.added} was added.`);
     }
     last = key;
-    if (now.offer) timer = setTimeout(() => { if (box.isConnected) get(); }, 2000);
+    if (now.offer || looks-- > 0) timer = setTimeout(() => { if (box.isConnected) get(); }, 2000);
   }
-  box.replaceChildren(el("h3", {}, "Devices", infoButton("devices", "Each device was added with a code from this PC and has a key of its own. The key stays in that browser, and a home screen app on an iPhone or iPad has one apart. " +
+  box.replaceChildren(el("h3", {}, "Devices", infoButton("devices", "Each of them can do everything you can do at the PC. It has a key of its own, which stays in that browser; an app on the home screen can have one apart. " +
     "Remove shuts a device out at once, also a page that is open there. A lost device: remove it here, and in Tailscale too.")), list, adding, said);
+  box.read = () => { looks = 15; return get(); };                       // (one was let in, here or elsewhere: it comes a moment later)
   await get();
 }
 
 function deviceRow(device, now, get, said) {
   const remove = el("button", { type: "button", class: "small-button", "aria-label": `Remove ${device.name}`, text: "Remove" });
-  const row = el("li", {}, el("div", { class: "access-row" }, el("div", {}, el("strong", { text: device.name }),
-    el("div", { class: "small muted", text: [device.role === "owner" ? "Owner" : "View-only", device.kind, `last here ${span(Math.max(0, now - device.last))} ago`].join(" · ") })), remove));
+  const row = el("li", {}, el("div", { class: "access-row" }, el("div", {}, el("strong", { text: `${device.name}${device.here ? " (this device)" : ""}` }),
+    el("div", { class: "small muted", text: [device.kind, device.icon && "also as an app", device.here ? "in use now" : `last here ${span(Math.max(0, now - device.last))} ago`].filter(Boolean).join(" · ") })), remove));
   remove.addEventListener("click", () => {
     const close = () => { box.remove(); remove.disabled = false; remove.focus(); };
     const cancel = el("button", { type: "button", text: "Cancel", onclick: close });
     const box = el("div", { class: "checkpoint-ask", role: "group", "aria-label": `Remove ${device.name}?`, onkeydown: onEscape(close) },
-      el("strong", { text: `Remove ${device.name}?` }), el("div", { text: "It is shut out at once. To let it in again it needs a new code." }),
-      el("div", { class: "row" }, cancel, el("button", { type: "button", class: "danger", text: "Remove", onclick: async () => {
+      el("strong", { text: `Remove ${device.name}?` }), el("div", { text: device.here ? "This is the device in your hands: the page closes here at once. To come back it has to ask again." : "It is shut out at once. To come back it has to ask again." }),
+      el("div", { class: "row" }, cancel, el("button", { type: "button", class: "danger", text: "Remove", onclick: async (e) => {
+        e.currentTarget.disabled = true;
         if (await get("remove", { id: device.id })) sayAt(said, `${device.name} was removed.`);
       } })));
     remove.disabled = true;
@@ -194,25 +202,54 @@ function deviceRow(device, now, get, said) {
   return row;
 }
 
-function deviceForm(get) {
-  const role = el("select", { id: "device-role", onchange: () => { seen.hidden = role.value === "owner"; } },
-    ...Object.entries(DEVICE_ROLES).map(([value, text]) => el("option", { value, text })));
-  const activity = el("input", { id: "device-activity", type: "checkbox", role: "switch" });
-  const seen = setting(el("span", { class: "with-info" }, el("label", { for: "device-activity", text: "Show activity" }),
-    infoButton("show activity", "The latest thoughts and what kind of action followed. Thoughts can quote messages or anything else the model reads, private things too. Off: only the status is shown.")), activity);
-  seen.hidden = true;
-  return [setting(el("label", { for: "device-role", text: "The new device" }), role), seen,
-    el("div", { class: "row" }, el("button", { type: "button", id: "device-add", class: "primary", text: "Add a device",
-      onclick: () => get("add", { role: role.value, activity: role.value !== "owner" && activity.checked }) }))];
-}
+const deviceAdd = (get) => [el("p", { class: "small muted", text: "On the new device, switch on Tailscale with your account and open the address above. It asks here, and you press Allow." }),
+  el("div", { class: "row" }, el("button", { type: "button", id: "device-add", text: "Use a QR code", onclick: () => get("add") }))];
 
+// The square and the link beside it are the same: the code stands behind the "#", which no browser sends anywhere.
+// Both go with the code. The link is shown and copied only: it is not kept, and not in any record.
 function deviceCode(offer, address, get) {
-  const shown = `${offer.code.slice(0, 4)}-${offer.code.slice(4)}`;
-  const picture = qrPicture(`${address}/#add=${offer.code}`, "QR code with the address and the code");
+  const shown = `${offer.code.slice(0, 4)}-${offer.code.slice(4)}`, link = `${address}/#add=${offer.code}`;
+  const picture = qrPicture(link, "QR code with the link");
   return [el("div", { class: "checkpoint-ask", role: "group", "aria-label": "Add a device" },
     el("strong", { text: "On the new device" }),
-    el("div", { text: `${picture ? "Scan this with its camera, or open" : "Open"} the address above there and type this code. Tailscale has to be on there, with your account.` }),
-    el("div", { class: "device-code" }, picture, el("output", { id: "device-code", text: shown })),
+    el("div", { text: `${picture ? "Scan the square with its camera, or open this link there." : "Open this link there."} Tailscale has to be on there, with your account.` }),
+    el("div", { class: "device-code" }, picture, el("div", { class: "device-ways" }, copyLine(link, "the link for the new device", "Copy link"),
+      el("div", {}, el("div", { class: "small muted", text: "Or open the address above there and type this code:" }), el("output", { id: "device-code", text: shown })))),
     el("div", { class: "small muted", text: `It works once, until ${new Date(Date.now() + offer.seconds * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}. Five wrong tries end it.` }),
     el("div", { class: "row" }, el("button", { type: "button", text: "Cancel", onclick: () => get("cancel") })))];
+}
+
+// A new device that asks to be let in. `answer(act, {id})`: true once the PC has it. (Its name is foreign text.)
+function askNode(ask, answer) {
+  const decide = (act) => async () => { for (const button of buttons) button.disabled = true; if (!await answer(act, { id: ask.id })) for (const button of buttons) button.disabled = false; };
+  const buttons = [el("button", { type: "button", class: "small-button", text: "No", "aria-label": `Do not allow ${ask.name}`, onclick: decide("refuse") }),
+    el("button", { type: "button", class: "small-button primary", text: "Allow", "aria-label": `Allow ${ask.name}`, onclick: decide("allow") })];
+  return el("div", { class: "facts device-ask", role: "group", "aria-label": `${ask.name} wants to connect` }, el("div", {}, el("strong", { text: `${ask.name} wants to connect` }),
+    el("div", { text: `It shows the number ${ask.number}. It can then do everything you can do here.` }),
+    el("div", { class: "small muted", text: ask.named_by === "tailscale" ? ask.kind : `${ask.kind} · name not confirmed by Tailscale` })), el("div", { class: "row" }, ...buttons));
+}
+
+// That question stands on every open page of the owner, wherever he is in it. The program is asked while the page is
+// seen, which also tells it that this device needs no notification just then.
+const ASKS_MS = 3000;
+function followAsks() {
+  const box = $("device-wants");
+  let last = "";
+  function show(asking) {
+    const key = JSON.stringify(asking.map(({ seconds: _, ...ask }) => ask));
+    if (key === last) return;
+    last = key;
+    document.getElementById("remote-devices")?.read?.();
+    box.replaceChildren(...asking.map((ask) => askNode(ask, answer)));
+    box.hidden = !asking.length;
+  }
+  async function answer(act, body) {
+    try { show((await post(`${DEVICES}/${act}`, body, 20000)).asking); return true; }
+    catch (e) { last = ""; box.append(el("div", { class: "problem", text: e.status ? e.message : "No answer from the PC. Try again." })); return false; }
+  }
+  (async function look() {
+    if (S.left) return;
+    if (!document.hidden && !S.shut) try { show((await api("/api/app/now", 10000)).asking); } catch (e) { if (e.status === 404) return; }
+    setTimeout(look, ASKS_MS);
+  })();
 }

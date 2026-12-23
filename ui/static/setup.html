@@ -15,15 +15,12 @@
 <script src="/static/setup.js" defer></script>
 </head>
 <body class="setup">
-<header id="head">
-  <div class="head-line"><strong id="product"></strong><span id="step-count" class="muted"></span><button type="button" id="help-open">Help</button></div>
-  <progress id="step-bar" max="1" value="0" aria-label="Steps done"></progress>
-</header>
-<div id="status" role="status" hidden><span id="status-text"></span><button type="button" id="status-show">Show</button></div>
+<header id="head"><strong id="product"></strong><button type="button" id="help-open" class="quiet">Help</button></header>
+<p id="status" role="status" hidden><span id="status-text"></span></p>
 <main id="screen"><p class="muted">Loading...</p></main>
 <dialog id="reader" aria-labelledby="reader-title">
   <h2 id="reader-title" tabindex="-1"></h2>
-  <div id="reader-text"></div>
+  <div id="reader-text" class="help"></div>
   <form method="dialog"><button class="primary">Close</button></form>
 </dialog>
 <dialog id="help-box" aria-label="Help">

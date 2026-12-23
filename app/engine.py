@@ -167,7 +167,7 @@ def room(files: list[Path], look=_free_now, running=power.processes_named) -> No
     for name in ENGINES:
         if running(name):
             raise EngineBusy(f"{name} is running.")
-    free, card = look()
+    free, card = look() if files else (None, 0)
     if free is None:
         return
     have = (free + card) * hardware.GB

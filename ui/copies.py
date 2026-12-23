@@ -173,5 +173,11 @@ class Copies:
             raise CopiesRefused(
                 "The run was made, but it could not be put into the list of runs."
             ) from None
-        said = {"run_id": made.run_id, "name": name, "day": made.day, "left_out": made.left_out}
+        said = {
+            "run_id": made.run_id,
+            "name": name,
+            "day": made.day,
+            "left_out": made.left_out,
+            "internet": made.internet,
+        }
         return {**self.look(), "made": said}

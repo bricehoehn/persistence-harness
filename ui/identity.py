@@ -2,9 +2,9 @@
 
 A page left open can outlive its run: the viewer is changed to another run, or a folder is used
 anew. So every answer names the run (RUN_HEADER, NAME_HEADER) and the start of the viewer
-(START_HEADER: a page's key, and the files it was made of, are of one start), and every request that
-changes something, is repeated all the time or fetches a picture names the run its page was loaded
-with. A request for another run is refused before it does anything.
+(START_HEADER: a page's key is of one start, and the mark says of which files the page was made),
+and every request that changes something, is repeated all the time or fetches a picture names the
+run its page was loaded with. A request for another run is refused before it does anything.
 
 The run's name here is opaque: a digest of the folder (its path and the file system's own number for
 it), then, once the archive has begun, one of its first item. It is the same after a restart of the
@@ -32,6 +32,7 @@ READS = frozenset(
     )
 )
 PICTURES = "/api/picture/"
+FILES = ("/api/files/get/", "/api/files/show/")
 ALWAYS = STOPS | PROGRESS
 
 FROM_BEFORE = (
@@ -46,7 +47,7 @@ def _digest(*parts) -> str:
 
 
 def bound_read(path: str) -> bool:
-    return path in READS or path.startswith(PICTURES)
+    return path in READS or path.startswith((PICTURES, *FILES))
 
 
 class RunIdentity:

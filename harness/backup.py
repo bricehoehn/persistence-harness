@@ -53,7 +53,7 @@ from itertools import islice
 from pathlib import Path
 from typing import Any, Optional
 
-from . import backup_places
+from . import backup_places, internet_switch
 from .config import Settings, _apart
 from .control import host_log, one_log_line, write_alert
 from .life_folder import (
@@ -520,6 +520,8 @@ def keep_settings(s: Settings, placed: backup_places.Placed) -> None:
     for path in (run / OPENING_FILE, *(s.data_dir / name for name in END_FILES)):
         if path.is_file():
             files[path.name] = path.read_bytes()
+    if s.world == "vm" and (internet := internet_switch.kept(run)):
+        files[internet_switch.RECORD] = internet
     about = {
         "name": placed.name,
         "sha256": {name: hashlib.sha256(data).hexdigest() for name, data in files.items()},

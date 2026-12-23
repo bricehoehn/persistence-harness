@@ -11,12 +11,15 @@ A request gets further only if all of this holds, and no header is believed befo
     is refused with our mark, by which "Test" sees that the whole way works;
   - it asks for exactly this address, and nothing says that it comes from another website.
 Whoever fails is told nothing. After that it depends on the device:
-  - one that was not added sees the page for giving a code, and nothing else. Only a few of them
-    are answered at a time, and not for long, so that a stop from an added one always has room;
-  - one that was added gets what AFAR names for its role. What stands in PC_ONLY, or nowhere, is
-    refused, and what changes something needs this address as its origin and the key of the page.
-Nothing of the caller's own headers about sites, Tailscale or a proxy is passed on, so the page
-server never takes it for a request made at the PC."""
+  - one that was not added sees the page for asking, or for giving a code, and nothing else. Only a
+    few of them are answered at a time, and not for long, so that a stop from an added one always
+    has room;
+  - one that was added has full control, as the window at this PC, without exception: the owner
+    decided so. So there is no list of routes here: its requests go through the very table of the local entry (Handler._find: ui/access.py and what the host answers). A new
+    route is put there and nowhere else. Only the window's own requests under /host/ are refused.
+    What changes something needs this address as its origin and the key of the page.
+Nothing of the caller's own headers about Tailscale or a proxy is passed on. That a request comes
+from the page itself is looked at here; the page server is told so, and which device it was."""
 
 import contextlib
 import ctypes
@@ -37,12 +40,13 @@ from ui import access
 from ui.application import DEVICE_HEADER
 
 from . import devices as devices_
-from . import howto, own, remote
-from .front import HTML, OWN, PASS_UP, WAITING, Front, Handler, _connected_by
+from . import remote
+from .front import HTML, OWN, Front, Handler, _connected_by
 
 COOKIE = "__Host-app_device"
 COOKIE_SECONDS = 400 * 86400
-PAIR = "/api/pair"
+TICKET = "__Host-app_ask"
+PAIR, ASK = "/api/pair", "/api/pair/ask"
 WHO_SECONDS, WHO_AGAIN = 30.0, 2.0
 SERVICE_SECONDS, SERVICE_AGAIN = 10.0, 1.0
 BODY_SECONDS = 600.0
@@ -60,16 +64,19 @@ UNKNOWN = {
     "/static/theme.js": (SHARED / "theme.js", JS),
     "/static/style.css": (SHARED / "style.css", CSS),
 }
-REMOVED = "This device is not added on the PC, or it was removed there. Load this page again."
+REMOVED = "This device is not added, or it was removed. Load this page again."
 UNREAD = "The list of devices on the PC could not be read. Try again in a moment."
-AT_THE_PC = "This can only be done at the PC."
 ELSEWHERE = (
     "Open this page yourself",
     "It does not open from a link on another website. Type its address, or use your bookmark.",
 )
 OTHER_SITE = "from another website"
-NOT_SET_UP = "Setup is open at the PC. The page comes when that is finished."
 THIS_PC = "from this PC itself"
+USE_THE_WINDOW = (
+    "This address is for your other devices",
+    "On this PC, use the program's window. If it is closed, click the program's icon beside the "
+    "clock, or open it from the Start menu.",
+)
 
 
 
@@ -78,75 +85,6 @@ ENDED = {
     "Clear-Site-Data": '"cache", "storage"',
     "Set-Cookie": f"{COOKIE}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Strict",
 }
-
-
-def _paths(text: str) -> frozenset[str]:
-    return frozenset(text.split())
-
-
-
-AFAR = {
-    "GET": _paths(
-        """
-        / /static/access.js /static/app.js /static/automation.js /static/change.js
-        /static/connection.js /static/flow.js /static/machine.js /static/notices.js
-        /static/phone.js /static/app.webmanifest /static/view.webmanifest /static/icon-180.png
-        /static/icon-192.png /static/icon-512.png /static/icon-maskable.png /sw.js
-        /static/qr.js /static/remote.js /static/style.css /static/theme.js /static/view.js
-        /api/access /api/access/history /api/alarms /api/alerts
-        /api/automation /api/away /api/backups /api/bookmarks /api/bookmarks/items
-        /api/checkpoints /api/contexts /api/contexts/handover /api/diagnostics
-        /api/diagnostics/runs /api/diagnostics/setups /api/draft-opening /api/egress
-        /api/health /api/hostlog /api/item /api/items /api/journal /api/life /api/live
-        /api/machine /api/mail /api/notes /api/notes/diff /api/notes/text /api/picture/
-        /api/poll /api/prompts /api/run-drafts /api/run-library /api/screen /api/search
-        /api/stats /api/stop-work /api/storage /api/timeline /api/timeline/since /api/view
-        """
-    ),
-    "POST": _paths(
-        """
-        /api/access/end /api/automation/cancel /api/automation/change /api/automation/checks
-        /api/automation/create /api/backups/verify /api/bookmarks /api/bookmarks/remove
-        /api/checkpoints /api/checkpoints/branch /api/checkpoints/rename
-        /api/checkpoints/schedule /api/compose /api/draft-opening
-        /api/mail/read /api/pc /api/power/emergency
-        /api/power/emergency-progress /api/power/start /api/power/start-progress /api/run/allow-start
-        /api/power/stop /api/power/stop-model /api/power/stop-progress /api/prompts
-        /api/prompts/hide /api/run-drafts /api/send
-        """
-    ),
-}
-
-
-
-PC_ONLY = {
-    "GET": _paths(
-        """
-        /api/app/backups
-        /api/approval /api/draft-options /api/draft-policy /api/model-preferences /api/models
-        /api/private-export /api/run-choices /api/run-metadata /api/run-trash
-        """
-    ),
-    "POST": _paths(
-        """
-        /api/access/create /api/access/history/clear /api/app/backups
-        /api/app/backups/return /api/app/backups/run /api/app/machine-off
-        /api/app/machine-off-progress /api/approval /api/checkpoints/delete
-        /api/checkpoints/restore /api/draft-model /api/draft-options
-        /api/draft-options/preview /api/draft-policy /api/machine /api/model-check
-        /api/model-preferences /api/observation
-        /api/run-choices /api/run-copy /api/run-metadata /api/run-prepare /api/run-trash
-        """
-    ),
-}
-HERE_ONLY = (
-    devices_.ROUTES | remote.ROUTES | own.ROUTES
-)
-
-
-def allowed(role: str, method: str, path: str) -> bool:
-    known = "/api/picture/" if path.startswith("/api/picture/") else path
-    return known in AFAR.get(method, ()) and access.may(role, path)
 
 
 
@@ -310,7 +248,9 @@ class RemoteFront(Front):
         self._holding = threading.Lock()
         self.strangers = threading.BoundedSemaphore(STRANGERS)
         super().__init__(port, self.local.page, {}, self.local.words, RemoteHandler)
-        self.away = self.local.away
+        self.away, self.hosted = self.local.away, self.local.hosted
+        self.raw = self.local.raw
+        self.also_in_setup, self.late = self.local.also_in_setup, self.local.late
         self.page_key = entry.page_key
 
     def name(self, host: str, port: int) -> None:
@@ -323,6 +263,9 @@ class RemoteFront(Front):
 
     def change(self):
         return self.local.change()
+
+    def in_setup(self):
+        return self.local.in_setup()
 
 
 
@@ -357,8 +300,8 @@ class RemoteFront(Front):
 
 class RemoteHandler(Handler):
     server: RemoteFront
-    pass_up = PASS_UP
     _device: devices_.Device | None = None
+    _address = ""
     _stranger_place = False
     _ours = False
 
@@ -401,7 +344,8 @@ class RemoteHandler(Handler):
             return "a change without its origin"
         if self._odd():
             return "a request of another form"
-        return THIS_PC if one["X-Forwarded-For"] in now.addresses else None
+        self._address = one["X-Forwarded-For"]
+        return THIS_PC if self._address in now.addresses else None
 
     def _route(self) -> None:
         if why := self._stranger():
@@ -409,8 +353,10 @@ class RemoteHandler(Handler):
             link = (self.command, self.path, self.headers.get("Sec-Fetch-Mode"))
             if why == OTHER_SITE and link == ("GET", "/", "navigate"):
                 return self._words(HTTPStatus.FORBIDDEN, *ELSEWHERE)
-            mark = {remote.MARK_HEADER: self.server.entry.mark} if why == THIS_PC else {}
-            return self._answer(HTTPStatus.FORBIDDEN, b"", "text/plain", mark)
+            if why != THIS_PC:
+                return self._answer(HTTPStatus.FORBIDDEN, b"", "text/plain")
+            mark = {remote.MARK_HEADER: self.server.entry.mark}
+            return self._words(HTTPStatus.FORBIDDEN, *USE_THE_WINDOW, mark)
         self._ours = True
         return super()._route()
 
@@ -418,13 +364,10 @@ class RemoteHandler(Handler):
         """Asked already, by _stranger()."""
 
     def _owner(self) -> bool:
-        return self._device is not None and self._device.role == access.OWNER
-
-    def _expected(self) -> bool:
         return self._device is not None
 
-    def _view_key(self) -> str:
-        return self._cookie(COOKIE)
+    def _asker(self) -> devices_.Asker:
+        return devices_.Asker(self._device, self._address)
 
     def _page_key_for(self, _path: str) -> bool:
         return self._device is not None
@@ -441,25 +384,7 @@ class RemoteHandler(Handler):
         front.holds(self.connection, device.id)
         if not front.devices.still(device):
             raise ConnectionResetError
-        return self._for_device(device, path)
-
-    def _for_device(self, device: devices_.Device, path: str) -> Callable | None:
-        if self.server.local.setup is not None:
-            return partial(self._refuse, HTTPStatus.SERVICE_UNAVAILABLE, NOT_SET_UP)
-        if allowed(device.role, self.command, path):
-            if path == "/":
-                self.path = "/"
-            return self._page
-        file = self.command == "GET" and (path in howto.FILES or path in WAITING)
-        if file and device.role == access.OWNER:
-            return self._file
-        self._device = None
-        if path in PC_ONLY.get(self.command, ()) or path in HERE_ONLY or path.startswith(OWN):
-            return partial(self._refuse, HTTPStatus.FORBIDDEN, AT_THE_PC)
-        if device.role == access.VIEW and allowed(access.OWNER, self.command, path):
-            state = {access.STATE_HEADER: "view-only"}
-            return partial(self._refuse, HTTPStatus.FORBIDDEN, "This device only views.", state)
-        return None
+        return None if path.startswith(OWN) else super()._find(path)
 
     def _for_unknown(self, path: str) -> Callable:
         self._stranger_place = self.server.strangers.acquire(blocking=False)
@@ -475,6 +400,8 @@ class RemoteHandler(Handler):
             return lambda: self._answer(HTTPStatus.OK, file.read_bytes(), kind)
         if asked == ("POST", PAIR):
             return self._pair
+        if path == ASK:
+            return self._ask if self.command == "POST" else self._asked
         state = {access.STATE_HEADER: "device"}
         return partial(self._refuse, HTTPStatus.FORBIDDEN, REMOVED, {**state, **ended})
 
@@ -483,6 +410,30 @@ class RemoteHandler(Handler):
         name = "" if kind == "Unknown device" else kind
         page = (STATIC / "pair.html").read_text("utf-8").replace("{{NAME}}", html.escape(name))
         self._answer(HTTPStatus.OK, page.encode(), HTML, ended)
+
+    def _ask(self) -> None:
+        """"<name> wants to connect", at the PC and on the devices that are added."""
+        if self._fields() is None:
+            return None
+        front, agent = self.server, self.headers.get("User-Agent", "")
+        now = front.login.who()
+        name = now.names.get(self._address) if now else None
+        try:
+            said, ticket = front.devices.ask(self._address, name, agent, self._cookie(TICKET))
+        except access.AccessUnavailable:
+            return self._refuse(HTTPStatus.SERVICE_UNAVAILABLE, UNREAD)
+        except access.AccessError as error:
+            return self._refuse(HTTPStatus.TOO_MANY_REQUESTS, str(error))
+        return self._json(said, extra=[("Set-Cookie", _kept(ticket, TICKET, devices_.ASK_SECONDS + devices_.FETCH_SECONDS))])
+
+    def _asked(self) -> None:
+        try:
+            said, key = self.server.devices.asked(self._address, self._cookie(TICKET))
+        except access.AccessUnavailable:
+            return self._refuse(HTTPStatus.SERVICE_UNAVAILABLE, UNREAD)
+        except access.AccessError as error:
+            return self._refuse(HTTPStatus.CONFLICT, str(error))
+        return self._json(said, extra=[("Set-Cookie", _kept(key))] if key else [])
 
     def _pair(self) -> None:
         if (given := self._fields()) is None:
@@ -502,10 +453,12 @@ class RemoteHandler(Handler):
         return STRANGER_SECONDS if self._stranger_place else super()._body_seconds()
 
     def _headers(self, page, body: bytes | None) -> dict[str, str]:
-        """The page server's history says which device it was, and its page offers only what can be
-        done from there. What the device itself sent under this name is not passed on."""
-        name = quote(self._device.name) if self._device is not None else ""
-        return {**super()._headers(page, body), DEVICE_HEADER: name}
+        """The page server's history says which device it was. What the device itself sent under
+        this name is not passed on. (_stranger has refused whatever came from another site; a
+        browser too old to say so is known by its origin and its cookie, SameSite=Strict.)"""
+        given = super()._headers(page, body)
+        given.setdefault("Sec-Fetch-Site", "same-origin")
+        return {**given, DEVICE_HEADER: quote(self._device.name)}
 
     def _more_headers(self) -> list[tuple[str, str]]:
         """The cookie lasts as long as the device is used."""
@@ -520,8 +473,8 @@ class RemoteHandler(Handler):
         super()._answer(status, body, kind, extra)
 
 
-def _kept(key: str) -> str:
-    return f"{COOKIE}={key}; Path=/; Max-Age={COOKIE_SECONDS}; HttpOnly; Secure; SameSite=Strict"
+def _kept(key: str, name: str = COOKIE, seconds: float = COOKIE_SECONDS) -> str:
+    return f"{name}={key}; Path=/; Max-Age={seconds:.0f}; HttpOnly; Secure; SameSite=Strict"
 
 
 class Entry:

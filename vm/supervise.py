@@ -17,6 +17,9 @@ as QEMU runs.
     config.ps1 sets ($CapConnectionsPerMinute = 250, ...) in their place, read once
     before anything starts and passed to every proxy as flags. The ssh port its tunnel uses
     is the one QEMU is told to forward to the machine (start.ps1, from the place file).
+  - Whether a proxy lets anything out is the owner's switch (<vm folder>\\internet.json), which
+    each proxy reads by itself before it listens and follows while it runs. A proxy with the
+    internet switched off runs, is recorded and is ended like any other.
   - Each process is recorded for the emergency stop (harness\\power.py) by id and
     creation time: run\\supervisor.pid (this program, with whether it runs a proxy)
     and run\\proxy.pid (the proxy now running); QEMU stays in run\\qemu.pid.

@@ -14,6 +14,8 @@ out about an engine of the owner's own (own_engine). Only setup, at this PC, mak
 profile can choose a program that was agreed to there, never bring one.
 All capabilities and windows are host declarations. A server may never report the loaded size.
 Registration performs no probe. The revision pins settings and Strata profile bytes, not weights.
+An entry whose files are gone, on a drive that is away maybe, is no choice until they are back. It
+takes nothing from the others: problems() names it.
 """
 
 import hashlib
@@ -37,6 +39,8 @@ _TUNING = {"cpu_moe_layers", "server_args"}
 _ENGINE = {"engine_file", "engine_sha256"}
 _NOT_TEXT = {"context_tokens", "max_output_tokens"} | _TUNING
 _MOST_LAYERS = 999
+_NO_NAMES = ("bearer ", "basic ")
+STRATA_MOST = context_limits.REFERENCE
 _NUMBER = "[0-9]{1,6}"
 
 _PLACED = r"blk\\\.[0-9]{1,4}\\\.(?:[a-z0-9_()|.*]|\\\.){1,60}=[A-Za-z]{2,12}[0-9]{0,2}(?:_Host)?"
@@ -112,6 +116,31 @@ def _engine_args(args, paths, context):
                 if flag in expected and path != Path(expected[flag]):
                     raise ValueError
                 _identity(path, directory=flag == "--pack" and path.is_dir())
+
+
+def strata_sized(config: Path, context: int) -> tuple[Path, str]:
+    """(the same Strata settings for a context of another size, their sha256). How a pack was made
+    ready has nothing to do with the size, so this is all that a run with another one needs. They
+    stand beside the given ones and never change: a run is bound to their content."""
+    if type(context) is not int or not context_limits.MIN_WINDOW <= context <= STRATA_MOST:
+        raise ModelChoiceError("Strata cannot be given a context of this size.")
+    try:
+        raw = config.read_bytes()
+        values = json.loads(raw, object_pairs_hook=_unique)
+        at = values["args"].index("--max-context") + 1
+        if values["args"][at] == str(context):
+            return config, hashlib.sha256(raw).hexdigest()
+        values["args"][at] = str(context)
+        raw = (json.dumps(values, indent=1, sort_keys=True) + "\n").encode()
+        digest = hashlib.sha256(raw).hexdigest()
+        path = config.with_name(f"run-{digest[:16]}.json")
+        if not path.is_file() or path.read_bytes() != raw:
+            new = path.with_name(path.name + ".new")
+            new.write_bytes(raw)
+            os.replace(new, path)
+        return path, digest
+    except (OSError, ValueError, KeyError, TypeError, IndexError):
+        raise ModelChoiceError("The Strata settings of this model cannot be read.") from None
 
 
 def _artifacts(artifacts):
@@ -264,16 +293,29 @@ def _template(values: dict) -> str:
     return "".join(f"{key} = {_toml(value)}\n" for key, value in sorted(values.items()))
 
 
-def _profile(row: dict) -> tuple[dict, str]:
-    values = _settings(row)
+def label(text: str) -> str:
+    """A name for an entry, made of any text so that _label takes it."""
+    name = re.sub(r"\s+", " ", re.sub(r"[^\w .()+-]", " ", text)).strip()[:100].strip()
+    good = re.match(r"\w", name) and not name.casefold().startswith(_NO_NAMES)
+    return name if good else f"Model {name}"[:100].strip()
+
+
+def _label(row: dict) -> tuple[str, str]:
+    """(id, name) of an entry."""
     name = row["name"]
     if name != name.strip() or not re.fullmatch(r"\w[\w .()+-]{0,119}", name):
         raise ValueError
-    if name.casefold().startswith(("bearer ", "basic ")):
+    if name.casefold().startswith(_NO_NAMES):
         raise ValueError
     handle = row.get("id", hashlib.sha256(name.encode()).hexdigest()[:32])
     if not re.fullmatch("[0-9a-f]{32}", handle):
         raise ValueError
+    return handle, name
+
+
+def _profile(row: dict) -> tuple[dict, str]:
+    values = _settings(row)
+    handle, name = _label(row)
     settings = Settings(Path("data"), Path("world"), lock_settings=True, **values)
     if settings.external_inference:
         endpoint.validate(settings)
@@ -302,7 +344,7 @@ class ModelChoices:
     """One snapshot. A saved selection always requires both its ID and exact revision."""
 
     def __init__(self, catalog: str | None = None):
-        self._profiles = {}
+        self._profiles, self._problems = {}, {}
         if catalog is None:
             return
         try:
@@ -316,12 +358,14 @@ class ModelChoices:
                 raise ValueError
             names = set()
             for row in rows:
-                summary, text = _profile(row)
-                name = summary["name"].casefold()
-                if name in names or summary["id"] in self._profiles:
+                key, name = _label(row)
+                if name.casefold() in names or key in self._profiles or key in self._problems:
                     raise ValueError
-                names.add(name)
-                self._profiles[summary["id"]] = (summary, text, row)
+                names.add(name.casefold())
+                try:
+                    self._profiles[key] = (*_profile(row), row)
+                except FileNotFoundError as error:
+                    self._problems[key] = Path(error.filename)
         except (KeyError, TypeError, ValueError, OverflowError, RuntimeError, OSError, LifeError):
             raise ModelChoiceError("Invalid host model catalog.") from None
 
@@ -330,6 +374,10 @@ class ModelChoices:
             {**summary, "capabilities": summary["capabilities"].copy()}
             for summary, _, _ in self._profiles.values()
         ]
+
+    def problems(self) -> dict[str, Path]:
+        """The entries that cannot be used now, by id: which file is gone. Host only."""
+        return dict(self._problems)
 
     def profiles(self) -> list[dict]:
         """The settings of every entry, private as `resolve`: to compare a run's with."""

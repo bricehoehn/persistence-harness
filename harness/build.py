@@ -8,14 +8,17 @@ from typing import Callable, Optional
 
 from .archive import Archive
 from .config import Settings
+from . import guest_files
 from .activity import SharedEmbedder
 from .control import host_log
 from .embed import Embedder, FastEmbedder
+from .file_carrier import Carrier
 from .health import Health, Sampler
 from .journal import Journal
 from .life_folder import record_context_settings, settings_in_force
 from .loop import Harness, ModelServer
 from .model import ModelClient
+from .naming import unsaid
 from .notes import NotesFile
 from .search import Searcher
 from .startguard import startup_store
@@ -86,6 +89,7 @@ def build(settings: Settings, model: ModelClient, description: str, *,
                       renamed=settings.new_names,
                       log=lambda text: host_log(settings.host_log_path, text,
                                                 settings.log_max_bytes))
+    journal.unsaid = unsaid(settings)
     if settings.files_record and world is not None:
 
 
@@ -139,6 +143,18 @@ def build(settings: Settings, model: ModelClient, description: str, *,
                              says_read=settings.post_list_says_read)
         h.post.quiet = getattr(settings, "quiet_rollover", False)
         h.post.safe_send = settings.post_safe_send
+        h.post.send_files = settings.sends_files
+    if settings.takes_files and world is not None and guest_files.supported(world.shell):
+        h.carrier = Carrier(
+            settings,
+            guest_files.of_life(settings, world.shell, lambda: not h._worker_allowed()),
+            allowed=h._worker_allowed,
+            log=h._log,
+            note=h._post_note_now if settings.files_record else lambda entries: None,
+            landed=h.switched.set,
+        )
+
+        h.toolbox.guest_files = h.carrier.guest
     if getattr(settings, "background_tools", False):
         from .tool_worker import attach
 

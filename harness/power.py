@@ -1279,6 +1279,23 @@ def _vm_processes(vm: VmPaths) -> list[tuple[int, str, int | None]] | None:
     return found
 
 
+def way_out_absent(vm: VmPaths) -> bool:
+    """Neither the machine's proxy nor its tunnel runs. Not known is not enough.
+
+    Any Python or ssh on the PC that is just closing is listed without its program and command line.
+    So what could not be told is looked at once more: it counts only while that very process is
+    there and still cannot be told."""
+    found = _vm_processes(vm)
+    if not found:
+        return found == []
+    unknown = {pid for pid, image, _ in found if not image}
+    if len(unknown) < len(found):
+        return False
+    time.sleep(1)
+    again = _vm_processes(vm)
+    return again is not None and all(not image and pid not in unknown for pid, image, _ in again)
+
+
 def cut_way_out(vm: Optional[VmPaths],
                 find: Callable[[VmPaths], list[tuple[int, str]]] = _vm_processes
                 ) -> tuple[bool, str]:

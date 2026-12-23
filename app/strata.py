@@ -12,20 +12,22 @@ import shutil
 import subprocess
 import time
 from collections.abc import Callable
-from contextlib import suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
 
 import httpx
 
-from app import hardware
+from app import hardware, model_files, ours
 from app.engine import CONTEXTS, EngineError
 from harness import context_limits
 from harness.config import Settings
+from harness.control import held_retry
 from harness.endpoint import probe
+from harness.engine_test import LIMIT
 from harness.local_client import LocalModel
 from harness.model import ModelFatal, ModelUnavailable
 from harness.model_choices import _REWRITES, _managed
+from harness.model_state import SLOT_FILE, state_dir
 from harness.server import LlamaServer, ServerFailed, SlotFailed
 
 KIND = "strata-cuda"
@@ -56,10 +58,11 @@ RUN = ("--ple-io", "direct", "--expert-cache", "auto", "--kv-grow", "--prefill",
 DONE = "made.json"
 SETTINGS = "strata-settings"
 PROGRAMS = (PYTHON, ENGINE, READER)
-BESIDE_BYTES = (
-    5_000_000_000
-)
-STEP_SECONDS, LOAD_SECONDS = 1800, 900.0
+
+BESIDE_BYTES = 5_000_000_000
+MADE_BYTES = 6_400_000_000
+SIZES = (*CONTEXTS, context_limits.REFERENCE)
+STEP_SECONDS, LOAD_SECONDS, SAVE_SECONDS = 1800, 900.0, 120.0
 READER_ON_CARD_GB = 23.5
 IMAGE_TOKENS = 1000
 WAY = 1
@@ -76,14 +79,21 @@ def is_one(part: str | None) -> bool:
 
 
 def fitting(looks: dict, parts: dict) -> tuple[str | None, str]:
-    """(the engine for this PC's card, or none, and why not)."""
+    """(the engine that is proposed for this PC's card, or none, and why not)."""
+    card = hardware.best_card(looks["graphics"])
+    needs = (part["card"]["memory_gb"] for name, part in parts.items() if is_one(name))
+    name, why = runs_on(looks, parts)
+    if name and (card.get("memory_gb") or 0) < (least := min(needs)):
+        return None, f"Strata is set up here only for a card with {round(least)} GB or more."
+    return name, why
+
+
+def runs_on(looks: dict, parts: dict) -> tuple[str | None, str]:
+    """The same for a user who chose it: a small card is no obstacle, only slow."""
     card = hardware.best_card(looks["graphics"])
     if card is None or card["vendor"] != "NVIDIA":
         return None, "Strata is set up here only for an NVIDIA graphics card."
     engines = {name: part["card"] for name, part in parts.items() if is_one(name)}
-    least = min((needs["memory_gb"] for needs in engines.values()), default=0)
-    if (card.get("memory_gb") or 0) < least:
-        return None, f"Strata is set up here only for a card with {round(least)} GB or more."
     for name, needs in engines.items():
         driver = hardware._version(card.get("driver")) >= hardware._version(needs["driver"])
         if driver and (card.get("compute") or 0) >= needs["compute"]:
@@ -137,9 +147,12 @@ class Pack:
             return False
 
 
-def made_in(folder: Path, name: str, home: Path, files: list[Path]) -> Path:
-    """The folder for what is made of these files with this engine: what is made names them."""
-    told = json.dumps([WAY, home.name, *map(str, files)])
+def made_in(folder: Path, name: str, home: Path, files: list[Path], *, own: bool = False) -> Path:
+    """The folder for what is made of these files with this engine: what is made names them.
+    `own`: the user's, which nobody compared with a hash. Another file under the same name is
+    another model then."""
+    marks = [list(model_files.stamp(file)) for file in files] if own else []
+    told = json.dumps([WAY, home.name, *map(str, files), *marks])
     return folder / f"{name}-{hashlib.sha256(told.encode()).hexdigest()[:8]}"
 
 
@@ -198,8 +211,11 @@ def prepare(pack: Pack, stopped: Callable[[], bool], tell: Callable[[str], None]
     if pack.ready():
         return
     at = pack.places()
-    shutil.rmtree(pack.made, ignore_errors=True)
+    ours.delete(pack.made)
+    if pack.made.exists():
+        pack.made.rename(ours.aside(pack.made))
     at["words"].mkdir(parents=True)
+    ours.begin(pack.made)
     for file in pack.words:
         (at["words"] / WORDS[file.name]).mkdir(exist_ok=True)
         shutil.copyfile(file, at["words"] / WORDS[file.name] / file.name)
@@ -212,6 +228,7 @@ def prepare(pack: Pack, stopped: Callable[[], bool], tell: Callable[[str], None]
     if lost:
         raise NotReady(f"Not made: {', '.join(lost)}.")
     (pack.made / DONE).write_text(json.dumps(pack.told(), indent=1), "utf-8")
+    ours.whole(pack.made)
 
 
 def profile(pack: Pack, name: str, context: int, card_gb: float) -> Path:
@@ -255,17 +272,29 @@ def profile(pack: Pack, name: str, context: int, card_gb: float) -> Path:
     return path
 
 
-def named(row: dict) -> list[str]:
+def named(row: dict, *, sure: bool = False) -> list[str]:
     """What an entry or a run of ours needs beside the files it names itself: they stand in its
-    profile and in what was written down when its pack was made ready."""
-    found = []
-    with suppress(OSError, ValueError, KeyError, TypeError, IndexError):
-        values = json.loads(Path(row["strata_config"]).read_text("utf-8"))
+    profile and in what was written down when its pack was made ready. `sure`: an error when one of
+    these is there and does not tell it."""
+    found, unread = [], (OSError, ValueError, KeyError, TypeError, IndexError)
+    try:
+        values = json.loads(held_retry(lambda: Path(row["strata_config"]).read_text("utf-8")))
         args = values["args"]
         found += [values["exe"], values["vision"]["exe"]]
         found += [args[args.index(flag) + 1] for flag in ("--ple-gguf", "--expert-profile")]
-    with suppress(OSError, ValueError, KeyError, TypeError):
-        found += json.loads((Path(row["model_file"]).parent / DONE).read_text("utf-8"))["from"]
+    except FileNotFoundError:
+        pass
+    except unread:
+        if sure:
+            raise
+    try:
+        done = Path(row["model_file"]).parent / DONE
+        found += json.loads(held_retry(lambda: done.read_text("utf-8")))["from"]
+    except FileNotFoundError:
+        pass
+    except unread:
+        if sure:
+            raise
     return list(dict.fromkeys(found))
 
 
@@ -291,6 +320,7 @@ class Found:
     row: dict
     reads: float
     writes: float
+    rows: tuple = ()
 
     def words(self) -> str:
         return (
@@ -305,7 +335,7 @@ class Load:
     def __init__(self, given: dict, data: Path):
         values = _managed(given)
         s = Settings(data, data / "world", **values)
-        s = replace(s, save_model_state=False, server_start_timeout_seconds=LOAD_SECONDS)
+        s = replace(s, server_start_timeout_seconds=LOAD_SECONDS)
         self._s, self._row, self._server = s, given, LlamaServer(s)
 
     def run(self) -> Found:
@@ -318,6 +348,7 @@ class Load:
                 probe(client)
                 lines = "".join(f"Line {n} says nothing new.\n" for n in range(_LONG_LINES))
                 read = self._ask(client, f"{lines}Say yes.", 16)
+                rows = self._saved()
                 wrote = self._ask(client, "Count from 1 to 500, one number in each line.")
         except (ServerFailed, SlotFailed, ModelFatal, ModelUnavailable) as error:
             raise NotReady(str(error)) from None
@@ -327,9 +358,24 @@ class Load:
             server.stop()
         return Found(
             self._row,
-            read.usage["input_tokens"] / max(read.seconds, 0.001),
-            wrote.usage["output_tokens"] / max(wrote.seconds, 0.001),
+            _speed(read, "prompt_per_second", "input_tokens"),
+            _speed(wrote, "tokens_per_second", "output_tokens"),
+            rows,
         )
+
+    def _saved(self) -> tuple:
+        """Whether it can keep what it has read over a stop. A run works without that, too."""
+        try:
+            self._server.slot("save", SAVE_SECONDS, SLOT_FILE)
+        except (SlotFailed, httpx.TimeoutException) as error:
+            words = (
+                "It could not be saved now, so after each start the whole context is read again."
+                f" Strata wants 8 GB of memory left over: close other programs. ({error})"
+            )
+            return ({"what": "Saved state", "state": LIMIT, "text": words},)
+        finally:
+            (state_dir(self._s) / SLOT_FILE).unlink(missing_ok=True)
+        return ()
 
     def _ask(self, client: LocalModel, text: str, most: int = _LONG_TOKENS):
         return client.create(
@@ -342,6 +388,12 @@ class Load:
 
     def stop(self) -> None:
         self._server.stop(at_once=True)
+
+
+def _speed(reply, told: str, count: str) -> float:
+    """The engine's own measure, as it stands beside every reply of a run; else with the whole time
+    of the request."""
+    return reply.usage[told] or reply.usage[count] / max(reply.seconds, 0.001)
 
 
 def settle(

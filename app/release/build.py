@@ -7,13 +7,17 @@
         [--sign <command with $f> | --unsigned]
 
 Only files of the commit are used, chosen by tree.txt. Without --public the result is marked as a
-test build in its name, its windows and Windows' list of programs. --public refuses while a text
-is not approved or filled in, a download has no hash, or a program is not signed. Only the first
-release may go out unsigned, and only with --unsigned. Personal information (check_personal.py)
-stops both kinds.
+test build in its name, its windows and Windows' list of programs; where the product file has the
+word "shown" ("1.1.0 preview 1"), people see that in place of the number and of the mark. The number
+still sets the order of versions. --public refuses such a file, and while a text
+is not approved or filled in, a download has no hash, or a program is not signed. Only the
+versions in UNSIGNED may go out without a signature, and only with --unsigned. Personal
+information (check_personal.py) stops both kinds.
 
 <out>/tree is what gets installed, <out>/release the installer, its checksum and the list of all
-files with theirs. The same commit and the same tools give the same files, byte for byte, as long
+files with theirs. Where installed programs look for updates (app/windows/Update.cs), sign.ps1
+makes the text for it from the finished installer.
+The same commit and the same tools give the same files, byte for byte, as long
 as nothing is signed (a signature carries its time).
 """
 
@@ -53,7 +57,7 @@ HOST = "Host.exe"
 PE64 = 0x20B
 GUID = 16
 BESIDE = re.compile(r'__file__\)(?:\.resolve\(\))?\.with_name\("([^"]+)"\)')
-UNSIGNED = "1.0.0"
+UNSIGNED = ("1.0.0", "1.1.0")
 
 
 class BuildError(Exception):
@@ -66,6 +70,7 @@ class Product(NamedTuple):
     version: str
     publisher: str
     address: str
+    shown: str = ""
 
 
 class Plan(NamedTuple):
@@ -310,8 +315,10 @@ def open_points(
         found.append("product.json: no publisher")
     if product.name.startswith("ZZ-"):
         found.append("product.json: a test name")
-    if unsigned and product.version != UNSIGNED:
-        found.append(f"only {UNSIGNED} may go out unsigned")
+    if product.shown:
+        found.append("product.json: a preview")
+    if unsigned and product.version not in UNSIGNED:
+        found.append(f"only {' and '.join(UNSIGNED)} may go out unsigned")
     elif not sign and not unsigned:
         found.append("nothing is signed: no --sign command")
     return found
@@ -332,6 +339,8 @@ def read_product(path: Path) -> Product:
         raise BuildError("product.json: 'name' or 'id' cannot be used")
     if not re.fullmatch(r"\d+\.\d+\.\d+", product.version):
         raise BuildError("product.json: 'version' must be like 1.0.0")
+    if product.shown and not re.fullmatch(r"\d+\.\d+\.\d+ preview \d+", product.shown):
+        raise BuildError("product.json: 'shown' must be like 1.1.0 preview 1")
     if any('"' in value or "{" in value for value in product):
         raise BuildError("product.json: no quotes and no braces, please")
     return product
@@ -453,8 +462,9 @@ def fill(plan: Plan) -> None:
 
 
     mark = hashlib.sha1(list_files(plan.stage).encode()).hexdigest()
-    kind = "" if plan.public else "TEST BUILD - not for release\r\n"
-    text = f"{product.name} {product.version}\r\n{kind}commit {mark}\r\ntime {plan.stamp}\r\n"
+    kind = "" if plan.public or product.shown else "TEST BUILD - not for release\r\n"
+    title = f"{product.name} {product.shown or product.version}"
+    text = f"{title}\r\n{kind}commit {mark}\r\ntime {plan.stamp}\r\n"
     (version / "BUILD.txt").write_bytes(text.encode())
 
 
@@ -483,11 +493,13 @@ def model_names(source: Path) -> dict[str, str]:
 def pack(plan: Plan) -> Path:
     """The installer of <out>/tree."""
     product, when = plan.product, time.gmtime(plan.stamp)
-    name = f"{product.name} {product.version}{'' if plan.public else ' TEST'} setup"
+    test = not plan.public and not product.shown
+    name = f"{product.name} {product.shown or product.version}{' TEST' if test else ''} setup"
     values = {
         "Name": product.name,
         "Id": product.id,
         "Version": product.version,
+        "Label": product.shown,
         "Publisher": product.publisher or "(no publisher)",
         "Address": product.address,
         "Tree": plan.stage,
@@ -498,7 +510,7 @@ def pack(plan: Plan) -> Path:
         "Time": time.strftime("%H:%M:%S", when),
         "Licence": sha256(plan.version / "licences/LICENSE.txt"),
         **model_names(plan.source),
-        "Test": "0" if plan.public else "1",
+        "Test": "1" if test else "0",
     }
     line = [plan.inno / "ISCC.exe", "/Qp"]
     line += [f"/D{key}={value}" for key, value in values.items() if value]

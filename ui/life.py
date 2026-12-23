@@ -23,14 +23,19 @@ import sys
 import tempfile
 import threading
 import time
-from contextlib import ExitStack, closing, suppress
+from collections.abc import Callable
+from contextlib import ExitStack, closing, contextmanager, suppress
 from dataclasses import dataclass, fields
+from functools import partial
 from pathlib import Path
 from typing import Any, Optional
 
 from harness import (
     approval_session,
+    checkpoint_load,
     clear_stop,
+    contacts,
+    internet_switch,
     mailbox,
     owner,
     start_watch,
@@ -64,7 +69,9 @@ from harness.loop import (
     UNCLEAN_RESTART,
     is_at_once_record,
 )
-from harness.naming import AT_ONCE_BEGINS, TOOLS_RENAMED
+from harness.mail_files import FilesRefused
+from harness.model import FOR_MESSAGE
+from harness.naming import AT_ONCE_BEGINS, TOOLS_RENAMED, both, unsaid
 from harness.post import door_problem, entry_of
 from harness.power import (
     HARNESS_RECORD,
@@ -81,6 +88,7 @@ from harness.power import (
 from harness.progress import beat_age
 from harness.startguard import build_refusal, start_refused
 
+from . import message_files
 from .db import ReadOnlyDb, connect_read_only
 from .screen import VIEW_FOLDER, VIEW_SOCKET, ScreenView
 from .text import clip, harmless
@@ -89,6 +97,7 @@ STREAM_TEXT_CHARS = 4_000
 PAGE_ITEMS = 100
 NEW_ITEMS = 200
 LOCK_LOOK_SECONDS = 5.0
+_ON_OFF = {True: "on", False: "off"}
 FACTS_SECONDS = 2.0
 
 
@@ -392,6 +401,36 @@ GROUPS: dict[str, tuple[str, str]] = {
     "notes": ("Notes", "kind='note_edit'"),
     "records": ("Harness records", f"kind NOT IN ({', '.join(repr(k) for k in _KNOWN_KINDS)})"),
 }
+
+
+_STEP_TOOL = "COALESCE(json_extract(meta, '$.tool'), '')"
+_FAULT = "COALESCE(json_extract(meta, '$.is_error'), 0)"
+_APART = {"web": both(("web_search", "read_page")), "screen": both(("desktop",))}
+_NAMES = {sort: "(" + ", ".join(repr(name) for name in names) + ")" for sort, names in _APART.items()}
+_OTHER_TOOL = " AND ".join(f"{_STEP_TOOL} NOT IN {names}" for names in _NAMES.values())
+
+
+_STOP_BEGINS = (
+    "stopped: ", "the harness was stopped", "the harness was started", "harness started",
+    "harness restarted", "the running was ended here", "the stop was cleared", "continued after ",
+    "you could not be run", "you could be run again after ", "the model server did not answer",
+    "the model server could not be started", "the machine could not be reached",
+    "the machine could be reached again after ", "the memory files could not be read",
+    "the memory files could be read again after ",
+)
+_STOPS = "(kind='system' AND (json_extract(meta, '$.stop') IS NOT NULL OR " + " OR ".join(
+    f"COALESCE(text, '') GLOB '{words}*'" for words in _STOP_BEGINS) + "))"
+SORTS: dict[str, str] = {
+    **{name: condition for name, (_, condition) in GROUPS.items()},
+    "mail": f"({GROUPS['mail'][1]} OR kind='picture')",
+    "records": f"({GROUPS['records'][1]} AND kind<>'picture' AND NOT {_STOPS})",
+    "stops": _STOPS,
+    "did": f"(kind='action' AND {_OTHER_TOOL})",
+    "came_back": f"(kind='observation' AND {_FAULT}=0 AND {_OTHER_TOOL})",
+    **{sort: f"((kind='action' OR (kind='observation' AND {_FAULT}=0)) AND {_STEP_TOOL} IN {names})"
+       for sort, names in _NAMES.items()},
+    "faults": f"(kind='observation' AND {_FAULT}<>0)",
+}
 TOOL_WORDS = {
     "shell": "ran a command",
     "search": "searched the model's archive",
@@ -410,8 +449,22 @@ TOOL_WORDS.update({new: TOOL_WORDS[old] for old, new in TOOLS_RENAMED.items()})
 PICTURE_KEYS = ("images", "pictures", "picture", "image", "file_path")
 
 
+_stops: list[float] = []
+
+
+def stops_asked() -> int:
+    """How many stops of any run, by whichever way: whoever is about to start a run by itself
+    (run_start) looks whether one came since."""
+    return len(_stops)
+
+
 class WindowError(Exception):
-    """Something asked of the window that cannot be done; the message says why, plainly."""
+    """Something asked of the window that cannot be done; the message says why, plainly.
+    `status` and `more`: how the page is answered, and what it is told beside the words."""
+
+    def __init__(self, *words, status: int = 400, **more):
+        super().__init__(*words)
+        self.status, self.more = status, more
 
 
 class _State:
@@ -459,6 +512,19 @@ def _group(kind: str, meta: dict) -> str:
             A.NOTE_EDIT: "notes"}.get(kind, "records")
 
 
+def _sort(kind: str, group: str, meta: dict, text: str) -> str:
+    """Which of SORTS an item belongs to."""
+    if kind == A.PICTURE:
+        return "mail"
+    if kind == A.SYSTEM and (meta.get("stop") is not None or text.startswith(_STOP_BEGINS)):
+        return "stops"
+    if group == "came_back" and meta.get("is_error"):
+        return "faults"
+    if group in ("did", "came_back"):
+        return next((sort for sort, names in _APART.items() if meta.get("tool") in names), group)
+    return group
+
+
 
 RUN_REGISTRY = Path("registry") / "run-selection.db"
 _MANAGED_RUN = re.compile(r"(?:run|branch)-([0-9a-f]{32})")
@@ -471,6 +537,7 @@ class Life:
     _track_command = None
     approval_session = None
     _named: tuple[int, str] = (0, "")
+    _sending = threading.Lock()
     initial_of: Path | None = None
 
     def __init__(
@@ -558,6 +625,10 @@ class Life:
                 self._named = (changed, row["name"] if row else "")
         return self._named[1] or self.folder.name
 
+    def messages_off(self) -> bool:
+        """Whether a message of the owner's never reaches this run's model."""
+        return self._messages_disabled() or not (self.s.mailbox or self.s.post_program)
+
     def _messages_disabled(self) -> bool:
         began = getattr(self, "state", {}).get(BEGUN_WITH, {})
         return owner.messages_disabled(self.s, began)
@@ -567,7 +638,7 @@ class Life:
         quoted = f'"{self.folder}"'
         marks = self._marks()
         disabled = self._messages_disabled()
-        no_door = disabled or not (s.mailbox or s.post_program)
+        no_door = self.messages_off()
         communication = s.post_setup if s.post_program else "start"
         return {
             "name": self.name,
@@ -593,10 +664,17 @@ class Life:
             "stop_seconds": GENTLE_STOP_SECONDS,
             "communication": "none" if no_door else communication,
             "messages_disabled": disabled,
+            "messages": {
+                "way": self._message_way(),
+                "change": self.mode.live and self._may_change(),
+                "now": self.mode.live and self._may_change() and s.mail_direct,
+            },
             "no_door": no_door,
             "post": bool(s.post_program) and not disabled,
             "groups": {k: v[0] for k, v in GROUPS.items()},
+            "sorts": list(SORTS),
             "pictures": not disabled and self.pictures_supported(),
+            "files": message_files.facts(self),
             "limits": {
                 "message_chars": self.message_limit(),
                 "text_file_bytes": TEXT_FILE_BYTES,
@@ -610,6 +688,20 @@ class Life:
             },
         }
 
+    def _message_way(self) -> str:
+        """How the owner's messages come before the model, for the page."""
+        s = self.s
+        if self._messages_disabled() or not (s.mailbox or s.post_program):
+            return "none"
+        if s.post_program:
+            return "hidden"
+        return "opened" if s.mail_delivery == "notice" else "direct"
+
+    def _may_change(self) -> bool:
+        """Whether a message that waits can be changed or taken back: with the mailbox, where the
+        loop takes it in in one act (with the post program it is listed there first)."""
+        return self.s.mailbox and not self._messages_disabled()
+
     def _marks(self) -> list[dict]:
         """The context sizes at which ending becomes possible or automatic."""
         s = self.s
@@ -620,7 +712,7 @@ class Life:
         final = {"words": "ends", "at": last, "after": True}
         if not quiet and not s.handover_gate_replies and s.handover_gate_tokens <= last:
             final = {"words": "ends", "at": s.handover_gate_tokens}
-        if quiet and getattr(s, "voluntary_handover", False):
+        if quiet and (getattr(s, "voluntary_handover", False) or unsaid(s)):
             return [final]
         first = s.handover_gate_tokens if quiet else s.turnover_tokens
         if first >= final["at"]:
@@ -684,12 +776,18 @@ class Life:
 
     def item_out(self, row: Any, limit: int = STREAM_TEXT_CHARS) -> dict:
         meta = _meta(row)
-        text = row["text"] or ""
-        shown, cut = clip(text, limit)
         kind = row["kind"]
+        text = row["text"] or ""
+        files = message_files.of_item(self, kind, meta) if kind in (A.MAIL_IN, A.MAIL_OUT) else []
+        if files:
+            text = text[: meta.get("typed")]
+        shown, cut = clip(text, limit)
         out: dict[str, Any] = {"id": row["id"], "ts": row["ts"], "ctx": row["context_no"],
                                "kind": kind, "source": row["source"], "group": _group(kind, meta),
                                "text": harmless(shown), "cut": cut, "length": len(text)}
+        out["sort"] = _sort(kind, out["group"], meta, text)
+        if out["sort"] == "stops" and (event := timeline._stop(text, meta)):
+            out["event"] = {key: event[key] for key in ("type", "what", "cause", "from_outside")}
         out["label"] = self._label(kind, row["source"], row["origin"], meta, text)
         if kind == A.ACTION:
             if meta.get("tool_use_id"):
@@ -697,17 +795,28 @@ class Life:
             out["tool"] = harmless(str(meta.get("tool", text.partition(" ")[0])))
         if kind == A.OBSERVATION and meta.get("is_error"):
             out["error"] = True
+        if kind == A.THOUGHT and meta.get("cut"):
+            out["cut_off"] = True
         if kind == A.WAKE and (meta.get("description") or meta.get("opening")):
             out["fold"] = True
         pictures = self._pictures(meta)
         if pictures:
             out["pictures"] = len(pictures)
+        if files:
+            out["files"] = files
         return out
+
+    def meta_of(self, item_id: int, kind: str) -> dict:
+        row = self.db.one("SELECT meta FROM items WHERE id=? AND kind=?", item_id, kind)
+        return _meta(row) if row else {}
 
     def _label(self, kind: str, source: str, origin: Optional[str], meta: dict, text: str) -> str:
         who = self.s.owner_label
         if kind == A.THOUGHT:
-            return "thinking" if meta.get("thinking") else "said (not sent to you)"
+            words = "thinking" if meta.get("thinking") else "said (not sent to you)"
+            return f"{words}, cut off for your message" if meta.get("cut") else words
+        if kind == A.CUT_REPLY and meta.get("why") == FOR_MESSAGE:
+            return "calls that were not run: the reply was cut off for your message"
         if kind == A.CUT_REPLY:
             return "a reply cut off by the harness (the model was told; never shown to the model again)"
         if kind == A.ACTION:
@@ -737,10 +846,10 @@ class Life:
 
     @staticmethod
     def _filter(groups: Optional[list[str]]) -> tuple[str, list]:
-        chosen = [g for g in (groups or []) if g in GROUPS]
-        if not chosen or len(chosen) == len(GROUPS):
+        chosen = [g for g in (groups or []) if g in SORTS]
+        if not chosen or len(chosen) == len(SORTS):
             return "1", []
-        return "(" + " OR ".join(GROUPS[g][1] for g in chosen) + ")", []
+        return "(" + " OR ".join(SORTS[g] for g in chosen) + ")", []
 
     def items_after(self, after: int, groups: Optional[list[str]] = None,
                     limit: int = NEW_ITEMS) -> list[dict]:
@@ -1064,6 +1173,9 @@ class Life:
             return "stopped_by_harness", f"stopped by the harness: {harmless(str(stopped))}"
         if not running:
             if st.get("alive"):
+
+                if (self.s.data_dir / Path(checkpoint_load.WENT_BACK).name).is_file():
+                    return "stopped", "stopped: a checkpoint was loaded"
                 return self._unclean_end(st.get("heartbeat"))
             last = self.db.one("SELECT text FROM items WHERE kind=? AND source=? "
                                "ORDER BY id DESC LIMIT 1", A.SYSTEM, A.HARNESS)
@@ -1327,9 +1439,17 @@ class Life:
         """Use the same pending list for the conversation refresh and the unread badge."""
         if not self.mode.live:
             return {"mail_mark": "", "pending_out": [], "unread": 0}
-        unread = sorted(u["item"] for u in self.state.get(mailbox.UNREAD, []))
+        unread = sorted(mailbox.not_read(self.state))
         try:
-            waiting = sorted(p.name for p in mailbox.new_mail(self.s, self.state))
+            waiting = [
+                (
+                    p.name,
+                    p.stat().st_mtime_ns,
+                    mailbox.is_asked_now(self.s, p.name),
+                    message_files.waiting(self, p, self.harness_alive())["files_state"],
+                )
+                for p in mailbox.waiting_mail(self.s, self.state)
+            ]
         except OSError:
             waiting = []
         with self._guard:
@@ -1344,8 +1464,9 @@ class Life:
             with self._guard:
                 self._mail_seen = (last, newest)
         names, pending = self._unread_and_pending()
+        told = self.state.get(mailbox.TOLD, {})
         return {
-            "mail_mark": json.dumps([unread, waiting, newest, names, pending]),
+            "mail_mark": json.dumps([unread, waiting, newest, names, pending, told]),
             "pending_out": pending,
             "unread": len(names),
         }
@@ -1396,7 +1517,10 @@ class Life:
         unread_ids = {_letter_item(name) for name in names}
 
 
-        not_opened = {u["item"] for u in self.state.get(mailbox.UNREAD, [])}
+        not_opened = mailbox.not_read(self.state)
+        not_begun = self.state.get(mailbox.TOLD, {})
+        direct = self.s.mail_direct
+        ids = mailbox.message_ids(self.s) if self.mode.live else {}
         messages = []
         for r, d in zip(reversed(rows), self._items_out(reversed(rows), 10_000_000), strict=True):
             if d.get("delivery", "sent") != "sent":
@@ -1408,9 +1532,16 @@ class Life:
 
 
                 d["post"] = entry_of(str(_meta(r)["post"]))
-                d["opened"] = r["id"] not in not_opened
-            elif r["kind"] == A.MAIL_IN:
-                d["opened"] = r["id"] not in not_opened
+            if r["kind"] == A.MAIL_IN:
+                d["file"] = _meta(r).get("file")
+                d["sent"] = None
+                with suppress(TypeError, ValueError):
+                    d["sent"] = mailbox.sent_at(d["file"])
+                d["message_id"] = ids.get(d["file"])
+                d["state"] = mailbox.state_of(
+                    r["id"], shown=direct, unread=not_opened, not_begun=not_begun
+                )
+                d["opened"] = d["state"] == "read"
             messages.append(d)
         return {
             "messages": messages,
@@ -1440,18 +1571,86 @@ class Life:
         if not self.mode.live or not self.s.mail_in_dir.is_dir():
             return []
         out = []
-        for p in mailbox.new_mail(self.s, self.state):
+        ids = mailbox.message_ids(self.s)
+        kept, works = self._message_way() == "none", self.harness_alive()
+        for p in mailbox.waiting_mail(self.s, self.state):
             try:
-                text = p.read_text(encoding="utf-8", errors="replace")
+                raw = p.read_bytes()
                 ts = p.stat().st_mtime
             except OSError:
                 continue
+            with suppress(ValueError):
+                ts = mailbox.sent_at(p.name)
+            text = raw.decode("utf-8", "replace").replace("\r\n", "\n")
             try:
                 count = len(mailbox.mail_pictures(self.s, p))
             except OSError:
                 count = None
-            out.append({"name": p.name, "ts": ts, "text": harmless(text), "picture_count": count})
+            out.append({
+                "name": p.name,
+                "order": len(out) + 1,
+                "ts": ts,
+                "text": harmless(text),
+                "picture_count": count,
+                **message_files.waiting(self, p, works),
+                "state": "kept" if kept else "waiting",
+                "revision": mailbox.revision(raw),
+                "message_id": ids.get(p.name),
+                "now": mailbox.is_asked_now(self.s, p.name),
+                "change": self._may_change(),
+            })
         return out
+
+    @contextmanager
+    def _on_waiting(self):
+        """Around one act on a message that waits: why it was not done, as the page is told it."""
+        self._require_live()
+        if not self._may_change():
+            raise WindowError("In this run a message cannot be changed once it is sent.")
+        if checkpoint_load.pending(self.folder):
+            raise WindowError("A checkpoint is being loaded. Nothing was changed.")
+        try:
+            yield
+        except mailbox.MailError as e:
+            raise WindowError(str(e).replace("Nothing was sent.", "Nothing was changed.")) from None
+        except (OSError, mailbox.NotWaiting) as e:
+            if isinstance(e, OSError) or e.reason == "busy":
+                raise WindowError(
+                    "The run is busy. Nothing was changed. Try again.", status=503, reason="busy"
+                ) from None
+            now = {} if e.raw is None else {
+                "revision": mailbox.revision(e.raw),
+                "text": harmless(e.raw.decode("utf-8", "replace")),
+            }
+            words = {
+                "delivered": "The model has this message already. Nothing was changed.",
+                "taken_back": "This message was taken back already.",
+                "changed": "This message was changed on another page. Nothing was changed.",
+                "landed": "Its files are in the computer already, or may be, so it cannot be taken back.",
+            }
+            raise WindowError(words[e.reason], status=409, reason=e.reason, **now) from None
+
+    def change_mail(self, name: str, mark: str, text: str) -> dict:
+        message = text.strip("\n")
+        with self._on_waiting():
+            new = mailbox.change_mail(self.s, name, mark, message)
+        owner.log_message(self.s, "mail_changed", name, text=message)
+        return {"state": "waiting", "file": name, "revision": new, "chars": len(message)}
+
+    def withdraw_mail(self, name: str, mark: str) -> dict:
+        with self._on_waiting():
+            text, pictures, files = mailbox.withdraw_mail(self.s, name, mark)
+        owner.log_message(self.s, "mail_taken_back", name)
+        return {
+            "state": "taken_back", "file": name, "text": text, "pictures": pictures, "files": files,
+        }
+
+    def deliver_now(self, name: str, mark: str) -> dict:
+        if not self.s.mail_direct:
+            raise WindowError("Send now is not possible in this run.")
+        with self._on_waiting():
+            mailbox.deliver_now(self.s, name, mark)
+        return {"state": "waiting", "now": True, "file": name, "revision": mark}
 
     def mark_seen(self, items: Any) -> int:
         """Note as read by the owner the model's messages the page has shown in full, by their
@@ -1486,8 +1685,12 @@ class Life:
                 "problem": problem, "_raw": message}
 
     def send(self, text: str, attachment: Optional[dict] = None,
-             pictures: Optional[list[dict]] = None, now: Optional[float] = None) -> dict:
-        """Send a message to the model through the owner's own send function."""
+             pictures: Optional[list[dict]] = None, now: Optional[float] = None, *,
+             message_id: Optional[str] = None, at_once: bool = False,
+             files: Optional[str] = None) -> dict:
+        """Send a message to the model through the owner's own send function. `message_id`: the
+        page's own name for it. Sent again under it, it is answered and not sent twice.
+        `at_once`: "Send now". `files`: the batch of files that goes with it (mail_files.Uploads)."""
         self._require_live()
         if self._messages_disabled():
             raise WindowError(owner.MESSAGES_DISABLED)
@@ -1495,36 +1698,70 @@ class Life:
         if composed["problem"]:
             raise WindowError(composed["problem"])
         message = composed["_raw"]
-        if not message.strip() and not pictures:
+        if not message.strip() and not pictures and files is None:
             raise WindowError("The message is empty. Nothing was sent.")
+        if at_once and self._message_way() != "direct":
+            raise WindowError("Send now is not possible in this run. Nothing was sent.")
         now = time.time() if now is None else now
-        with mailbox.send_warnings() as warnings:
+        receipt = {"chars": len(message), "pictures": len(pictures or []), "message_id": message_id}
+        how: dict[str, Any] = {"at_once": True} if at_once else {}
+        with self._sending, mailbox.send_warnings() as warnings, ExitStack() as held:
             try:
+                if message_id is not None:
+                    if before := mailbox.sent_as(self.s, message_id):
+                        return receipt | self._sent_before(*before)
+                    how["named"] = partial(mailbox.name_message, self.s, message_id=message_id)
+                if files is not None:
+                    how["files"] = held.enter_context(message_files.uploads(self).going(files))
                 if pictures:
-                    path = self._send_with_pictures(message, pictures, now)
+                    path = self._send_with_pictures(message, pictures, now, **how)
                 else:
-                    path = owner.send_mail(self.s, message, now)
-            except owner.OwnerError as e:
+                    path = owner.send_mail(self.s, message, now, **how)
+            except (owner.OwnerError, mailbox.MailError) as e:
                 raise WindowError(str(e)) from None
-            if self.s.post_program:
-                note = owner.post_sent(self.s)
-            elif not self.s.mailbox:
-                note = owner.NOT_DELIVERED
-            else:
-                note = owner.mailbox_status(self.s) if warnings else ""
-        receipt = {
+            except FilesRefused as e:
+                raise WindowError(str(e), reason=e.reason) from None
+            except mailbox.PublicationUnconfirmed:
+                raise WindowError(
+                    "It is not known whether this was sent.", status=500, reason="unconfirmed"
+                ) from None
+        kept = not (self.s.mailbox or self.s.post_program)
+        said = [owner.NOT_DELIVERED, *warnings] if kept else warnings
+        receipt |= {
             "sent": now,
-            "file": path.name if isinstance(path, Path) else None,
-            "chars": len(message),
-            "pictures": len(pictures or []),
+            "file": path.name,
+            "state": "kept" if kept else "waiting",
+            "revision": mailbox.revision(message.encode("utf-8")),
+            "again": False,
         }
-        if note:
-            receipt["not_delivered"] = " ".join([note, *warnings])
+        if said:
+            receipt["not_delivered"] = " ".join(said)
         if warnings:
             receipt["warning"] = True
         return receipt
 
-    def _send_with_pictures(self, message: str, pictures: list[dict], now: float) -> Any:
+    def _sent_before(self, name: str, place: str) -> dict:
+        """The receipt of a message that was sent already: what became of it since."""
+        found = {"sent": mailbox.sent_at(name), "file": name, "again": True, "revision": None}
+        row = self.db.one(
+            "SELECT id FROM items WHERE kind=? AND json_extract(meta, '$.file')=? "
+            "ORDER BY id DESC LIMIT 1", A.MAIL_IN, name)
+        if row is not None:
+            unread = mailbox.not_read(self.state)
+            found["state"] = mailbox.state_of(
+                row["id"], shown=self.s.mail_direct,
+                unread=unread, not_begun=self.state.get(mailbox.TOLD, {}))
+        elif place == "taken_back":
+            found["state"] = place
+        else:
+            found["state"] = "kept" if self._message_way() == "none" else "waiting"
+            with suppress(OSError):
+                found["revision"] = mailbox.revision((self.s.mail_in_dir / name).read_bytes())
+        return found
+
+    def _send_with_pictures(
+        self, message: str, pictures: list[dict], now: float, **how
+    ) -> Any:
         if not self.pictures_supported():
             raise WindowError("Pictures cannot be sent yet. Picture delivery is unavailable.")
         if len(pictures) > PICTURE_MAX:
@@ -1537,7 +1774,7 @@ class Life:
                 path = folder / f"picture-{n}{suffix}"
                 path.write_bytes(data)
                 paths.append(path)
-            return owner.send_mail(self.s, message, now, pictures=paths)
+            return owner.send_mail(self.s, message, now, pictures=paths, **how)
         finally:
             shutil.rmtree(folder, ignore_errors=True)
 
@@ -1572,6 +1809,7 @@ class Life:
         counting a stop: it is refused, unless it is past that check. Then it holds the life's lock,
         and gets the switch as any running one."""
         self._require_live()
+        _stops.append(time.time())
         control = Control(self.s.control_dir)
         held, settled = control.pc_in_use(), self._at_work()
         counted = settled or control.count_stop()
@@ -1617,9 +1855,13 @@ class Life:
     def _start_refusal(self):
         return start_refused(self.folder, rights=self.s.world == "vm")
 
-    def power_start(self, wait: float = START_ANSWER_SECONDS) -> dict:
+    def power_start(
+        self, wait: float = START_ANSWER_SECONDS, *, wanted: Callable[[], bool] = lambda: True
+    ) -> dict:
         """Start / continue: `Start the model.cmd` for this life in the background. Its answer
-        waits up to `wait` seconds, then says how the start goes (`power_start_progress`)."""
+        waits up to `wait` seconds, then says how the start goes (`power_start_progress`).
+        `wanted`: asked once the stop counts are read, so that a stop is either seen by it or
+        counted after them."""
         self._require_live()
         with self._power_lock:
             previous = self._check_start()
@@ -1627,6 +1869,8 @@ class Life:
         began = generation_token(self.s, vm)
         if began is None:
             raise WindowError("The stop counts could not be read, so the model was not started.")
+        if not wanted():
+            raise WindowError("A stop was asked for, so the run was not started.")
         if self.harness_alive():
             raise WindowError(
                 "The life lock is unavailable. The model may be starting or already running."
@@ -1800,12 +2044,17 @@ class Life:
             self._awaiting_start = None
         return active
 
-    def power_stop(self, machine: bool = False, wait: float = STOP_ANSWER_SECONDS) -> dict:
+    def power_stop(
+        self, machine: bool = False, wait: float = STOP_ANSWER_SECONDS, *, for_start: bool = False
+    ) -> dict:
         """Stop gently: `owner … stop` (`--with-machine`), which waits for the model, started on its
         own (never ended by the window), its output to a file; its answer waits up to `wait`
         seconds, then `power_stop_progress` shows what it says, and whether it worked (its
-        exit code), until it has finished."""
+        exit code), until it has finished. `for_start`: it makes room for the run that is started
+        next, so it is not counted as a stop the owner asked for."""
         self._require_live()
+        if not for_start:
+            _stops.append(time.time())
         command = [sys.executable, "-m", "harness.owner", "--life", str(self.folder), "stop"]
 
         if machine and self.s.world == "vm":
@@ -1827,6 +2076,7 @@ class Life:
         says until it has. It is started even when no file can be made for what it says (then
         only its outcome is shown; ALERT.txt has its line)."""
         self._require_live()
+        _stops.append(time.time())
         end = time.monotonic() + wait
         operation = secrets.token_hex(12)
         with self._power_lock:
@@ -2062,8 +2312,9 @@ class Life:
         return Path(self.s.vm_qmp_address).parent.parent / "logs" / "egress"
 
     def egress(self, host: str = "", limit: int = 300, *, paged=False, before="") -> dict:
-        """Merge recent records by day. A paged search can continue into earlier
-        days without scanning every file on each keypress."""
+        """Merge this run's recent records by day, with the moments its internet was switched. A
+        paged search can continue into earlier days without scanning every file on each
+        keypress."""
         page = {"records": [], "note": "", "folder": "", "before": None}
         if not self.mode.live or self.s.world != "vm":
             return page
@@ -2082,11 +2333,17 @@ class Life:
             page["note"] = "The connection folder could not be read."
             return page
         host = host.strip().lower()
+        run = self.s.data_dir.parent
+        switched = {} if host else _switched(run, before)
+        days = dict(sorted({**dict.fromkeys(switched, []), **days}.items(), reverse=True))
+        began = self.db.value("SELECT ts FROM items ORDER BY id LIMIT 1", default=None)
+        mine = _of_this_run(contacts.run_tag(self.s), began)
         records = page["records"]
         notes: set[str] = set()
         cut_days = []
         for i, day in enumerate(days):
-            rows = _day_rows(day, days[day], host, cut_days, notes)
+            rows = _day_rows(day, days[day], (mine, host), cut_days, notes)
+            rows = sorted(rows + switched.get(day, []), key=lambda r: r["time"], reverse=True)
             records.extend(rows)
             more = i + 1 < len(days)
             if len(records) >= limit:
@@ -2221,6 +2478,15 @@ class Life:
         return {"last": last, "items": items, "more": bool(items) and len(items) >= NEW_ITEMS,
                 "status": self.status()}
 
+    def went_back(self) -> None:
+        """The run is an older one now (a checkpoint was loaded): what was remembered of it goes."""
+        self.s = life_settings(self.folder, **({"reach": False} if self.application else {}))
+        self._alert_cache = (None, None)
+        self._unread_cache = (None, [])
+        self._mail_seen = (0, None)
+        self._stats_cache = (0.0, None)
+        self._facts_seen = (-FACTS_SECONDS - 1.0, None, None)
+
     def close(self) -> None:
         if self.approval_session is not None:
             self.approval_session.close()
@@ -2317,7 +2583,37 @@ def _finished_life_settings(path: Path) -> dict:
     return out
 
 
-def _day_rows(day, paths, host, cut_days, notes):
+def _of_this_run(tag: str, began: float | None) -> Callable[[dict], bool]:
+    """Whether a record of the machine's proxy is this run's. Those of 1.0.0 name no run: they are
+    taken from this run's first item on."""
+
+    def mine(record: dict) -> bool:
+        if "run" in record:
+            return contacts.of_run(record, tag)
+        at = contacts._at(record)
+        return at is None or (began is not None and at >= math.floor(began))
+
+    return mine
+
+
+def _switched(run: Path, before: str) -> dict[str, list[dict]]:
+    """The moments the owner switched the internet, as rows of the list, by day."""
+    try:
+        changes = internet_switch.wanted(run).changes
+    except ValueError:
+        return {}
+    days: dict[str, list[dict]] = {}
+    for at, on in changes:
+        when = time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(at))
+        if not before or when[:10] < before:
+            row = {"time": when, "host": "", "port": None, "allowed": True, "why": "", "ip": "",
+                   "switched": _ON_OFF[on]}
+            days.setdefault(when[:10], []).append(row)
+    return days
+
+
+def _day_rows(day, paths, asked, cut_days, notes):
+    mine, host = asked
     rows = []
     for path in paths:
         read = _egress_records if path.name.startswith("egress-") else _refused_records
@@ -2325,7 +2621,7 @@ def _day_rows(day, paths, host, cut_days, notes):
             lines, cut = _read_tail(path, EGRESS_TAIL_BYTES)
             if cut and day not in cut_days:
                 cut_days.append(day)
-            rows.extend(read(_proxy_rows(lines, notes), host))
+            rows.extend(read(filter(mine, _proxy_rows(lines, notes)), host))
         except OSError:
             notes.add("Some connection files could not be read.")
     for row in rows:
@@ -2550,6 +2846,25 @@ def _repeated_destinations(record):
         )
 
 
+def _tried_while_off(record: dict, when: str, said: Callable[[object], str]) -> list[dict]:
+    """What the run's computer tried while its internet was switched off. No fault."""
+    if contacts._is_check(record):
+        return []
+    tried = "tried while the internet was off"
+    if record["event"] == "repeated":
+        named = [(d, f"{tried}, {_times(d)} more within 10 seconds")
+                 for d in record.get("destinations") or [] if _times(d)]
+    else:
+        named = [(record, tried)] if record.get("host") else []
+    return [{"time": when, "host": said(d["host"]), "port": d.get("port"), "allowed": False,
+             "why": why, "ip": "", "off": True} for d, why in named]
+
+
+def _times(destination: dict) -> int:
+    times = destination.get("times")
+    return times if type(times) is int and times > 0 else 0
+
+
 def _refused_records(entries, host: str) -> list[dict]:
     """One day's refusals' file (the proxy's Refusals), newest first: a row for each refusal
     that names a destination, and for each destination a "repeated" record names, with how
@@ -2569,6 +2884,10 @@ def _refused_records(entries, host: str) -> list[dict]:
             continue
 
         when = said(r.get("time", ""))
+
+        if r.get("category") == contacts.OFF:
+            rows.extend(_tried_while_off(r, when, said))
+            continue
 
         def row(h, port, why: str, *, when=when) -> dict:
             port = port if isinstance(port, int) and not isinstance(port, bool) else None

@@ -14,17 +14,45 @@
 <link rel="manifest" href="/static/app.webmanifest" crossorigin="use-credentials">
 <link rel="apple-touch-icon" href="/static/icon-180.png">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1 1'%3E%3Crect width='1' height='1' rx='0.1875' fill='%231f5f99'/%3E%3Ccircle cx='.5' cy='.5' r='0.268' fill='none' stroke='%23fff' stroke-width='0.136' pathLength='360' stroke-dasharray='300 60' transform='rotate(310 .5 .5)'/%3E%3Ccircle cx='.5' cy='.5' r='0.1125' fill='%23fff'/%3E%3C/svg%3E">
+<script src="/static/whole.js"></script>
 <script src="/static/theme.js"></script>
 <link rel="stylesheet" href="/static/style.css">
+<script src="/static/base.js" defer></script>
 <script src="/static/flow.js" defer></script>
 <script src="/static/notices.js" defer></script>
 <script src="/static/change.js" defer></script>
 <script src="/static/connection.js" defer></script>
+<script src="/static/navigation.js" defer></script>
+<script src="/static/stream.js" defer></script>
+<script src="/static/steps.js" defer></script>
+<script src="/static/marks.js" defer></script>
+<script src="/static/writing.js" defer></script>
+<script src="/static/state.js" defer></script>
+<script src="/static/screen.js" defer></script>
+<script src="/static/messages.js" defer></script>
+<script src="/static/composer.js" defer></script>
+<script src="/static/files.js" defer></script>
+<script src="/static/dictation.js" defer></script>
+<script src="/static/commands.js" defer></script>
+<script src="/static/power.js" defer></script>
+<script src="/static/history.js" defer></script>
+<script src="/static/health.js" defer></script>
+<script src="/static/storage.js" defer></script>
 <script src="/static/access.js" defer></script>
 <script src="/static/automation.js" defer></script>
-<script src="/static/machine.js" defer></script>
 <script src="/static/qr.js" defer></script>
 <script src="/static/remote.js" defer></script>
+<script src="/static/settings.js" defer></script>
+<script src="/static/approval.js" defer></script>
+<script src="/static/checkpoints.js" defer></script>
+<script src="/static/prompts.js" defer></script>
+<script src="/static/runs.js" defer></script>
+<script src="/static/run.js" defer></script>
+<script src="/static/internet.js" defer></script>
+<script src="/static/templates.js" defer></script>
+<script src="/static/models.js" defer></script>
+<script src="/static/microphone.js" defer></script>
+<script src="/static/reload.js" defer></script>
 <script src="/static/phone.js" defer></script>
 <script src="/static/app.js" defer></script>
 </head>
@@ -33,74 +61,63 @@
 <svg hidden>
   <symbol id="i-sidebar" viewBox="0 0 20 20"><rect x="2" y="3" width="16" height="14" rx="2.5"/><path d="M7.5 3v14"/></symbol>
   <symbol id="i-live" viewBox="0 0 20 20"><path d="M2 10h4l3-7 3 14 2-7h4"/></symbol>
-  <symbol id="i-state" viewBox="0 0 20 20"><rect x="2.5" y="3" width="15" height="14" rx="2.5"/><path d="M3 8h14M8 8v9"/></symbol>
-  <symbol id="i-alerts" viewBox="0 0 20 20"><path d="M3 14h14c-2-2-2-4-2-6a5 5 0 0 0-10 0c0 2 0 4-2 6ZM8 17a3 3 0 0 0 4 0"/></symbol>
-  <symbol id="i-away" viewBox="0 0 20 20"><path d="M3 4v4h4M3 8a7.3 7.3 0 1 1 .6 6M10 6v4l3 2"/></symbol>
-  <symbol id="i-notes" viewBox="0 0 20 20"><path d="M4 2.5h12a1 1 0 0 1 1 1V12l-5.5 5.5H4a1 1 0 0 1-1-1v-13a1 1 0 0 1 1-1ZM11.5 17v-5H17M6.5 6.5h7M6.5 10H9"/></symbol>
-  <symbol id="i-journal" viewBox="0 0 20 20"><path d="M16 2.5H6a2.5 2.5 0 0 0-2.5 2.5v10A2.5 2.5 0 0 0 6 17.5h10zM3.5 15a2.5 2.5 0 0 1 2.5-2.5h10M8 3v9"/></symbol>
-  <symbol id="i-alarms" viewBox="0 0 20 20"><circle cx="10" cy="11" r="6.5"/><path d="M10 7.5V11l2 1.5M2 5l3-3M15 2l3 3"/></symbol>
+  <symbol id="i-runs" viewBox="0 0 20 20"><rect x="2.5" y="3" width="15" height="6" rx="2"/><rect x="2.5" y="11.5" width="15" height="6" rx="2"/><path d="M5.5 6h.1M5.5 14.5h.1"/></symbol>
+  <symbol id="i-history" viewBox="0 0 20 20"><path d="M3 4v4h4M3 8a7.3 7.3 0 1 1 .6 6M10 6v4l3 2"/></symbol>
   <symbol id="i-health" viewBox="0 0 20 20"><path d="M10 17C3 12 2 9.5 2 7a4.5 4.5 0 0 1 8-2.8A4.5 4.5 0 0 1 18 7c0 2.5-1 5-8 10ZM7 9.5h6M10 6.5v6"/></symbol>
-  <symbol id="i-stats" viewBox="0 0 20 20"><path d="M3 17h14M5 13.5V9m5 4.5V3m5 10.5V6"/></symbol>
-  <symbol id="i-operations" viewBox="0 0 20 20"><path d="M2.5 6H5m4 0h8.5m-15 8H11m4 0h2.5"/><circle cx="7" cy="6" r="2"/><circle cx="13" cy="14" r="2"/></symbol>
-  <symbol id="i-egress" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7.5"/><ellipse cx="10" cy="10" rx="3.3" ry="7.5"/><path d="M3 10h14"/></symbol>
-  <symbol id="i-hostlog" viewBox="0 0 20 20"><rect x="2" y="3.5" width="16" height="13" rx="2.5"/><path d="m5.5 7 3 3-3 3m5.5 0h3.5"/></symbol>
-  <symbol id="i-timeline" viewBox="0 0 20 20"><path d="M5 2.5v15M9 5h8M9 10h8M9 15h5"/><circle cx="5" cy="5" r="1.6"/><circle cx="5" cy="10" r="1.6"/><circle cx="5" cy="15" r="1.6"/></symbol>
-  <symbol id="i-contexts" viewBox="0 0 20 20"><path d="m10 2.5 7.5 4-7.5 4-7.5-4zM2.5 10l7.5 4 7.5-4M2.5 13.5l7.5 4 7.5-4"/></symbol>
-  <symbol id="i-diagnostics" viewBox="0 0 20 20"><rect x="3.5" y="3.5" width="13" height="14" rx="2"/><path d="M7.5 2.5h5v3h-5zM6.5 12h2l1.5-3 1.5 5 1-2h1"/></symbol>
-  <symbol id="i-bookmark" viewBox="0 0 20 20"><path d="M5.5 3h9v14L10 13.4 5.5 17z"/></symbol>
-  <symbol id="i-messages" viewBox="0 0 20 20"><path d="M5 3h10a3 3 0 0 1 3 3v6a3 3 0 0 1-3 3H9l-5 3v-3a3 3 0 0 1-2-3V6a3 3 0 0 1 3-3Z"/><path d="M6 7h8M6 11h5"/></symbol>
-  <symbol id="i-attach" viewBox="0 0 20 20"><path d="M16.5 9.3l-6.6 6.6a4 4 0 0 1-5.7-5.7l7-7a2.7 2.7 0 0 1 3.8 3.8l-6.9 6.9a1.3 1.3 0 0 1-1.9-1.9l6.2-6.2"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 20 20"><circle cx="10" cy="10" r="2.6"/><path d="M8.7 2.5h2.6l.4 2.1 1.5.9 2-.8 1.3 2.3-1.6 1.4v1.7l1.6 1.4-1.3 2.3-2-.8-1.5.9-.4 2.1H8.7l-.4-2.1-1.5-.9-2 .8-1.3-2.3 1.6-1.4V8.4L3.5 7l1.3-2.3 2 .8 1.5-.9z"/></symbol>
+  <symbol id="i-help" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7.5"/><path d="M7.8 8a2.2 2.2 0 1 1 3.3 1.9c-.7.4-1.1.8-1.1 1.6M10 14v.1"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 20 20"><path d="M10 3.5v13M3.5 10h13"/></symbol>
+  <symbol id="i-photo" viewBox="0 0 20 20"><path d="M2.8 4h14.4v12H2.8zM3 14l4.2-4.5 3.3 3.4 2.4-2.2 4 3.8"/><circle cx="12.8" cy="7.6" r="1.2"/></symbol>
+  <symbol id="i-command" viewBox="0 0 20 20"><path d="M2.8 3.5h14.4v13H2.8zM8 13.4L12 6.6"/></symbol>
+  <symbol id="i-microphone" viewBox="0 0 20 20"><path d="M10 2.8a2.4 2.4 0 0 1 2.4 2.4v4.4a2.4 2.4 0 0 1-4.8 0V5.2A2.4 2.4 0 0 1 10 2.8zM5 9.4a5 5 0 0 0 10 0M10 14.4v2.8"/></symbol>
   <symbol id="i-send" viewBox="0 0 20 20"><path d="M10 16.5v-13M4.5 9L10 3.5 15.5 9"/></symbol>
   <symbol id="i-search" viewBox="0 0 20 20"><circle cx="8.8" cy="8.8" r="5.3"/><path d="M12.8 12.8l4.2 4.2"/></symbol>
   <symbol id="i-filter" viewBox="0 0 20 20"><path d="M3 5.5h14M5.8 10h8.4M8.4 14.5h3.2"/></symbol>
+  <symbol id="i-checkpoint" viewBox="0 0 20 20"><path d="M3 3h11l3 3v11H3zM6 3v5h7V3M6 17v-5h8v5"/></symbol>
+  <symbol id="i-bookmark" viewBox="0 0 20 20"><path d="M5.5 3h9v14L10 13.4 5.5 17z"/></symbol>
+  <symbol id="i-info" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7.5"/><path d="M10 9.2v4.6M10 6.3v.1"/></symbol>
   <symbol id="i-close" viewBox="0 0 20 20"><path d="M5 5l10 10M15 5L5 15"/></symbol>
   <symbol id="i-down" viewBox="0 0 20 20"><path d="M10 3.5v13M4.5 11l5.5 5.5 5.5-5.5"/></symbol>
-  <symbol id="i-settings" viewBox="0 0 20 20"><circle cx="10" cy="10" r="2.6"/><path d="M8.7 2.5h2.6l.4 2.1 1.5.9 2-.8 1.3 2.3-1.6 1.4v1.7l1.6 1.4-1.3 2.3-2-.8-1.5.9-.4 2.1H8.7l-.4-2.1-1.5-.9-2 .8-1.3-2.3 1.6-1.4V8.4L3.5 7l1.3-2.3 2 .8 1.5-.9z"/></symbol>
-  <symbol id="i-info" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7.5"/><path d="M10 9.2v4.6M10 6.3v.1"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 20 20"><path d="M2.8 5.2c0-.7.5-1.2 1.2-1.2h3.7l1.8 2h6.5c.7 0 1.2.5 1.2 1.2v7.6c0 .7-.5 1.2-1.2 1.2H4c-.7 0-1.2-.5-1.2-1.2z"/></symbol>
   <symbol id="i-file" viewBox="0 0 20 20"><path d="M5 2.8h6.5L15.5 7v10.2H5zM11.3 3v4.2h4"/></symbol>
-  <symbol id="i-storage" viewBox="0 0 20 20"><ellipse cx="10" cy="5" rx="7" ry="2.5"/><path d="M3 5v10c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5V5M3 10c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5"/></symbol>
-  <symbol id="i-access" viewBox="0 0 20 20"><circle cx="6.5" cy="10" r="3.5"/><path d="M10 10h8M15 10v3M17.8 10v2"/></symbol>
-  <symbol id="i-checkpoint" viewBox="0 0 20 20"><path d="M3 3h11l3 3v11H3zM6 3v5h7V3M6 17v-5h8v5"/></symbol>
 </svg>
-<header id="strip" aria-label="State at a glance">
+<header id="strip" aria-label="The run at a glance">
   <div class="cell what">
+    <div class="who">
+      <button id="life-name" type="button" class="quiet" title="Rename">…</button>
+      <div class="line" id="status-line"><span id="dot" aria-hidden="true"></span><span id="observation-mark" role="status" title="Watch only is on: the page of the run in Run Management"></span><span id="state">…</span><span id="doing"></span></div>
+    </div>
     <button id="sidebar-toggle" type="button" class="icon-button quiet" title="Open sidebar" aria-label="Open sidebar"
             aria-controls="sidebar" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#i-sidebar"/></svg></button>
-    <div id="state" class="big">…</div>
-    <div class="small muted line"><span id="observation-mark" role="status" title="Observation mode in Settings"></span><span id="life-name"></span><span id="doing"></span></div>
   </div>
   <div class="cell ctx" id="ctx">
     <div class="bar" id="ctx-bar" role="img" aria-label="how full the context is">
       <div class="fill" id="ctx-fill"></div>
     </div>
-    <div class="bar-words small" id="ctx-labels"><span id="ctx-words"></span></div>
-  </div>
-  <div class="cell figures small">
-    <div title="the model's speed"><span id="speed">–</span></div>
-    <div title="running for"><span class="muted">up</span> <span id="uptime">–</span></div>
+    <div class="bar-words small"><span id="ctx-words"></span><span id="speed" title="How fast it thinks"></span></div>
   </div>
   <div class="cell power">
-    <button id="power-start" type="button" aria-controls="power-confirm" hidden>Start</button>
-    <button id="pc-continue" type="button" class="primary" hidden disabled>Load model</button>
+    <button id="power-start" type="button" aria-controls="power-confirm" class="primary" hidden>Start</button>
+    <button id="pc-continue" type="button" class="primary" hidden disabled title="It goes on thinking">Start</button>
     <button id="power-stop" type="button" aria-controls="power-confirm" disabled>Stop</button>
     <button id="power-emergency" type="button" aria-controls="power-confirm" disabled class="danger">Emergency stop</button>
     <div id="power-confirm" class="confirm" hidden role="alertdialog" aria-label="Confirm action" aria-describedby="power-what">
-      <div id="power-what"><div id="power-details"></div><div id="power-work" class="small" hidden></div></div>
+      <div id="power-what"></div>
       <div class="confirm-buttons">
-        <button id="power-model" type="button" hidden>Stop model</button>
         <button id="power-yes" type="button">Yes</button>
+        <button id="power-model" type="button" hidden>Only stop thinking</button>
         <button id="power-no" type="button">Cancel</button>
       </div>
+      <div id="power-work" class="small" hidden></div>
     </div>
   </div>
 </header>
 
-<button type="button" id="skip-stream">Skip to messages</button>
+<button type="button" id="skip-stream">Skip to the box to write in</button>
 <div id="news">
   <div id="connection" class="trouble" role="status" hidden>
     <div><strong id="connection-title"></strong><span id="connection-words"></span><span id="connection-last" class="small muted"></span></div>
     <span id="connection-info"></span>
-    <button type="button" id="connection-open" class="small-button" hidden>Open it</button>
     <button type="button" id="connection-try" class="small-button">Try now</button>
     <button type="button" id="connection-hide" class="icon-button small-button" title="Dismiss" aria-label="Dismiss"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
   </div>
@@ -109,15 +126,13 @@
     <button type="button" id="changed-load" class="small-button">Load now</button>
     <button type="button" id="changed-hide" class="icon-button small-button" title="Dismiss" aria-label="Dismiss"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
   </div>
+  <div id="device-wants" role="alert" hidden></div>
   <div id="approval-alert" class="facts" role="status" hidden>
     <span>Tool approval pending</span>
     <button type="button" id="approval-review" class="small-button" aria-controls="drawer">Review</button>
-    <button type="button" id="approval-hide" class="icon-button small-button" title="Dismiss and review later in Settings"
-            aria-label="Dismiss and review later in Settings"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+    <button type="button" id="approval-hide" class="icon-button small-button" title="Dismiss" aria-label="Dismiss"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
   </div>
-  <div id="stop-waits" class="facts small" hidden role="status"></div>
-  <div id="history-note" class="facts small problem" hidden></div>
-  <div id="power-said" class="said" hidden role="status">
+  <div id="power-said" class="said problem" hidden role="alert">
     <span id="power-summary"></span>
     <button type="button" id="power-more" class="small-button">Details</button>
     <button type="button" id="power-hide" class="icon-button small-button" title="Dismiss" aria-label="Dismiss"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
@@ -125,88 +140,57 @@
   <div id="alert" class="alert" hidden role="alert">
     <div><strong id="alert-text"></strong> <span id="alert-time" class="small"></span></div>
     <button id="alert-more" type="button" class="small-button" aria-label="Details of the alert">Details</button>
-    <button id="alert-seen" type="button" class="icon-button small-button" title="Hide (it stays under Alerts)" aria-label="Hide the alert"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+    <button id="alert-seen" type="button" class="icon-button small-button" title="Hide (it stays in Health)" aria-label="Hide the alert"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
   </div>
+  <div id="start-note" class="facts small problem" hidden role="alert"></div>
   <div id="pc-error" class="facts small problem" hidden role="alert"></div>
-  <div id="emergency-mark" class="facts small problem" hidden role="alert">
-    <span>Emergency stop in effect</span>
-    <button type="button" id="emergency-details" class="small-button">Details</button>
-  </div>
-  <div id="fact-thinking" class="facts small problem" hidden role="status"></div>
-  <div id="fact-machine" class="facts small problem" hidden role="status"></div>
-  <div id="fact-internet" class="facts small problem" hidden role="status"></div>
+  <div id="fact-note" class="facts small problem" hidden role="status"></div>
   <div id="door-problem" class="facts small problem" hidden role="status"></div>
   <div id="other-machine" class="facts small problem" hidden role="status"></div>
+  <div id="planned-note" class="facts small" hidden role="status"></div>
   <div id="quiet-note" class="facts small" hidden role="status"></div>
   <div id="repeat-note" class="facts small" hidden role="status"></div>
-  <div id="planned-note" class="facts small" hidden role="status"></div>
-  <div id="notice" class="notice small" hidden role="status"><div><span id="notice-text"></span> <span id="notice-time"></span></div>
-    <button id="notice-more" type="button" class="small-button" aria-label="Details of the notice">Details</button>
-    <button id="notice-seen" type="button" class="icon-button small-button" title="Hide (it stays under Alerts)" aria-label="Hide the notice"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></div>
 </div>
 
 <main id="main">
   <div id="sidebar-backdrop" hidden></div>
   <nav id="sidebar" aria-label="Navigation" hidden>
-    <button id="sidebar-live" type="button" aria-current="true"><svg class="icon" aria-hidden="true"><use href="#i-live"/></svg><span>Live view</span></button>
-    <div id="tabs">
-      <h3>Now</h3>
-      <button data-tab="state" type="button"><svg class="icon" aria-hidden="true"><use href="#i-state"/></svg>Status</button>
-      <button data-tab="alerts" type="button"><svg class="icon" aria-hidden="true"><use href="#i-alerts"/></svg>Alerts</button>
-      <button data-tab="away" type="button"><svg class="icon" aria-hidden="true"><use href="#i-away"/></svg>While you were away</button>
-      <h3>Archive</h3>
-      <button data-tab="timeline" type="button"><svg class="icon" aria-hidden="true"><use href="#i-timeline"/></svg>Timeline</button>
-      <button data-tab="bookmarks" type="button"><svg class="icon" aria-hidden="true"><use href="#i-bookmark"/></svg>Bookmarks</button>
-      <button data-tab="contexts" type="button"><svg class="icon" aria-hidden="true"><use href="#i-contexts"/></svg>Contexts</button>
-      <button data-tab="notes" type="button"><svg class="icon" aria-hidden="true"><use href="#i-notes"/></svg>Notes</button>
-      <button data-tab="journal" type="button"><svg class="icon" aria-hidden="true"><use href="#i-journal"/></svg>Journal</button>
-      <button data-tab="alarms" type="button"><svg class="icon" aria-hidden="true"><use href="#i-alarms"/></svg>Alarms</button>
-      <h3>Measurements</h3>
-      <button data-tab="health" type="button"><svg class="icon" aria-hidden="true"><use href="#i-health"/></svg>Health</button>
-      <button data-tab="stats" type="button"><svg class="icon" aria-hidden="true"><use href="#i-stats"/></svg>Statistics</button>
-      <button data-tab="storage" type="button"><svg class="icon" aria-hidden="true"><use href="#i-storage"/></svg>Storage</button>
-      <h3>Logs</h3>
-      <button data-tab="operations" type="button"><svg class="icon" aria-hidden="true"><use href="#i-operations"/></svg>Run controls</button>
-      <button data-tab="egress" type="button"><svg class="icon" aria-hidden="true"><use href="#i-egress"/></svg>Connections</button>
-      <button data-tab="hostlog" type="button"><svg class="icon" aria-hidden="true"><use href="#i-hostlog"/></svg>Harness log</button>
-      <button data-tab="diagnostics" type="button"><svg class="icon" aria-hidden="true"><use href="#i-diagnostics"/></svg>Diagnostics</button>
-    </div>
-    <button id="sidebar-settings" type="button" data-tab="settings"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>Settings</button>
+    <button id="sidebar-live" type="button" data-place="live" aria-current="true"><svg class="icon" aria-hidden="true"><use href="#i-live"/></svg><span>Live view</span></button>
+    <button id="sidebar-runs" type="button" data-place="runs"><svg class="icon" aria-hidden="true"><use href="#i-runs"/></svg><span>Run Management</span></button>
+    <button type="button" data-place="history"><svg class="icon" aria-hidden="true"><use href="#i-history"/></svg><span>History</span></button>
+    <button id="sidebar-health" type="button" data-place="health"><svg class="icon" aria-hidden="true"><use href="#i-health"/></svg><span>Health</span><span id="health-count" class="count" hidden></span></button>
+    <button id="sidebar-settings" type="button" data-place="settings"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg><span>Settings</span></button>
   </nav>
   <div id="sidebar-resize" role="separator" tabindex="0" aria-label="Sidebar width" aria-controls="sidebar"
        aria-orientation="vertical" aria-valuemin="180" aria-valuemax="400" aria-valuenow="232"
        title="Drag or use the arrow keys to resize. Drag left or press Enter to hide. Double-click to reset."></div>
   <div id="sidebar-edge" aria-hidden="true"></div>
-  <section id="large" aria-label="What the model does">
+  <section id="large" aria-label="Live view">
     <div id="views-row">
       <div role="tablist" id="views" aria-label="What to look at">
-        <button role="tab" id="tab-stream" data-view="stream" type="button" aria-controls="view-stream">Stream</button>
+        <button role="tab" id="tab-stream" data-view="stream" type="button" aria-controls="view-stream">Messages<span id="mail-count" class="count" hidden></span></button>
         <button role="tab" id="tab-screen" data-view="screen" type="button" aria-controls="view-screen">Screen</button>
       </div>
-      <button id="toggle-mail" type="button" aria-controls="mail" aria-expanded="false" title="Messages">
-        <svg class="icon" aria-hidden="true"><use href="#i-messages"/></svg>
-        <span class="mail-label">Messages</span><span id="mail-count" hidden></span>
-      </button>
+      <details id="filter-box">
+        <summary class="button icon-button" title="Filter" aria-label="Filter"><svg class="icon" aria-hidden="true"><use href="#i-filter"/></svg><span id="filter-count"></span></summary>
+        <div id="filters" role="group" aria-label="Filter"></div>
+      </details>
+      <span id="screen-time" class="small muted" hidden></span>
       <div id="stream-tools">
-        <details id="filter-box">
-          <summary class="button" title="Choose what the stream shows"><svg class="icon" aria-hidden="true"><use href="#i-filter"/></svg><span>Filter<span id="filter-count"></span></span></summary>
-          <div id="filters" role="group" aria-label="What the stream shows"></div>
-        </details>
-        <button type="button" id="search-open" class="icon-button" title="Search the archive" aria-label="Search the archive" aria-controls="search-form" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></button>
         <form id="search-form" role="search">
           <button type="button" id="search-close" class="icon-button" title="Close search" aria-label="Close search"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
           <input id="search" type="search" placeholder="Search" aria-label="Search the archive">
           <button type="submit" class="icon-button" title="Search" aria-label="Search"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></button>
         </form>
+        <button type="button" id="search-open" class="icon-button" title="Search" aria-label="Search" aria-controls="search-form" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></button>
       </div>
-      <span id="screen-time" class="small muted" hidden></span>
-      <button id="checkpoint-open" type="button" class="icon-button" title="Save checkpoint" aria-label="Save checkpoint"
-              aria-controls="drawer" hidden><svg class="icon" aria-hidden="true"><use href="#i-checkpoint"/></svg></button>
+      <button id="checkpoint-open" type="button" class="icon-button" title="Save checkpoint" aria-label="Save checkpoint" hidden><svg class="icon" aria-hidden="true"><use href="#i-checkpoint"/></svg></button>
     </div>
+    <div id="checkpoint-line" class="small" role="status"></div>
     <div id="away-banner" class="away small" hidden></div>
     <div id="view-box">
       <div id="view-stream" class="view" role="tabpanel" aria-labelledby="tab-stream">
-        <div id="stream" tabindex="0" role="log" aria-label="the stream of the model's life" aria-live="off">
+        <div id="stream" tabindex="0" role="log" aria-label="Messages, thinking and steps" aria-live="off">
           <div id="stream-top" class="small muted"></div>
           <div id="entries"></div>
         </div>
@@ -219,40 +203,40 @@
         </div>
       </div>
     </div>
-
-    <aside id="drawer" hidden aria-labelledby="drawer-title">
-      <div class="drawer-head"><div>
-        <button id="drawer-sections" type="button" class="small-button" aria-controls="sidebar">Sections</button>
-        <h2 id="drawer-title">Details</h2><span id="drawer-info"></span></div>
-        <button id="drawer-close" type="button" class="icon-button quiet" title="Close" aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
-      </div>
-      <div id="panel" role="region" aria-labelledby="drawer-title" tabindex="0"></div>
-    </aside>
   </section>
 
-  <section id="mail" aria-label="Messages" hidden>
-    <div class="box-title"><div id="mail-head"><span id="mail-title">Messages</span></div>
-      <button id="mail-older" class="small-button" type="button" hidden>Earlier messages</button>
-      <button id="close-mail" type="button" class="icon-button quiet" title="Close messages" aria-label="Close messages"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></div>
-    <div id="conversation-box">
-      <div id="conversation" tabindex="0" role="log" aria-label="the messages"></div>
-      <button id="mail-newest" type="button" class="newer" hidden><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg><span>Newest</span></button>
-    </div>
+  <section id="drawer" hidden aria-labelledby="drawer-title">
+    <div class="drawer-head"><h2 id="drawer-title"></h2><span id="drawer-info"></span></div>
+    <div id="pages" role="tablist" aria-labelledby="drawer-title"></div>
+    <div id="panel" role="region" aria-labelledby="drawer-title" tabindex="0"></div>
   </section>
 </main>
 
 <footer id="dock">
   <div id="kept" role="region" aria-label="Unsent text from before this page was loaded" tabindex="0" hidden></div>
+  <div id="waiting" role="region" aria-label="Not delivered yet" hidden></div>
   <form id="composer">
     <div id="attached" hidden></div>
+    <div id="command-said" role="status" hidden></div>
     <div id="sent-line" class="small" aria-live="polite"></div>
+    <div id="dictating" hidden><meter id="dictating-level" min="0" max="1" value="0" aria-hidden="true"></meter><span id="dictating-words" role="status"></span><span id="dictating-time"></span>
+      <button id="dictating-cancel" type="button" class="small-button quiet">Cancel</button></div>
+    <div id="command-list" role="listbox" aria-label="Commands" hidden></div>
+    <div id="attach-menu" role="menu" aria-label="Add to the message" hidden>
+      <button id="attach-files" type="button" role="menuitem" tabindex="-1"><svg class="icon" aria-hidden="true"><use href="#i-file"/></svg>Files</button>
+      <button id="attach-photos" type="button" role="menuitem" tabindex="-1"><svg class="icon" aria-hidden="true"><use href="#i-photo"/></svg>Photos</button>
+      <button id="attach-folder" type="button" role="menuitem" tabindex="-1" hidden><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg>Folder</button>
+      <button id="attach-commands" type="button" role="menuitem" tabindex="-1"><svg class="icon" aria-hidden="true"><use href="#i-command"/></svg>Commands</button>
+    </div>
     <div id="composer-box">
-      <input id="files" type="file" multiple tabindex="-1" aria-hidden="true"
-             accept=".txt,.md,.csv,.log,.json,text/plain,text/markdown,image/png,image/jpeg">
-      <button id="attach" type="button" class="icon-button quiet" title="Attach a text file or pictures"
-              aria-label="Attach a text file or pictures"><svg class="icon" aria-hidden="true"><use href="#i-attach"/></svg></button>
-      <textarea id="message" rows="1" autocomplete="off" placeholder="Write to the model"
-                title="Enter sends, Shift+Enter starts a new line" aria-label="Your message to the model"></textarea>
+      <button id="attach" type="button" class="icon-button quiet" title="Add files, photos or a command" aria-label="Add files, photos or a command"
+              aria-haspopup="menu" aria-controls="attach-menu" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button>
+      <textarea id="message" rows="1" autocomplete="off" title="Enter sends, Shift+Enter starts a new line"
+                aria-label="Your message" aria-controls="command-list" aria-autocomplete="list"></textarea>
+      <input id="files" type="file" multiple tabindex="-1" aria-hidden="true" accept=".txt,.md,.csv,.log,.json,text/plain,text/markdown,image/png,image/jpeg">
+      <input id="photos" type="file" multiple tabindex="-1" aria-hidden="true" accept="image/png,image/jpeg">
+      <input id="folder" type="file" multiple webkitdirectory tabindex="-1" aria-hidden="true">
+      <button id="dictate" type="button" class="icon-button quiet" title="Dictate" aria-label="Dictate" hidden><svg class="icon" aria-hidden="true"><use href="#i-microphone"/></svg></button>
       <button id="send" type="submit" class="primary icon-button" title="Send (Enter)" aria-label="Send" disabled><svg class="icon" aria-hidden="true"><use href="#i-send"/></svg></button>
     </div>
   </form>

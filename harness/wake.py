@@ -10,7 +10,7 @@ from typing import Optional, Sequence
 from . import archive as A
 from .archive import Item
 from .journal import JournalEntry
-from .naming import SAVED, canonical, tool
+from .naming import ENTRY_CUT_OFF, SAVED, Saved, canonical, tool
 from .notes import NOTES_PATH
 from .recall import quoted, title_words
 from .text import (READ_MARK, clip, fmt_ts, fmt_ts_seconds,
@@ -144,22 +144,17 @@ def template_turn(template_file: Path, thinking_level: Optional[str], tools: lis
             f"{before}{listed}{after}{call_form}")
 
 
-
-ENTRY_CUT_OFF = ("it is the text of a reply that reached the room left in the context and was "
-                 "cut off there")
-
-
 def opening(entry: Optional[JournalEntry], tz: str = "UTC", cap: Optional[int] = None,
-            cut_off: bool = False, renamed: bool = False, at_offset: bool = False) -> str:
+            cut_off: bool = False, renamed: Saved | None = None, at_offset: bool = False) -> str:
     """The latest journal entry at a context start. `cap` (Settings.handover "staged"): at
     most that many characters of it are shown, a cut one with its length and the item that
     has all of it. `cut_off`: the reply it was saved from was cut off at its room, and the
-    heading says so. `renamed` (Settings.new_names): said as naming.SAVED says it. `at_offset`
+    heading says so. `renamed` (naming.saved): the words a new life has for it. `at_offset`
     (naming.shorter): a cut one says too where in its item the rest begins."""
     if entry is None:
-        return NO_RECAP_YET if renamed else "[journal: no entries yet]"
+        return renamed.none_yet if renamed else "[journal: no entries yet]"
     if renamed:
-        return _opening_renamed(entry, tz, cap, cut_off, at_offset)
+        return _opening_renamed(entry, tz, cap, cut_off, at_offset, renamed)
     name, end = "journal entry", JOURNAL_END
     where = f"context {entry.context_no}"
     if entry.first_item and entry.last_item:
@@ -181,8 +176,8 @@ def opening(entry: Optional[JournalEntry], tz: str = "UTC", cap: Optional[int] =
 
 
 def _opening_renamed(entry: JournalEntry, tz: str, cap: Optional[int], cut_off: bool,
-                     at_offset: bool = False) -> str:
-    """opening() in a new life: the same facts, said as naming.SAVED says them."""
+                     at_offset: bool, words: Saved) -> str:
+    """opening() in a new life: the same facts in its own words."""
     n = entry.context_no if entry.context_no is not None else "?"
     span = (f" (archive items {entry.first_item}-{entry.last_item})"
             if entry.first_item and entry.last_item else "")
@@ -195,14 +190,14 @@ def _opening_renamed(entry: JournalEntry, tz: str, cap: Optional[int], cut_off: 
             more += f", the rest from offset {len(text)}"
     body = marked(text) if text.strip() else "(empty)"
     if entry.edit_of:
-        head = SAVED.heading_edited.format(n=n, span=span, more=more, ts=fmt_ts(entry.ts, tz),
+        head = words.heading_edited.format(n=n, span=span, more=more, ts=fmt_ts(entry.ts, tz),
                                            mark=MARK_NOTE)
     else:
         if cut_off:
-            more += f"; {ENTRY_CUT_OFF}"
-        head = SAVED.heading.format(n=n, span=span, more=more, ts=fmt_ts(entry.ts, tz),
+            more += f"; {words.cut_off}"
+        head = words.heading.format(n=n, span=span, more=more, ts=fmt_ts(entry.ts, tz),
                                     mark=MARK_NOTE)
-    return f"{head}\n{body}\n{SAVED.end}"
+    return f"{head}\n{body}\n{words.end}"
 
 
 
@@ -211,13 +206,13 @@ READ_MAIL_SHOWN = "a message that arrived, as read_mail showed it"
 
 
 def describe_source(item: Item, notes_path: str = NOTES_PATH, fixed: bool = False,
-                    renamed: bool = False) -> str:
+                    renamed: Saved | None = None) -> str:
     """How an item of the archive is labelled to the model. Never by who sent a message
     or changed a file from outside: the harness's text names no one. A trial's
     planted past is labelled as what it stands for (the mark stays in its meta).
     `fixed` (Settings.review_fixes): a read_mail result that shows a message is labelled
-    as the message it holds. `renamed` (Settings.new_names): an entry is labelled by how it
-    was saved, as naming.SAVED says it."""
+    as the message it holds. `renamed` (naming.saved): an entry is labelled by how it
+    was saved, in the words a new life has for it."""
     if fixed and item.kind == A.OBSERVATION and item.meta.get("tool") == "read_mail" \
             and not item.meta.get("is_error") and item.text.startswith(_MAIL_START):
         return READ_MAIL_SHOWN
@@ -257,7 +252,7 @@ def describe_source(item: Item, notes_path: str = NOTES_PATH, fixed: bool = Fals
     if item.kind == A.THOUGHT and item.meta.get("thinking"):
         return "you thought"
     if renamed and item.kind == A.JOURNAL:
-        return saved_label(item)
+        return saved_label(item, renamed)
     return {A.JOURNAL: "from your journal", A.ACTION: "you did",
             A.MAIL_OUT: "you sent"}.get(item.kind, "you wrote")
 
@@ -306,23 +301,23 @@ def carried(text: str, *, what: str, total_chars: int, first_item: int, last_ite
     return f"[{what}: {shown}; {where} all of it; {MARK_NOTE}]\n{marked(text)}\n{CARRIED_END}"
 
 
-def saved_label(item: Item) -> str:
-    """The label of an entry in a new life (naming.SAVED): given to end_context, the last reply
+def saved_label(item: Item, words: Saved) -> str:
+    """The label of an entry in a new life (naming.saved): given to end_context, the last reply
     of a context, a copy the model changed, or (planted for a trial, or recorded without saying how)
     a text saved when a context ended."""
     if item.meta.get("edit_of_item"):
-        return SAVED.label_changed
-    return {"end_context": SAVED.label_tool, "last_reply": SAVED.label_last}.get(
-        item.meta.get("how"), SAVED.label_other)
+        return words.label_changed
+    return {"end_context": words.label_tool, "last_reply": words.label_last}.get(
+        item.meta.get("how"), words.label_other)
 
 
 def timeline(entries: Sequence[JournalEntry], tz: str, chars: int, fixed: bool = False,
-             renamed: bool = False, quote: bool = False) -> str:
+             renamed: Saved | None = None, quote: bool = False) -> str:
     """One line per earlier context, each the first words of the model's own journal entry
     (`fixed`, Settings.review_fixes: quoted as JSON writes them, recall.quoted; `renamed`,
-    Settings.new_names: named as naming.RENAMED has it; `quote`, Settings.quoted_in_lines:
+    naming.saved: named as a new life has it; `quote`, Settings.quoted_in_lines:
     quoted by text.held)."""
-    lines = [SAVED.timeline if renamed
+    lines = [renamed.timeline if renamed
              else "[earlier contexts: the first words of each journal entry]"]
     for e in entries:
         first, cut = clip(one_line(e.text), chars)

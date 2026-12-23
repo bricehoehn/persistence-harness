@@ -6,9 +6,10 @@
 const Device = {
   KEY: "window:device", OLD: "window:appearance", FORMAT: "owner-page-preferences", MOST_BYTES: 2048,
   // each preference: what it may be, the default first
-  ALLOWED: { theme: ["system", "light", "dark"], size: ["standard", "small", "large", "largest"], density: ["comfortable", "compact"],
+  ALLOWED: { theme: ["system", "light", "dark"], size: ["standard", "small", "large", "largest"], width: ["standard", "wide", "full"], density: ["comfortable", "compact"],
              notify: [false, true], messages: [true, false], alerts: [true, false],
-             quiet: [0, 5, 10, 15, 30, 60, 120, 240], repeats: [false, true] },      // (quiet: minutes, 0 is off)
+             quiet: [0, 5, 10, 15, 30, 60, 120, 240], repeats: [false, true],         // (quiet: minutes, 0 is off)
+             commands: [true, false] },
   dark: matchMedia("(prefers-color-scheme: dark)"),
   values: {}, saved: {}, kept: true,
   around: (change) => change(),                       // (the page keeps the reader's place around a change)
@@ -34,9 +35,9 @@ const Device = {
     this.show();
   },
   show() {
-    const { theme, size, density } = this.values, root = document.documentElement;
+    const { theme, size, width, density } = this.values, root = document.documentElement;
     const shown = theme === "system" ? (this.dark.matches ? "dark" : "light") : theme;
-    this.around(() => Object.assign(root.dataset, { theme: shown, size, density }));
+    this.around(() => Object.assign(root.dataset, { theme: shown, size, width, density }));
     document.querySelector('meta[name="color-scheme"]').content = shown;
     this.shown();
     document.dispatchEvent(new Event("appearance"));
@@ -49,6 +50,8 @@ const Device = {
     let file;
     try { file = JSON.parse(text); } catch { return null; }
     if (!same(file, ["format", "version", "preferences"]) || file.format !== this.FORMAT || file.version !== 1) return null;
+    for (const later of [["width"], ["width", "commands"]])                   // (made before there were these)
+      if (same(file.preferences, Object.keys(this.ALLOWED).filter((key) => !later.includes(key)))) Object.assign(file.preferences, this.defaults(later));
     if (!same(file.preferences, Object.keys(this.ALLOWED))) return null;
     return Object.entries(file.preferences).every(([key, value]) => this.allowed(key, value)) ? file.preferences : null;
   },

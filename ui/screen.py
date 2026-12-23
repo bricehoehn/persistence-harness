@@ -11,9 +11,9 @@ freeze waits for a greeting. The socket deadline covers the QMP exchange. Local 
 file work happens outside that connection. QMP lines and picture files are limited to
 LINE_BYTES and PICTURE_BYTES respectively.
 
-Looking only: the one command sent besides the greeting is `screendump`, which
-reads QEMU's copy of the display. Nothing reaches the model's machine, so nothing in it
-can tell. QEMU (at low integrity) writes the picture into a folder of the
+Looking, and one thing more: besides `screendump`, which reads QEMU's copy of the display, and
+`query-status` there are `snapshot` and `drop_snapshot`: QEMU makes or deletes a checkpoint's
+copy inside the disk file while the machine runs. Nothing reaches the model's machine, so nothing in it can tell. QEMU (at low integrity) writes the picture into a folder of the
 window's own beside the harness's (<machine>\\run\\view), where it is read and
 deleted at once.
 
@@ -51,6 +51,7 @@ LINE_BYTES = 64 * 1024
 PICTURE_BYTES = 32 * 1024 * 1024
 READ_PIECE = 1024 * 1024
 STAND_DOWN_SECONDS = 60.0
+DISK_DEVICE = "virtio0"
 NOT_RUNNING = "the model's machine is not running"
 
 
@@ -193,6 +194,24 @@ class ScreenView:
                 self._why = self._reason(e)
                 return None, self._why
             return (answer if isinstance(answer, dict) else {}), VIEW_SOCKET
+
+    def snapshot(self, name: str) -> None:
+        """QEMU makes a snapshot of the machine's disk as it is at this moment, and the machine goes
+        on. Whether it is there is read from the disk file: an answer can come too late."""
+        self._change_disk("blockdev-snapshot-internal-sync", name)
+
+    def drop_snapshot(self, name: str) -> None:
+        """QEMU deletes one from the disk it has open. Whether it is gone: as above."""
+        self._change_disk("blockdev-snapshot-delete-internal-sync", name)
+
+    def _change_disk(self, command: str, name: str) -> None:
+        with self._lock:
+            if standing := self._standing_down():
+                raise ScreenUnavailable(standing)
+            with suppress(OSError, ValueError):
+                self._look(
+                    lambda deadline: self._ask(deadline, command, device=DISK_DEVICE, name=name)
+                )
 
     def _standing_down(self) -> str:
         """Leave the sockets free near a stop mark. Bound clock skew in both directions."""

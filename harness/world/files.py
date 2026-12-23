@@ -412,6 +412,18 @@ class ShellFiles:
         except MachineUnreachable as e:
             raise FilesUnavailable(str(e)) from e
 
+    def hold_disk(self, look=lambda: None):
+        """The machine's file system held still for a copy of its disk (disk_hold.DiskHold). Where
+        that cannot be done (`held` False), what was written so far is at least on the disk.
+        `look()` is asked while the machine is waited for, and may raise."""
+        from .disk_hold import DiskHold
+
+        hold = DiskHold(self.shell, look)
+        if not hold.held:
+            hold.end()
+            self._answer(f"sync && printf '%s\n' {_OK} {_END}")
+        return hold
+
     def _answer(self, command: str) -> tuple[str, str]:
         """Run a command that answers between a marker line and the end line.
         Returns the first marker and everything between it and the end line."""

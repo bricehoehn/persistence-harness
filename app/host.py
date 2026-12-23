@@ -41,6 +41,7 @@ from harness.life_folder import (
     harness_running,
     life_settings,
 )
+from harness.run_selection import SelectionError
 from scripts import checkpoint
 from ui import managed
 from ui.application import Application
@@ -48,7 +49,7 @@ from ui.life import Life, WindowError
 from ui.server import LOOK_HEADER
 from vm.private import PrivateError, _close_empty, current_user, private_folder
 
-from . import first_run, hardware, own, remote
+from . import dictation, first_run, hardware, models, notices, own, remote, updates
 from .away import STOP, Away
 from .devices import ROUTES as DEVICE_ROUTES
 from .devices import Devices
@@ -64,6 +65,7 @@ LOOK_SECONDS = 3.0
 HOLD_SECONDS = 60.0
 QUIT_SECONDS = 265.0
 AGAIN_SECONDS = 30.0
+LATE_SECONDS = 20.0
 ALERT_SECONDS = 3600.0
 PAGE_KEYS = "APP_PAGE_KEYS"
 ADD_SECONDS = 30.0
@@ -71,8 +73,10 @@ SIGN_OUT_SECONDS = 3.5
 NOT_OUT = "The address for your other devices could not be taken out of Tailscale. "
 FIRST = "first-run"
 LOCK = Path("data") / "harness.lock"
+NOW, RETRY, OTHER = "/api/app/now", "/api/app/retry", "/api/app/other-run"
 RUN, MACHINE, INTERNET = "the run", "the model's machine", "the machine's way to the internet"
 START = "a start that is under way"
+CONTROL = "It can open and control this application. Settings shows all devices."
 HIDDEN = (
     "a Python program (number {} in Windows' Task Manager) that cannot be looked at. It may belong"
     " to another program that runs as administrator: close that one, then try again"
@@ -128,7 +132,10 @@ class Host:
         new_run = tomllib.loads((ROOT / "app" / "new_run.toml").read_text("utf-8"))
         pause = new_run["draft"]["max_sleep_seconds"] // 60
         settings = new_run["settings"] | hardware.new_machine()
-        self.application = Application(self.version, settings, pause_minutes=pause)
+        shown = self.product.get("shown", self.version)
+        self.application = Application(shown, settings, pause_minutes=pause)
+        self.application.opening = new_run["opening"]
+        self.application.new_name = new_run["draft"]["name"]
         self.application.first_text = partial(
             first_run.registered_text, data, self.application.machine
         )
@@ -139,6 +146,20 @@ class Host:
         self.trouble = ""
         self._first_name: str | None = None
         self._adding = False
+
+
+        outside = models.Outside(at_work=self._run_with_card)
+        self.models = models.Models(data, self.page, outside)
+        self.dictation = dictation.Dictation(data)
+        self.workers: list = [self.models, self.dictation]
+        self.application.not_ready = self.models.testing
+        self._leaving = False
+        self._gone_at = time.monotonic()
+        self._heard = -HOLD_SECONDS * 2
+        self._news = notices.News()
+        looks = bool(self.product.get("update_address"))
+        self.updates = updates.Updates(looks, self._run_at_work, self._look_now_please)
+        self.updates.window = lambda: time.monotonic() - self._heard < HOLD_SECONDS * 2
         self._wake = threading.Event()
         self._look_now = threading.Event()
         self._done, self._code = False, 0
@@ -240,6 +261,7 @@ class Host:
             ("POST", "/host/stop-run"): self._stop_run,
             ("POST", "/host/quit"): self._quit,
             ("POST", "/host/sign-out"): self._sign_out,
+            ("POST", "/host/update"): self.updates.told,
         }
         order = [last] if last in self.ports else []
         until = time.monotonic() + (SAME_PORT_SECONDS if order else 0)
@@ -262,17 +284,81 @@ class Host:
         entry = Entry(self.front, devices, login, port=self.entry_port)
         self.remote = remote.Remote(self.data, entry, tool=self.tool(), port=self.entry_port)
         entry.mark = self.remote.mark
-        self.front.at_pc = {
+        contact = self.product.get("address", "https://localhost")
+        self.notices = notices.Notices(self.data, contact, devices.there)
+        cut = devices.removed
+
+        def removed(own_id: str) -> None:
+            cut(own_id)
+            self.notices.forget(own_id)
+
+        devices.removed = removed
+        devices.asked_now = self._look_now_please
+        devices.joined = lambda name: self.notices.tell(notices.ADDED, f"{name} was added", CONTROL)
+
+
+        self.front.hosted = {
             **dict.fromkeys(remote.ROUTES, self.remote.answer),
             **dict.fromkeys(DEVICE_ROUTES, devices.answer),
             **dict.fromkeys(own.ROUTES, self._own().answer),
+            **dict.fromkeys(notices.ROUTES, self.notices.answer),
+            **dict.fromkeys(updates.ROUTES, self.updates.answer),
+            **dict.fromkeys(models.ROUTES, self.models.answer),
+            **dict.fromkeys(dictation.ROUTES, self.dictation.answer),
+            NOW: self._now,
+            RETRY: self._retry,
+            OTHER: self._other_run,
         }
-        self._entry = entry
+        self.front.raw = {dictation.SOUND: dictation.MOST_BYTES}
+        self.front.late = lambda: time.monotonic() - self._gone_at > LATE_SECONDS or bool(self.trouble)
+        self.front.also_in_setup = notices.ROUTES | updates.ROUTES | {own.QUIT, NOW}
+        self._entry, self._devices = entry, devices
         return devices, entry
 
     def _own(self) -> own.Own:
         unknown = partial(getattr, self.application, "unknown", ())
         return own.Own(self.data, self.product, self._quit, self.add, unknown)
+
+    def _now(self, method: str, _path: str, _body: dict | None = None, asker=None) -> tuple:
+        """What can come up at any moment. The page asks every few seconds while it is seen."""
+        if method != "GET":
+            return HTTPStatus.NOT_FOUND, {"error": "there is nothing here"}
+        self.notices.looked(notices.PC if asker is None else asker.device.id)
+        return HTTPStatus.OK, {
+            "asking": self._devices.asking(),
+            "update": self.updates.look(),
+            "loading": self._loading(),
+            "quitting": self._leaving,
+        }
+
+    def _retry(self, method: str, _path: str, _body: dict | None = None, _asker=None) -> tuple:
+        """The owner does not want to wait until the page is tried again by itself."""
+        if method != "POST":
+            return HTTPStatus.NOT_FOUND, {"error": "there is nothing here"}
+        self._wake.set()
+        return HTTPStatus.OK, {}
+
+    def _other_run(self, method: str, _path: str, body: dict | None = None, _asker=None) -> tuple:
+        """While the page of the chosen run cannot be opened: the others, and one of them instead.
+        The registry looks into none that is chosen away; that nothing of it works is proven here."""
+        if self.page() is not None or not self.set_up():
+            return HTTPStatus.CONFLICT, {"error": "The page of a run is open. Switch there."}
+        try:
+            if method == "GET":
+                found = managed.runs_beside(self.data / FIRST, self.storage, self.application)
+                return HTTPStatus.OK, {"runs": found}
+            if type(run_id := (body or {}).get("id")) is not str:
+                return HTTPStatus.BAD_REQUEST, {"error": "Choose a run."}
+            if still := self._left():
+                words = f"Stop the run first. Still there: {still[0]}."
+                return HTTPStatus.CONFLICT, {"error": words}
+            given = (self.data / FIRST, self.storage, self.application, run_id)
+            managed.choose_beside(*given, lambda: not self._left())
+        except (LifeBusy, SelectionError, OSError, ValueError) as error:
+            _say(f"other run: {type(error).__name__}: {error}")
+            return HTTPStatus.CONFLICT, {"error": "This did not work just now. Try again."}
+        self._wake.set()
+        return HTTPStatus.OK, {}
 
     def _access_folder(self) -> Path | None:
         """Where the viewer keeps access.db, once it does."""
@@ -352,6 +438,7 @@ class Host:
                 self.trouble = ""
                 self._shown = self.opened.page.life.folder
                 self._look_now.set()
+                self._models_go_on()
                 while not (self._done or self._adding or self.opened.finished.wait(0.2)):
                     pass
                 if not (self._done or self._adding):
@@ -365,8 +452,14 @@ class Host:
             _say(f"viewer: {type(error).__name__}: {error}")
             _say("".join(traceback.format_tb(error.__traceback__)))
         finally:
-            self.opened = None
+            self.opened, self._gone_at = None, time.monotonic()
             self._look_now.set()
+
+    def _models_go_on(self) -> None:
+        try:
+            self.models.begin()
+        except Exception as error:
+            _say(f"models: {type(error).__name__}: {error}")
 
     def _words(self) -> str:
         return self.trouble or "The page is being opened."
@@ -378,6 +471,7 @@ class Host:
             after = int(query.get("after", 0))
         except ValueError:
             after = 0
+        self._heard = time.monotonic()
         with self._changed:
             self._changed.wait_for(lambda: self._seq > 0, LOOK_SECONDS * 2)
             if after > 0:
@@ -395,13 +489,16 @@ class Host:
             return {"accepted": False}, None
 
     def _quit(self, body: dict):
-        """Ends the run with its machine, and then this program. It stays when something is left."""
-        with self._quitting:
+        """Ends the run with its machine, and then this program. It stays when something is left.
+        With "idle" nothing is ended: what works is named at once (the X of the window asks so)."""
+        with self._quitting, self._shown_as_leaving():
             until, asked = time.monotonic() + QUIT_SECONDS, set()
             while still := self._left():
+                if body.get("idle") is True:
+                    return {"gone": False, "still": still}, None
                 self._stop(asked)
-                if (setup := self.front.setup) is not None:
-                    setup.stop()
+                for job in self._jobs():
+                    job.stop()
                 if time.monotonic() > until:
                     return {"gone": False, "still": still}, None
                 time.sleep(1)
@@ -418,6 +515,14 @@ class Host:
                     "another program on this PC could answer at that address."
                 )
             return said, self._end
+
+    @contextlib.contextmanager
+    def _shown_as_leaving(self):
+        self._leaving = True
+        try:
+            yield
+        finally:
+            self._leaving = self._done
 
     def _sign_out(self, _body: dict):
         """Windows ends the session, and nothing works any more: only the address is taken out."""
@@ -488,6 +593,29 @@ class Host:
                 left[RUN] = None
         return list(left)
 
+    def _jobs(self) -> list:
+        """What can load or install something now: setup, while it is open, and the workers."""
+        setup = None if self.front is None else self.front.setup
+        return [*([] if setup is None else [setup]), *self.workers]
+
+    def _loading(self) -> dict | None:
+        """{"what", "percent" (None: not known)} while something is loaded or installed. More, if
+        so: "failed", why it stopped; "paused"; "waits", the question it has at the PC. It keeps
+        the PC awake itself."""
+        for job in self._jobs():
+            if (tell := getattr(job, "loading", None)) is not None:
+                if load := tell():
+                    return load
+            elif job.working():
+                return {"what": "Setup", "percent": None}
+        return None
+
+    @staticmethod
+    def _starting_from_the_list(page):
+        """What starts a run by itself from the page's list (ui/run_start.py), if it is at work."""
+        found = getattr(getattr(page, "runs", None), "starting", None)
+        return found if found is not None and found.working else None
+
     def _starting(self, page) -> bool:
         start = getattr(page.life, "_start", None) if page is not None else None
         return bool(start) and start[0].poll() is None
@@ -498,10 +626,10 @@ class Host:
             left = {name: None for names in self._at_work().values() for name in names}
         except OSError:
             left = {unknown("a folder of runs could not be read"): None}
-        if self._starting(self.page()):
+        if self._starting(self.page()) or self._starting_from_the_list(self.page()):
             left[START] = None
-        if (setup := self.front.setup) is not None:
-            left |= dict.fromkeys(setup.working())
+        for job in self._jobs():
+            left |= dict.fromkeys(job.working())
         left |= dict.fromkeys(self._machine())
         return list(left) or self._programs()
 
@@ -542,6 +670,8 @@ class Host:
         same time, and with `asked` never twice for the same. False when one could not be asked, or
         it is not known which work."""
         page, good = self.page(), True
+        if starting := self._starting_from_the_list(page):
+            starting.call_off()
         asked = set() if asked is None else asked
         try:
             work = {folder.resolve(): left for folder, left in self._at_work().items()}
@@ -576,12 +706,36 @@ class Host:
 
 
 
+    def _look_now_please(self) -> None:
+        self._look_now.set()
+
+    def _run_at_work(self) -> str:
+        """The run that a stop would end now, by the last look."""
+        return self._state.get("run") or "The run" if self._state.get("working") else ""
+
+    def _run_with_card(self) -> str:
+        page = self.page()
+        starts = self._starting(page) or self._starting_from_the_list(page)
+        starts = starts or self.application.launches
+        return self._run_at_work() or ("A run" if starts else "")
+
+    def _tell_news(self) -> None:
+        page = self.page()
+        life = None if page is None else page.life
+        asks = self._devices.asking()
+        for one in self._news.look(life, self.trouble, self._loading(), asks):
+            self.notices.tell(*one)
+
     def _watch(self) -> None:
         awake, tend_at = False, time.monotonic() + remote.TEND_SECONDS
         while not self._done:
             if time.monotonic() >= tend_at:
                 tend_at = time.monotonic() + remote.TEND_SECONDS
                 threading.Thread(target=self.remote.tend, daemon=True).start()
+            try:
+                self._tell_news()
+            except Exception as error:
+                _say(f"news: {type(error).__name__}: {error}")
             try:
                 now = self._look()
             except Exception as error:
@@ -593,6 +747,12 @@ class Host:
                     "attention": True,
                     "healthy": False,
                 }
+            now |= {
+                "loading": self._loading(),
+                "notice": self.notices.for_pc(),
+                "wish": self.updates.wish,
+                own.NEWER: own.settings(self.data).get(own.NEWER, True) is not False,
+            }
             with self._changed:
                 if now != self._state:
                     self._state, self._seq = now, self._seq + 1
