@@ -15,8 +15,10 @@ a computer of its own inside the PC, with internet access.
 
 ## What the PC needs
 
-Windows 11, and up to 80 GB free disk with a model of the list (about 30 to 40 GB
-of downloads). Memory: the program about 0.8 GB; the model about the size of its
+Windows 11. Nobody has to download a model: with one that is there already, or with a server
+on the PC that runs one, setup downloads about 1 to 2 GB. A model of the list is about 26 to
+35 GB more. The AI's own computer is a choice, too: about 4 GB more to download, and 10 GB of
+disk or more. Memory: the program about 0.8 GB; the model about the size of its
 file, shared between graphics card and memory, plus room for its context; its own
 computer what the person gives it, at least 1 GB. A small model needs far less. A cloud
 model takes no memory of the PC.

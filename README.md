@@ -14,9 +14,11 @@ internet access.
 ## What the PC needs
 
 - Windows 11.
-- Up to 80 GB of free disk space with a model of the list, and about 30 to 40 GB of
-  downloads. The model is the largest part. It is not included in the program. A
-  small model of your own needs far less.
+- **You do not have to download a model.** Use one that you have already, or a server that
+  runs one on your PC. Setup then downloads about 1 to 2 GB.
+- If you want one of the models that setup offers, that is about 26 to 35 GB more.
+- Its own computer is your choice, too. It is about 4 GB more to download, and takes 10 GB
+  of disk space or more.
 
 ## What it uses
 
@@ -105,8 +107,7 @@ has tried:
 
 - other graphics cards, PCs without one, and smaller PCs
 - the program on a real phone
-- the cloud models, the ChatGPT plan and Claude Code with a real account. They were
-  tested with stand-ins on the PC only
+- cloud models with a key of your own. They were tested with stand-ins on the PC only
 - the examples for engines and servers of your own
 
 A model file of your own (.gguf, with llama.cpp) was tried and worked.
