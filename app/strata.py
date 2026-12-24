@@ -18,7 +18,7 @@ from pathlib import Path
 import httpx
 
 from app import hardware, model_files, ours
-from app.engine import CONTEXTS, EngineError
+from app.engine import SIZES, EngineError
 from harness import context_limits
 from harness.config import Settings
 from harness.control import held_retry
@@ -61,7 +61,6 @@ PROGRAMS = (PYTHON, ENGINE, READER)
 
 BESIDE_BYTES = 5_000_000_000
 MADE_BYTES = 6_400_000_000
-SIZES = (*CONTEXTS, context_limits.REFERENCE)
 STEP_SECONDS, LOAD_SECONDS, SAVE_SECONDS = 1800, 900.0, 120.0
 READER_ON_CARD_GB = 23.5
 IMAGE_TOKENS = 1000
@@ -405,7 +404,7 @@ def settle(
     hold: Callable[[Load | None], None] = lambda _load: None,
 ) -> tuple[Found, str]:
     """(what holds, a note): the context asked for, or once about half of it."""
-    sizes = [size for size in CONTEXTS if size * 5 <= context * 3] or [context_limits.MIN_WINDOW]
+    sizes = [size for size in SIZES if size * 5 <= context * 3] or [context_limits.MIN_WINDOW]
     note = ""
     for size in (context, max(sizes)):
         load = Load(rows(size), data)

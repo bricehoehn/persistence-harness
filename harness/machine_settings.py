@@ -17,8 +17,9 @@ from collections.abc import Callable
 from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import KW_ONLY, asdict, dataclass, field, replace
 
-from . import power, run_disks, startguard
+from . import context_resize, model_swap, power, run_disks, startguard
 from .config import LONGEST_PAUSE
+from .context_size import SizeError
 from .control import held_retry
 from .fixture_targets import direct
 from .life_folder import (
@@ -135,19 +136,26 @@ def _with_pause(raw, seconds):
     return edited.encode()
 
 
-def change_begun(life, *, record, pause=None, size=None, machine=None):
+def change_begun(
+    life, *, record, pause=None, size=None, machine=None, context=None, listed=None, model=None
+):
     """What the owner may change of a run after its first start: the longest pause at any time (a
     run that works takes it over with its next context, turnover), and the processors and memory of
-    its `machine` (its folder) only while the run is stopped. `record`: as in MachineSettings.
-    MachineSettingsConflict: it works, or is being started. Nothing was changed then."""
-    path = life / LIFE_FILE
+    its `machine` (its folder) only while the run is stopped, as the size of its `context` too
+    (`listed`: context_resize.prepared), and another `model` (model_swap.Wanted). `record`: as in
+    MachineSettings.
+    MachineSettingsConflict: it works, or is being started. SizeError: no such context. Nothing was
+    changed then."""
+    path, stopped = life / LIFE_FILE, (size, context, model) != (None, None, None)
     with contextlib.ExitStack() as held:
         if size is not None:
             _validate(size)
+        if stopped:
             try:
                 held.enter_context(LifeLock(life / "data" / "harness.lock", wait=0))
             except LifeBusy:
                 raise MachineSettingsConflict("This run is working. Stop it first.") from None
+        if machine is not None and stopped:
             vm = power.VmPaths.at(machine)
             if not held.enter_context(power.machine_transition(vm, seconds=1.0)):
                 raise MachineSettingsConflict("A start is under way. Try again in a moment.")
@@ -157,11 +165,18 @@ def change_begun(life, *, record, pause=None, size=None, machine=None):
             identity, raw = _read(path)
             wanted = raw if pause is None else _with_pause(raw, pause)
             wanted = wanted if size is None else _rewrite(wanted, size)
+            change = context and context_resize.prepared(life, wanted, context, listed)
+            change = model_swap.prepared(life, wanted, model) if model else change
+            wanted = change.raw if change else wanted
             if wanted == raw:
                 return
             with _stage(path, wanted) as (temp, _), record(wanted):
                 _check(_read(path) == (identity, raw))
+                if change:
+                    change.note()
                 held_retry(lambda: temp.replace(path))
+        except SizeError:
+            raise
         except Exception:
             raise MachineSettingsError("The settings of this run could not be changed.") from None
 

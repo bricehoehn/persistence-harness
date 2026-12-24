@@ -500,6 +500,14 @@ class Settings:
 
     engine_file: Path | None = field(default=None, kw_only=True)
     engine_sha256: str = field(default="", kw_only=True, repr=False)
+
+
+    cloud_connection: str = field(default="", kw_only=True, repr=False)
+
+
+
+
+    history_as_sent: bool = field(default=False, kw_only=True)
     model_file: Path = place.HERE.model or place.NOWHERE / "model.gguf"
     vision_file: Path | None = place.HERE.vision
 
@@ -1208,12 +1216,16 @@ class Settings:
 
     @property
     def external_inference(self) -> bool:
-        return self.inference in ("openai", "openai-vision")
+        return self.inference in ("openai", "openai-vision") or self.cloud
+
+    @property
+    def cloud(self) -> bool:
+        return self.inference in ("cloud", "cloud-vision")
 
     @property
     def supports_images(self) -> bool:
         if self.external_inference:
-            return self.inference == "openai-vision"
+            return self.inference in ("openai-vision", "cloud-vision")
         return self.vision_file is not None
 
     @property

@@ -253,11 +253,11 @@ internal sealed class UpdateState
     }
 }
 
-// Looks each time the program is opened, if that is not switched off. What it finds is told by a note at the icon,
-// never by a question: that could come up while the user types. The question, "Update now" or "Later", comes when he
-// clicks the note or the icon's menu. Nothing is ever installed without a yes, and a yes counts for the run it named
-// and no other. The page (Settings, and every added device) sees how it stands through `report` and can say the same
-// (Wished). All of it runs on the window's thread; only loading does not.
+// Looks each time the window is opened, and once a day while the program is open, if that is not switched off. What
+// it finds is told by a note at the icon, never by a question: that could come up while the user types. The question,
+// "Update now" or "Later", comes when he clicks the note or the icon's menu. Nothing is ever installed without a yes,
+// and a yes counts for the run it named and no other. The page (every open one, also on added devices) sees how it
+// stands through `report` and can say the same (Wished). All of it runs on the window's thread; only loading does not.
 //   hinder  null when an update may be installed now, else why not (asked again right before)
 //   works   the name of the run that works now, or ""
 //   stop    stops and saves it; null, or what is still there
@@ -277,6 +277,7 @@ internal sealed class Update : IDisposable
     const int Settled = 120000;                                         // the installer has surely ended by then
 #endif
     static readonly TimeSpan Pause = TimeSpan.FromHours(1);            // a window opened again and again looks once
+    static readonly TimeSpan Day = TimeSpan.FromDays(1);
 
     readonly Func<Task<string>> hinder, stop;
     readonly Func<string> works;
@@ -290,6 +291,7 @@ internal sealed class Update : IDisposable
     string after = "";                                                  // what became of the last try, until the page asks for something
     Offer offer;
     bool busy, asking, ended;
+    Action waits;                                                       // the page's last wish, while it is still being looked
 
     public Update(bool wentBack, Func<Task<string>> hinder, Func<string> works, Func<Task<string>> stop,
                   Func<string, string, string[], int> ask, Action<string, string, Action> tell, Action<object> report)
@@ -338,14 +340,18 @@ internal sealed class Update : IDisposable
 
     // ---- what the page is told, and what it asks for --------------------------------------------
 
-    // said: a sentence for whoever looked by hand.
+    // said: a sentence for whoever looked by hand. how: "" where the page shall offer nothing.
     void Report(string how, int percent = 0, string words = "", string said = "")
     {
         if (said == "") said = after;
-        stands = offer == null ? new { state = "", said = said }
+        if (how == "offer") words = Before(offer) ? DidNotStart : after;
+        stands = offer == null || how == "" ? new { state = "", said = said }
                : (object)new { state = how, version = offer.Version, notes = offer.Notes, bytes = offer.Size, percent = percent, words = words, said = said };
         report(stands);
     }
+
+    const string DidNotStart = "This version did not start properly here before.";
+    bool Before(Offer it) { return it != null && it.Version == state.Failed; }
 
     // The version that waits for an answer, or "".
     public string Waiting { get { return offer == null || busy ? "" : offer.Version; } }
@@ -357,7 +363,15 @@ internal sealed class Update : IDisposable
     // run: the one the page named beside "Update now", or "".
     public void Wished(string act, string run)
     {
-        if (!Exists || busy) return;
+        if (!Exists) return;
+        if (busy)
+        {
+            if (Installing) return;
+            // It is looked at this moment, and the wish is not lost. A yes counts for the version it saw, and no other.
+            string seen = offer == null ? "" : offer.Version;
+            waits = () => { if (act != "now" || (offer != null && offer.Version == seen)) Wished(act, run); };
+            return;
+        }
         after = "";
         if (act == "look") Find(true);
         else if (act == "now" && offer != null) Agreed(run, true);
@@ -367,12 +381,15 @@ internal sealed class Update : IDisposable
     // ---- looking ----------------------------------------------------------------------------
 
     // The window was opened. No connection, or a strange answer: nothing is said. A version that did not start
-    // properly here before is offered in Settings only.
+    // properly here before is offered to whoever looks by hand (Settings), and in the icon's menu.
     public void Opened(bool wanted)
     {
         if (!Exists || !wanted || busy || DateTime.UtcNow - looked < Pause) return;
         Find(false);
     }
+
+    // Asked every hour, for a program that stays open for weeks, also without its window.
+    public void Daily(bool wanted) { if (DateTime.UtcNow - looked >= Day) Opened(wanted); }
 
     async void Find(bool asked)
     {
@@ -387,9 +404,12 @@ internal sealed class Update : IDisposable
         }
         busy = false;
         if (ended) return;
-        Report("offer", 0, "", !asked ? "" : words ?? (offer == null ? "Version " + Product.Version + " is the newest one." : ""));
-        if (!asked && words == null && offer != null && offer.Version != state.Failed)
+        Report(asked || !Before(offer) ? "offer" : "", 0, "", !asked ? "" : words ?? (offer == null ? "Version " + Product.Version + " is the newest one." : ""));
+        if (!asked && words == null && offer != null && !Before(offer))
             tell("Version " + offer.Version + " is available", "Click here to see what is new. Nothing is installed without your yes.", Asked);
+        var then = waits;
+        waits = null;
+        if (then != null) then();
     }
 
     // ---- installing it ------------------------------------------------------------------------
@@ -401,7 +421,7 @@ internal sealed class Update : IDisposable
         asking = true;
         var it = offer;
         string run = works();
-        string before = it.Version == state.Failed ? "This version did not start properly here before.\n\n" : "";
+        string before = Before(it) ? DidNotStart + "\n\n" : "";
         string first = run == "" ? "" : run + " is stopped and saved first. You start it again yourself afterwards. ";
         int answer = ask("Version " + it.Version + " is available", before + Shortened(it.Notes) + first + "Download size: " + Megabytes(it.Size)
                          + ". The program closes for a moment and opens again. Your runs and settings stay.", new[] { "Update now", "Later" });

@@ -653,8 +653,20 @@ def _available_cpus():
     return None
 
 
+def this_pc():
+    """What this PC has, read anew each time: the most that a run's own computer is offered here.
+    None: it could not be read."""
+    from .health import PcSampler
+
+    cpus, memory = _available_cpus(), PcSampler().installed_ram_mib()
+    return {
+        "cpus": cpus if type(cpus) is int and cpus > 0 else None,
+        "memory_mb": memory if type(memory) is int and memory > 0 else None,
+    }
+
+
 def kept_free(s):
-    """What must stay free beside the machine. An engine that the harness starts, ours or the
+    """What Windows, the other programs and the model want beside the machine. Said, not enforced. An engine that the harness starts, ours or the
     owner's, loads its model after this look. A server that the owner runs has done so before it,
     and its memory is no longer among the free."""
     from . import own_engine
@@ -663,25 +675,43 @@ def kept_free(s):
     return SERVED_RESERVE_MIB if served else SYSTEM_RESERVE_MIB
 
 
-def _host_room(profile, fresh, kept=SYSTEM_RESERVE_MIB):
+def _host_room(profile, fresh):
+    """Why the machine cannot start at all on this PC now. What is only tight: _host_note."""
     from .health import PcSampler
 
     cpus = _available_cpus()
-    if type(cpus) is not int or cpus <= profile.cpus:
+    if type(cpus) is not int or cpus < profile.cpus:
         if type(cpus) is not int:
             return "The processors of this PC could not be read."
         return (
-            "This PC has too few processors. "
-            f"The machine needs {profile.cpus}, and one is kept free."
+            f"The computer of this run asks for {profile.cpus} processors, and this PC has {cpus}. "
+            "Choose fewer in the settings of the run."
         )
 
-    needed = kept + (profile.memory_mb if fresh else 0)
+    needed = profile.memory_mb if fresh else 0
     free = PcSampler().available_ram_mib()
     if type(free) not in (float, int) or not math.isfinite(free):
         return "The free memory of this PC could not be read."
     if free < needed:
         return f"Not enough memory is free on this PC. This start needs {_gb(needed)} free."
     return ""
+
+
+def _host_note(s):
+    """What the owner is told before a machine starts that leaves little for all else."""
+    if (profile := getattr(s, "machine_profile", None)) is None:
+        return ""
+    from .health import PcSampler
+
+    free = PcSampler().available_ram_mib()
+    if type(free) not in (float, int) or not math.isfinite(free):
+        return ""
+    if (left := free - profile.memory_mb) >= kept_free(s):
+        return ""
+    return (
+        f"Once the computer of this run has its memory, {max(0, left) / 1024:.1f} GB stay free for "
+        "Windows, your other programs and the model. The PC may become slow."
+    )
 
 
 def _effective_resources(vm, profile):
@@ -721,7 +751,7 @@ def _resource_problem(s, vm, *, running=None):
     refused, lines = _machine_available(vm, record or {}, s, seen)
     if refused:
         return " ".join(lines)
-    problem = _host_room(profile, seen.absent, kept_free(s))
+    problem = _host_room(profile, seen.absent)
     if problem or seen.absent:
         return problem
     return _guest_problem(vm, profile, seen.verified.copy(), record)
@@ -790,6 +820,8 @@ def _machine_start(s, vm, began, say):
     if problem := problem or _own_disk(s, vm):
         say(problem)
         return False
+    if note := _host_note(s):
+        say(note)
     if not _internet(s, vm, say):
         return False
     window = os.urandom(16).hex()

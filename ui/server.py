@@ -92,6 +92,7 @@ from . import (
     run_choices,
     run_drafts,
     runs,
+    statistics,
     storage,
 )
 from .life import Life, WindowError
@@ -1074,6 +1075,7 @@ class Handler(BaseHTTPRequestHandler):
             **dict.fromkeys(copies.READS, self._copies_request),
             **dict.fromkeys(automation.READS, self._automation_request),
             **dict.fromkeys(runs.READS, self._runs_request),
+            **dict.fromkeys(statistics.READS, self._statistics),
             machine.ROUTE: self._machine_request,
         }
         return reads.get(path, self._get_api)(path, query)
@@ -1270,9 +1272,14 @@ class Handler(BaseHTTPRequestHandler):
         except runs.Refused as refused:
             return self._json(refused.answer, refused.status)
         except SelectionConflict:
-            return self._refuse(409, runs.CHANGED)
+            return self._refuse(409, runs.CHANGED, calm=True)
         except (SelectionError, DraftError, PromptError):
             return self._refuse(503, "The runs of this program could not be read now. Try again.")
+
+    def _statistics(self, path: str, query: dict[str, list[str]]) -> None:
+        if path == statistics.RUNS and (self.server.runs is None or not self.server.owner_run(self)):
+            return self._refuse(404, "there is nothing here")
+        self._json(statistics.read(self.server, path, query))
 
     def _approval_session(self) -> ApprovalSession | None:
         server = self.server

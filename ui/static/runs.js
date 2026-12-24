@@ -9,10 +9,12 @@ const RUN_WORDS = { "not started": "Not started yet", stopped: "Stopped", runnin
 const RUN_DOTS = { running: "work", starting: "rest", stopping: "rest", "needs attention": "wrong" };
 // What a refusal, or no answer at all, says to the user.
 const refusal = (e) => (e.refused || e.answer ? e.message : "No answer from the PC. Check here before you try again.");
+// (red is for what went wrong: not for what is so already, or has to wait for something else)
+const isFault = (e) => !e.answer?.calm;
 
 // ---- the name, large at the top left: a click changes it, also while the run works. The model is not told.
 
-const canRename = hasRuns;
+const canRename = () => hasRuns() && !noRun();
 async function renameRun(name) {
   const wanted = name.trim();
   if (!wanted || [...wanted].length > 120) return "A name has 1 to 120 characters.";
@@ -62,16 +64,25 @@ function lastUsed(ts) {
 }
 const contextWords = (used, size) => (!size ? "" : used ? `${thousands(used)} of ${thousands(size)}` : `context ${thousands(size)}`);
 
+// Start, or Switch where that leaves the open run for one that was started before.
+const startWord = (row) => (row.open || !row.started || noRun() ? "Start" : "Switch");
+// Why a button of this run is grey. What the page says already is not said twice.
+const whyNot = (row) => [...new Set([row.cannot?.start, row.cannot?.trash])].filter((words) => words && words !== row.note).join(" ");
+const TRASH_ABOUT = "It stays in Trash for 7 days, then it is permanently deleted.";
+
+// Every run has the same buttons at the same places, whatever it does. One that cannot be used now is grey.
 function runCard(row) {
   const dot = el("span", { class: "dot", "aria-hidden": "true" }), state = el("span", {}), steps = el("div");
   const facts = [row.model?.name, contextWords(row.context_used, row.context_tokens), !row.open && lastUsed(row.last_used)].filter(Boolean);
-  const start = el("button", { type: "button", class: row.started ? "run-switch" : "run-start primary", text: row.started ? "Switch" : "Start", "aria-label": `${row.started ? "Switch to" : "Start"} ${row.name}`,
+  const word = startWord(row), why = el("div", { class: row.state === "needs attention" ? "notice" : "small muted", text: whyNot(row) });
+  const start = el("button", { type: "button", class: word === "Start" ? "run-start primary" : "run-switch", text: word, "aria-label": `${word === "Start" ? "Start" : "Switch to"} ${row.name}`,
     disabled: !!row.cannot?.start, title: row.cannot?.start, onclick: () => startRun(row) });
+  const trash = el("button", { type: "button", class: "run-to-trash", text: "Move to Trash", "aria-label": `Move ${row.name} to Trash`, disabled: !!row.cannot?.trash, title: row.cannot?.trash || TRASH_ABOUT, onclick: () => trashRun(row) });
   const card = el("li", { class: `card run-card${row.open ? " open" : ""}` },
     el("div", { class: "card-head" }, dot, el("button", { type: "button", class: "card-name", text: row.name, title: "Its settings", onclick: () => showRun({ id: row.id }) }), row.open && el("span", { class: "tag", text: "Open" }),
-      el("span", { class: "card-actions" }, el("button", { type: "button", text: "Settings", "aria-label": `Settings of ${row.name}`, onclick: () => showRun({ id: row.id }) }), (!row.open || !row.started) && start)),
+      el("span", { class: "card-actions" }, el("button", { type: "button", text: "Settings", "aria-label": `Settings of ${row.name}`, onclick: () => showRun({ id: row.id }) }), start, trash)),
     el("div", { class: "muted" }, state, facts.map((words) => ` · ${words}`).join("")),
-    row.note && el("div", { class: "small muted", text: row.note }), (!row.open || !row.started) && row.cannot?.start && el("div", { class: "notice", text: row.cannot.start }), steps);
+    row.note && el("div", { class: "small muted", text: row.note }), why, steps);
   let drawn = "";
   // (the open one says what the head of the page says)
   card.sync = () => {
@@ -81,7 +92,10 @@ function runCard(row) {
     const now = startOf(row.id), is = JSON.stringify(now && [now.state, now.steps, now.problem]);
     if (drawn === is) return;
     drawn = is;
-    start.hidden = now?.state === "working";
+    const under = now?.state === "working";
+    start.disabled = under || !!row.cannot?.start;
+    trash.disabled = under || !!row.cannot?.trash;
+    why.hidden = under;                                              // (the steps say it)
     steps.replaceChildren(...(now ? [startSteps(now)] : []));
   };
   card.sync();
@@ -90,6 +104,9 @@ function runCard(row) {
 
 // Every page of the runs that stands open hears each answer of the poll.
 function showRunState() { $("panel").firstElementChild?.follow?.(); }
+
+const SHOWN = { working: Infinity, failed: 600, stopped: 60 };      // seconds
+const inTrash = (name) => `${name} is in Trash.`;
 
 async function showRuns(notice = "") {
   underTab("runs");
@@ -100,13 +117,13 @@ async function showRuns(notice = "") {
   const page = el("section", { id: "runs-page", class: "wide-page" },
     el("div", { class: "page-head" }, el("p", { class: "muted", text: "All your runs. Click one to see its settings." }), el("span", { class: "row" }, trash, el("button", { id: "run-new", type: "button", class: "primary", text: "New run", onclick: () => showRun({ new: 1 }) }))),
     said, list, unread, part("", lostRuns));
-  let running = S.status?.running;
+  let running = S.status?.running, under = startingNow();
   page.read = async () => {
     try {
       const now = await readRuns();
-      // (one that failed is shown for ten minutes, then the state of the run says all there is to say)
+      // (how one ended is shown for a while, then the state of the run says all there is to say)
       if (S.starting?.state !== "working") {
-        S.starting = now.start?.state === "working" || (now.start?.state === "failed" && now.now - now.start.since < 600) ? now.start : null;
+        S.starting = now.start && now.now - now.start.since < (SHOWN[now.start.state] ?? 0) ? now.start : null;
         if (S.starting?.state === "working") followStart(S.starting);
       }
       list.replaceChildren(...now.runs.map(runCard));
@@ -114,13 +131,19 @@ async function showRuns(notice = "") {
       trash.hidden = !now.trash.length;
       trash.textContent = `Trash (${now.trash.length})`;
       if (said.textContent === "…" || !notice) said.textContent = "";
+      // (the page has loaded itself again when the open run went)
+      if (now.start?.what === "trash" && now.start.state === "done" && now.now - now.start.since < 60 && now.trash.some((row) => row.id === now.start.id)) sayAt(said, inTrash(now.start.name));
     } catch (e) { sayAt(said, e.message, true); }
   };
   page.follow = () => {
     for (const card of list.children) card.sync?.();
     if (running !== S.status?.running) { running = S.status?.running; page.read(); }
   };
-  page.showStarts = () => { for (const card of list.children) card.sync?.(); if (!startingNow()) page.read(); };
+  page.showStarts = () => {
+    for (const card of list.children) card.sync?.();
+    if (!startingNow() || !under) page.read();                        // (what the others can do changes as one begins and ends)
+    under = startingNow();
+  };
   managementPage(page);
   await page.read();
 }
@@ -131,10 +154,10 @@ const startingNow = () => S.starting?.state === "working";
 const startStep = () => S.starting.steps.find((step) => step.state === "now")?.words || "";
 // The steps of a start, as the page of the run and its card show them.
 function startSteps(now) {
-  const failed = now.state === "failed";
+  const over = now.state === "failed" || now.state === "stopped", failed = over && !now.problem?.calm;
   return el("div", { class: "start-steps", role: failed ? "alert" : "status" },
-    el("ol", {}, ...now.steps.map((step) => el("li", { class: `step-${failed && step.state === "now" ? "failed" : step.state}`, text: step.words }))),
-    now.problem && el("div", { class: "problem" }, el("strong", { text: now.problem.words }), ` ${now.problem.do}`));
+    el("ol", {}, ...now.steps.map((step) => el("li", { class: `step-${over && step.state === "now" ? (failed ? "failed" : "stopped") : step.state}`, text: step.words }))),
+    now.problem && el("div", { class: failed ? "problem" : "" }, el("strong", { text: now.problem.words }), now.problem.do && ` ${now.problem.do}`));
 }
 
 // (a run that was never started is given another id on the way)
@@ -142,8 +165,10 @@ const startOf = (id) => (S.starting && S.starting.state !== "done" && (S.startin
 
 // The one question before a start: whether the run that works now may be stopped. The PC says when it is needed.
 async function startRun(row, { start = true, say = sayStart } = {}) {
-  if (startingNow()) return say(`${S.starting.name} is being started already.`);
-  if (observationBlocked()) return say("Watch only is on: it is switched off on the page of the open run.");
+  if (startingNow()) return say(S.starting.what === "trash" ? `${startStep()}. Try again when that is done.` : `${S.starting.name} is being started already.`, false);
+  if (observationBlocked()) return say("Watch only is on: it is switched off on the page of the open run.", false);
+  // (as the Start at the head of the page asks)
+  if (start && row.open && S.status?.power?.emergency && !await askFirst(POWER.start.what(), POWER.start.yes)) return null;
   const body = { id: row.id, revision: row.revision, stop: null, ...(start ? {} : { start }) };
   for (;;) {
     try {
@@ -153,16 +178,36 @@ async function startRun(row, { start = true, say = sayStart } = {}) {
     }
     catch (e) {
       const stops = e.answer?.stops;
-      if (!stops || body.stop === stops.id) return say(refusal(e));
-      if (!await askFirst(`Are you sure? ${stops.name} is stopped and saved first.`, row.started ? "Switch" : "Start")) return null;
+      if (!stops || body.stop === stops.id) return say(refusal(e), isFault(e));
+      if (!await askFirst(`Are you sure? ${stops.name} is stopped and saved first.`, startWord(row))) return null;
       body.stop = stops.id;
     }
   }
 }
-// (said where the start was asked, else as a notice over the page)
-function sayStart(words) {
-  const said = detailVisible("runs") && $("runs-said");
-  if (said) sayAt(said, words, true); else showCard("start-note", `${words}${Date.now()}`, "the start", words);
+// Into the trash at any time. One that works is stopped first, and the open one is closed: the PC does that by itself,
+// and the steps show it. Gives what to say once it is there, else nothing.
+async function trashRun(row, say = sayStart) {
+  const body = { id: row.id, revision: row.revision };
+  for (;;) {
+    try {
+      const { start } = await post("/api/runs/trash", body, 20000);
+      if (start?.what === "trash" && start.id === row.id && start.state !== "done") { followStart(start); return ""; }
+      if ($("panel").firstElementChild?.id === "runs-page") await showRuns(inTrash(row.name));
+      return inTrash(row.name);
+    } catch (e) {
+      const stops = e.answer?.stops;
+      if (!stops || body.stop) { say(refusal(e), isFault(e)); return ""; }
+      if (!await askFirst(`Are you sure? ${stops.name} is stopped and saved first.`, "Stop and move to Trash")) return "";
+      body.stop = stops.id;
+    }
+  }
+}
+// (said where it was asked, else as a notice over the page)
+function sayStart(words, fault = true, page = "") {
+  const said = !page && detailVisible("runs") && $("runs-said");
+  if (said) return sayAt(said, words, fault);
+  $("start-note").classList.toggle("problem", fault);
+  return showCard("start-note", `${words}${Date.now()}`, "the start", words, "", page);
 }
 
 async function followStart(now) {
@@ -175,13 +220,13 @@ async function followStart(now) {
     try { S.starting = await api("/api/runs/start", 5000) || { ...S.starting, state: "gone" }; } catch { continue; }
     showStart();
   }
-  const { state, problem } = S.starting;
-  if (state === "failed" && !detailVisible("runs")) showCard("start-note", String(own.since), "the start", `${problem.words} ${problem.do}`, "", () => openDrawer("runs"));
+  const { state, problem, what, name } = S.starting;
+  if (state === "failed" && !detailVisible("runs")) sayStart(`${problem.words} ${problem.do}`, !problem.calm, () => openDrawer("runs"));
   if (state === "gone") { S.starting = null; showStart(); }                    // (the PC knows of no start any more)
   if (state === "done") {
     S.starting = null;
     S.runEditor = null;
-    if (detailVisible("runs")) closeDrawer();
+    if (detailVisible("runs")) await (what === "trash" ? showRuns(inTrash(name)) : closeDrawer());
   }
   poll();
 }
@@ -200,8 +245,12 @@ async function resumeStart() {
 // The open run, from the head of the page. One that was never started is made first, with all that was chosen for it.
 async function startOpen() {
   try { await startRun((await readRuns()).runs.find((row) => row.open)); }
-  catch (e) { sayStart(refusal(e)); }
+  catch (e) { sayStart(refusal(e), isFault(e)); }
 }
+
+// What stands in the place of the Live view, and of each page about a run, while none is open.
+const noRunNodes = () => [el("section", { class: "no-run-words" }, el("h3", { text: "No run is open" }), el("p", { class: "muted", text: "Start one, or open one to look at it." }),
+  el("button", { type: "button", class: "primary", text: "Show the runs", onclick: () => openDrawer("runs") }))];
 
 // ---- the trash
 
@@ -212,7 +261,7 @@ async function showTrash(notice = "") {
     el("p", { class: "muted", text: "Runs stay here for 7 days, then they are permanently deleted." }), said, list);
   const act = async (path, row, more, words) => {
     try { show(await post(path, { id: row.id, revision: row.revision, ...more }, 60000)); sayAt(said, words); }
-    catch (e) { sayAt(said, refusal(e), true); page.read(); }
+    catch (e) { sayAt(said, refusal(e), isFault(e)); page.read(); }
   };
   function show({ trash }) {
     list.replaceChildren(...(trash.length ? trash.map((row) => el("li", { class: "card" }, el("div", { class: "card-head" }, el("strong", { class: "card-name", text: row.name }),
@@ -245,9 +294,9 @@ const lostRuns = async () => [copiesNodes(await api("/api/app/backups", 20000), 
 // The page of the open run, from anywhere. The plain viewer keeps no list: it has this run alone.
 async function showOpenRun() {
   openDrawer("runs");
-  if (!hasRuns()) return;
+  if (!hasRuns() || noRun()) return;
   try { await showRun({ id: (await readRuns()).runs.find((row) => row.open).id }); }
-  catch (e) { sayStart(refusal(e)); }
+  catch (e) { sayStart(refusal(e), isFault(e)); }
 }
 
 Object.assign(PANELS, {

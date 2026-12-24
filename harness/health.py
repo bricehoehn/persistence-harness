@@ -97,6 +97,18 @@ class PcSampler:
             pass
         return None
 
+    def installed_ram_mib(self) -> Optional[int]:
+        """What is built into this PC. Where that is not told, what the system can use of it."""
+        if sys.platform == "win32":
+            return _windows_installed_ram()
+        try:
+            for line in Path("/proc/meminfo").read_text().splitlines():
+                if line.startswith("MemTotal:"):
+                    return int(line.split()[1]) // 1024
+        except (OSError, ValueError):
+            pass
+        return None
+
     def gpu_used_mib(self) -> Optional[float]:
         """Memory in use on all cards. Their power and temperature come with the same answer. A
         tool that knows no such fields is asked for the memory alone, now and from then on."""
@@ -636,6 +648,17 @@ def _windows_available_ram() -> Optional[float]:
     if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
         return None
     return status.ullAvailPhys / MIB
+
+
+def _windows_installed_ram() -> Optional[int]:
+    kilobytes = ctypes.c_ulonglong()
+    if ctypes.windll.kernel32.GetPhysicallyInstalledSystemMemory(ctypes.byref(kilobytes)):
+        return kilobytes.value // 1024
+    status = _MemoryStatus()
+    status.dwLength = ctypes.sizeof(status)
+    if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+        return None
+    return int(status.ullTotalPhys / MIB)
 
 
 

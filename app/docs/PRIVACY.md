@@ -8,8 +8,13 @@ Questions: https://github.com/bricehoehn/persistence-harness/issues
 - There is no account. The author does not receive your messages, your files or
   what the model does.
 - The program sends the author no usage statistics and no crash reports.
-- Your data stays on your PC.
-- But the model can use the internet. What it sends there leaves your PC.
+- Your runs are kept on your PC.
+- With a model on your PC, what you write and what the model thinks is not sent to
+  anyone by the program.
+- With a cloud model, everything the model reads, thinks and does is sent to the
+  company that runs it. That happens only if you add such a model and choose it for a
+  run.
+- The model can use the internet. What it sends there leaves your PC.
 
 ## What is kept on your PC
 
@@ -25,11 +30,23 @@ Questions: https://github.com/bricehoehn/persistence-harness/issues
 - If you use remote access: which devices have access, the name and browser of
   each, when it was last used and what was done with it, and where its
   notifications are sent.
+- If you add a cloud model: its provider, address and name, your key, the limits and
+  prices, and for each request the time, the run, the tokens and the cost.
+- If you sign in with ChatGPT: the email address of that account, the sign-in itself,
+  the numbers OpenAI uses for the account and for this program, a random number for
+  this PC, and when you agreed that runs use your plan by themselves.
+- If you use Claude Code: when you agreed to it, the text you agreed to, and the
+  place of Claude Code if you typed one. The conversation of the run is also kept in
+  the folder of the run in the form that Claude Code reads. Your sign-in is kept by
+  Claude Code itself, not by this program.
 
 All of this is in %LOCALAPPDATA%\Persistence Harness and in the folders you
-chose during setup. The program does not encrypt it. Anyone who can use your
-Windows account, or read your disk, can read it. Turn on Windows' own disk
-encryption if that matters to you.
+chose during setup. The program does not encrypt it, except your keys and the
+sign-in with ChatGPT. Windows protects those for your account on this PC. They
+are in no run, checkpoint or backup, no page shows them, and the model cannot
+see them. Another program of your Windows account could read them. Anyone who
+can use your Windows account can read all the rest, and so can anyone who can
+read your disk. Turn on Windows' own disk encryption if that matters to you.
 
 ## What leaves your PC
 
@@ -48,13 +65,83 @@ box, like all you type there, until you send or delete it. Adding a speech model
 downloads it from Hugging Face, and its program from the Python Package Index
 (pypi.org).
 
+**A cloud model (only if you add one).** Before you add it, the page says what is
+sent and to whom.
+
+- When you ask for the list of models, your key goes to the provider and nothing
+  else. A test sends one or two short questions made up by the program, with nothing
+  of yours in them.
+- While a run works, the provider gets with every reply all that is in the context of
+  the model. That is its prompt and notes, your messages and the files you gave it as
+  far as the model reads them, its thoughts, what its tools gave back, such as web
+  pages, and pictures of its computer's screen. Other people's information in there
+  is sent too.
+- The provider also gets your key and sees your internet address. Some providers get
+  a fixed name for the run. It is a row of letters and digits, not the name you gave
+  the run, and it helps the provider to find the beginning of the context again.
+- The provider keeps and uses this by its own terms and privacy statement. Some may
+  use it to improve their products, for example Google with a free key. This program
+  cannot see or change that. OpenAI is asked with each request not to store the
+  reply. What it keeps all the same is said in its own rules.
+- OpenRouter passes everything on to the company that runs the model.
+- An address you type yourself gets the same. Without https the way there is not
+  encrypted, and the page warns you. That is only possible in your own network.
+- Switching off the internet of a run does not stop this. Stopping the run does.
+
+**Sign in with ChatGPT (only if you use your ChatGPT plan).**
+
+- You sign in on OpenAI's own page in your browser. The program tells OpenAI its own
+  name and a random number for this PC, and your email address when you sign in
+  again. Your password never comes to the program.
+- From OpenAI it gets the email address of your account, a proof of whose account it
+  is, and a sign-in that is good for replies by your plan. The proof can hold your
+  name. It is checked and not kept. The program gets no access to your chats.
+- The program uses this only to show you which account is signed in and to get the
+  replies of the models you chose. It goes to nobody but OpenAI. The author gets
+  nothing of it.
+- Runs use your plan by themselves, also at night and while you are not at the PC.
+  The program asks for your yes to this before the first sign-in.
+- What is sent for the replies is the same as with any cloud model. OpenAI's terms
+  and privacy statement apply to it.
+- "Sign out" tells OpenAI to end the sign-in and deletes it from this PC, and your
+  yes with it. If OpenAI could not be told, the program says so. The email address
+  stays in the list until you press "Delete" there. That is possible once no model
+  uses the account.
+- You can also disconnect the program in the settings of ChatGPT, and see there what
+  it used: https://chatgpt.com/settings/usage
+
+**Claude Code (only if you choose it).** Claude Code is a program of Anthropic that
+you install and sign in to yourself.
+
+- This program starts it for the replies of the models you chose. Claude Code sends
+  to Anthropic what is sent with any cloud model. Runs do this by themselves, also at
+  night and while you are not at the PC. The program asks for your yes before the
+  first use.
+- Claude Code adds some lines of its own, among them your version of Windows, the
+  date and the name of the folder it works in. This is an empty folder without your
+  name. The model reads these lines too.
+- You sign in inside Claude Code and on Anthropic's page. This program asks Claude
+  Code only whether somebody is signed in and in which way. It does not read, keep or
+  pass on the sign-in.
+- Claude Code is asked to send nothing that is not needed. What it sends all the same,
+  and what Anthropic keeps, is said in Anthropic's terms and privacy statement.
+- Deleting the model here does not sign you out of Claude Code. To sign out, type
+  "claude auth logout" in a terminal.
+
 **An engine of your own.** If you use a server that already runs, or your own
 engine program, it receives everything the model reads and writes. This program
 does not control what that engine keeps or sends on; its maker's terms apply. A
-key you give for it is kept in Windows' protected storage.
+key you give for it is protected by Windows for your account.
 
-**New versions.** This version does not look for new ones and does not contact
-anybody about them. You find them on the program's page at GitHub:
+**New versions.** "Settings", "Application" has the switch "Look for new
+versions". While it is on, the program asks its page at GitHub which version is
+the newest: when you open its window, at most once an hour, and once a day while
+it stays open. "Check now" asks at once. If you press "Update now", the new
+version is downloaded from there. GitHub sees your internet address, as every
+website does. The program sends nothing about you, your PC or your runs, not even
+which version you have. Switch it off, and it does not ask.
+A version that has no such switch there does not look for new ones and contacts
+nobody about them. You find them here:
 https://github.com/bricehoehn/persistence-harness/releases
 
 **Notifications on a phone (off unless you switch them on there).** To wake a
@@ -86,11 +173,12 @@ knows, including what you told it, could be in what it sends.
 - Cloudflare (1.1.1.1) and Quad9 (9.9.9.9) are used to look up the names of
   websites.
 
-**A run without its own computer** has no web access.
+**A run without its own computer** has no web access. With a cloud model, all that the
+model reads and writes still goes to the provider.
 
-**Your own model server.** If you connect your own model server, it must be on
-this PC. It receives everything the model is given. What that server does with it
-is up to that program.
+**Your own model server.** Set up as your own engine, it must be on this PC. A server
+in your own network or on the internet is added as a cloud model. Either one receives
+everything the model is given. What it does with it is up to that server.
 
 ## Remote access (off unless you switch it on)
 
@@ -143,7 +231,11 @@ responsible for that information.
   "Delete my runs, models and machine too". It tells you what stays and how large
   it is.
 - You can delete runs and checkpoints in the program, and you can delete the folders.
-- What the model has already sent elsewhere cannot be taken back from here.
+- When you delete the last cloud model with a key, the key is deleted from this PC. It
+  still works at the provider until you delete it there. The record of what was used
+  stays.
+- What the model has already sent elsewhere cannot be taken back from here. That is
+  also so for what went to the provider of a cloud model. Ask the provider.
 
 ## Questions and rights
 

@@ -81,7 +81,7 @@ OURS = {
 
     rf"|(?-i:\b(?:{MONTHS})\.? [0-3]?[0-9](?:st|nd|rd|th)?\b(?![.:/%]?[0-9]))"
     r"|(?<![.0-9])[0-3]?[0-9]\.(?:0?[1-9]|1[0-2])\.202[5-9]\b(?!\.[0-9])|\b[01]?[0-9]/[0-3]?[0-9]/202[5-9]\b"
-    r"|(?<!\"checked\": \")\b202[5-9]-[01][0-9]-[0-3][0-9]\b",
+    r"|(?<!\"checked\": \")(?<!DATED = \")(?<!anthropic-version\": \")\b202[5-9]-[01][0-9]-[0-3][0-9]\b",
 
     "a credit to a machine": r"\bco-?authored[- ]by\b|\bgenerated with\b|\U0001f916"
     r"|\bai[- ](?:generated|written|assisted|authored|made|built)\b"

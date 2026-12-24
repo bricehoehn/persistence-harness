@@ -23,13 +23,23 @@ from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from http import HTTPStatus
-from itertools import takewhile
 from pathlib import Path
 
-from app import engine, fetch, first_run, hardware, model_files, ours, setup, strata, system
+from app import (
+    cloud_models,
+    engine,
+    fetch,
+    first_run,
+    hardware,
+    model_files,
+    ours,
+    setup,
+    strata,
+    system,
+)
 from app.model_files import NotAModel
 from app.setup_work import Plan, Tools, Work, engine_files, items, leftovers
-from harness import context_limits, place
+from harness import context_limits, context_size, gguf, place
 from harness.model_choices import ModelChoices, label
 from harness.run_selection import model_of
 
@@ -233,6 +243,21 @@ class Models:
             raise engine.EngineBusy(f"{run} is working.")
         self.out.tools.room(files)
 
+    def context(self, values: dict) -> dict:
+        """What a context takes with the model of these settings (model_files.rooms), for the page
+        on which a run chooses its size. Nothing where that cannot be told."""
+        with suppress(OSError, ValueError, LookupError, TypeError):
+            model, vision = context_size.files(values)
+            if values.get("strata_config"):
+                made = json.loads((model.parent / strata.DONE).read_text("utf-8"))
+                need = model_files._pack_need(Path(made["from"][0]))
+                each = gguf.head(model).token_bytes() or model_files.LISTED_TOKEN
+            else:
+                need = model_files._gguf_need(model, vision)
+                each = gguf.head(model).token_bytes()
+            return model_files.rooms(need, each, self._looks())
+        return {}
+
     def _engine_free(self) -> str:
         try:
             self._look_for_room([])
@@ -296,6 +321,7 @@ class Models:
             "problem": self._problem(lost.get(key) or away),
             "speed": facts.get("speed"),
             "limits": facts.get("limits", []),
+            **cloud_models.row(entry),
         }
 
     def _problem(self, away: Path | None) -> str:
@@ -535,21 +561,20 @@ class Models:
             else "gguf"
         )
         fits = model_files.fits(found.need, looks)
-        sizes = strata.SIZES if strata.is_one(kind) else engine.CONTEXTS
-        if found.kind == "gguf" and (holds := model_files.holds(found.files["model"])):
-            sizes = tuple(takewhile(lambda size: size <= holds, sizes))
-            if holds < context_limits.MIN_WINDOW:
-                cannot = (
-                    f"This model holds {holds:,} tokens at once, and the program needs at least"
-                    f" {context_limits.MIN_WINDOW:,}. Take one that was made for more."
-                )
+        least, (most, each) = context_limits.MIN_WINDOW, model_files.context_of(found)
+        if most < least:
+            cannot = (
+                f"This model holds {most:,} tokens at once, and the program needs at least"
+                f" {least:,}. Take one that was made for more."
+            )
 
         large = fits["level"] == "fits" or (fits["level"] == "slower" and strata.is_one(kind))
         proposed = engine.CONTEXTS[-1] if large else SMALL_CONTEXT
-        proposed = max((size for size in sizes if size <= proposed), default=SMALL_CONTEXT)
+        proposed = max((size for size in engine.CONTEXTS if size <= min(proposed, most)), default=least)
         context = ask.get("context", proposed)
-        if sizes and context not in sizes:
+        if most >= least and not least <= context <= most:
             raise ValueError
+        fits = model_files.fits(model_files.with_context(found.need, each, context), looks)
         name = label(ask["name"] if ask.get("name", "").strip() else found.name)
         plan = self._bare(engine=kind, context=context, named=name)
         plan, files = self._with_files(plan, found, ask)
@@ -562,7 +587,14 @@ class Models:
             "items": listed,
             "bytes_left": sum(item["bytes_left"] for item in listed),
             "space": self._space(plan, listed),
-            "context": {"value": context, "choices": list(sizes)},
+            "context": {
+                "value": context,
+                "proposed": proposed,
+                "choices": [size for size in engine.SIZES if size <= most],
+                "least": least,
+                "most": most,
+                "memory": model_files.rooms(found.need, each, looks),
+            },
             "copy": {
                 "possible": bool(found.files),
                 "on": bool(plan.copies),

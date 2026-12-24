@@ -24,12 +24,14 @@ function headline(st) {
   const say = (words, dot = "still", more = "", why = "") => ({ words, dot, more, why }), late = stopLookedAt(st);
   if (asked?.kind === "emergency") return say("Emergency stop…", "wrong");
   if (asked?.kind === "stop" && st.running) return say("Stopping…", "rest");
-  if (startingNow() && !st.running) return S.starting.name === S.info.name ? say("Starting…", "rest", startStep()) : say("Stopped", "still", `${S.starting.name} is being started`);
+  if (noRun()) return startingNow() ? say(startStep(), "rest") : say("Choose a run");
+  if (startingNow() && S.starting.what === "trash" && S.starting.name === S.info.name) return say(S.starting.steps.some((one) => one.step === "stop" && one.state === "now") ? "Stopping…" : "Closing…", "rest");
+  if (startingNow() && !st.running && S.starting.what !== "trash") return S.starting.name === S.info.name ? say("Starting…", "rest", startStep()) : say("Stopped", "still", `${S.starting.name} is being started`);
   if (st.power?.emergency) return st.running ? say("Emergency stop in effect", "wrong") : say("Stopped by Emergency stop", stopKnown(st) ? "still" : "wrong");
   if (asked?.kind === "start" && !st.running) return starting(st);
   switch (st.state) {
     case "running": return d.what === "starting" ? starting(st, d.since)
-      : say(doingNow(d) + (d.until ? ` until ${clock(d.until)}` : d.what === "tool" && d.since ? ` · ${span(st.now - d.since)}` : ""), d.what === "paused" || d.what === "waiting" ? "rest" : /_down$/.test(d.what) ? "wrong" : "work");
+      : say(doingNow(d) + (d.until ? ` until ${d.until - st.now < 86400 ? clock(d.until) : when(d.until)}` : d.what === "tool" && d.since ? ` · ${span(st.now - d.since)}` : ""), d.what === "paused" || d.what === "waiting" ? "rest" : /_down$/.test(d.what) ? "wrong" : "work");
     case "starting": return starting(st, st.starting_since);
     case "ending": return say("Stopping…", "rest");
     case "never_started": return say(st.awaiting_archive ? "Ready to start" : "Not started yet");
@@ -110,11 +112,11 @@ function showStatus(st) {
   // Added to a Dock, a home screen or as an app, the page keeps its own name: the window's title may be taken
   // for the app's. In a browser's tab the run and what it does say more. (The run's name is in the page.)
   const installed = navigator.standalone === true || matchMedia("(display-mode: standalone), (display-mode: minimal-ui)").matches;
-  document.title = ($("alert").hidden ? "" : "ALERT ") + (st.unread ? `(${st.unread}) ` : "") + (installed ? document.querySelector('meta[name="application-name"]')?.content || "Persistence Harness" : `${its()}: ${head}`);
+  document.title = ($("alert").hidden ? "" : "ALERT ") + (st.unread ? `(${st.unread}) ` : "") + (installed || noRun() ? document.querySelector('meta[name="application-name"]')?.content || "Persistence Harness" : `${its()}: ${head}`);
 }
 
 // How full its context is: one number. Where it can end and does end stands behind the "i".
-const thousands = (n) => (n < 1000 ? num(n) : `${Math.round(n / 1000)}K`);
+const thousands = (n) => (n < 1000 ? num(n) : n < 999500 ? `${Math.round(n / 1000)}K` : `${Math.round(n / 100000) / 10}M`);
 function showContext(c) {
   const size = S.info.context, tokens = c.tokens || 0;
   $("ctx-fill").style.width = `${Math.min(100, tokens / size.window * 100)}%`;
@@ -129,9 +131,10 @@ function aboutContext() {
 
 // The few notices (#news): only what needs the user or went wrong, one for each event, and it stays until it is closed.
 // What the user did himself shows at its button and under the name. An alert closed there leaves its number at Health
-// until it is read. Only the two notices about activity, which the user asked for in Settings, go by themselves.
+// until it is read. Only the two notices about activity, which the user asked for in Settings, go by themselves, and the
+// one that says that he stopped a start.
 const NEWS_MS = 5000;
-const newsLeaves = (n) => n === $("quiet-note") || n === $("repeat-note");
+const newsLeaves = (n) => n === $("quiet-note") || n === $("repeat-note") || (n === $("power-said") && !!S.powerRequest?.calledOff);
 
 function settleNews(n) {
   const now = n.hidden || !newsLeaves(n) ? "" : n.textContent;

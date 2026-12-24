@@ -19,6 +19,7 @@ internal sealed class Tray : IDisposable
 #endif
     readonly Update update;
     readonly System.Windows.Forms.Timer proving = new System.Windows.Forms.Timer { Interval = ProvingTime };
+    readonly System.Windows.Forms.Timer hourly = new System.Windows.Forms.Timer { Interval = 3600000 };
     Phase phase = Phase.Starting;
     RunState run = new RunState();
     bool fresh, leaving, asking, over;
@@ -49,6 +50,8 @@ internal sealed class Tray : IDisposable
         newer.Click += (s, e) => update.Asked();
         icon.ContextMenu.Popup += (s, e) => { newer.Visible = update.Waiting != ""; newer.Text = "&Update to " + update.Waiting + "…"; };
         window.Opened += () => { if (phase == Phase.Ready) update.Opened(run.LookForUpdates); };
+        hourly.Tick += (s, e) => { if (phase == Phase.Ready && !leaving) update.Daily(run.LookForUpdates); };
+        hourly.Start();
         host.Changed += (to, state) => Later(() => Changed(to, state));
         proving.Tick += (s, e) => { proving.Stop(); if (host.Answered) NotWell(); else host.GiveUp(); };
         if (fresh) proving.Start();
@@ -380,6 +383,7 @@ internal sealed class Tray : IDisposable
     public void Dispose()
     {
         Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= Redraw;
+        hourly.Dispose();
         update.Dispose();
         icon.Visible = false;
         icon.Dispose();

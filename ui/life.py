@@ -37,6 +37,7 @@ from harness import (
     contacts,
     internet_switch,
     mailbox,
+    no_run,
     owner,
     start_watch,
     startwindow,
@@ -458,6 +459,11 @@ def stops_asked() -> int:
     return len(_stops)
 
 
+NONE_OPEN = "No run is open. Choose one in the list of runs."
+
+YOU_STOPPED, WAS_STOPPED = "You stopped it.", "It was stopped."
+
+
 class WindowError(Exception):
     """Something asked of the window that cannot be done; the message says why, plainly.
     `status` and `more`: how the page is answered, and what it is told beside the words."""
@@ -625,6 +631,11 @@ class Life:
                 self._named = (changed, row["name"] if row else "")
         return self._named[1] or self.folder.name
 
+    @property
+    def no_run(self) -> bool:
+        """Whether this only stands in the place of a run, while none is open."""
+        return no_run.is_it(self.folder)
+
     def messages_off(self) -> bool:
         """Whether a message of the owner's never reaches this run's model."""
         return self._messages_disabled() or not (self.s.mailbox or self.s.post_program)
@@ -664,6 +675,7 @@ class Life:
             "stop_seconds": GENTLE_STOP_SECONDS,
             "communication": "none" if no_door else communication,
             "messages_disabled": disabled,
+            **({"no_run": True} if self.no_run else {}),
             "messages": {
                 "way": self._message_way(),
                 "change": self.mode.live and self._may_change(),
@@ -1826,8 +1838,7 @@ class Life:
             )
         held = control.pc_in_use()
         words = (
-            "This run is not running. Its model was already held and stays held, also after its "
-            "next start, until Load model."
+            "This run is not running. Its model was already held and stays held until Start."
             if held
             else "This run is not running, so its model was not held."
         )
@@ -1848,7 +1859,8 @@ class Life:
         if self._emergency_pending() or (emergency is not None and emergency[0].poll() is None):
             raise WindowError(
                 "The emergency stop started from this window has not finished "
-                "yet: start the model once it has."
+                "yet: start the model once it has.",
+                calm=True,
             )
         return next(reversed(self._emergencies), None)
 
@@ -1861,8 +1873,12 @@ class Life:
         """Start / continue: `Start the model.cmd` for this life in the background. Its answer
         waits up to `wait` seconds, then says how the start goes (`power_start_progress`).
         `wanted`: asked once the stop counts are read, so that a stop is either seen by it or
-        counted after them."""
+        counted after them. It is the owner's own start, so it takes back an earlier "Only stop
+        thinking". What starts again by itself (harness/supervise.py) does not come this way and
+        leaves that switch alone."""
         self._require_live()
+        if self.no_run:
+            raise WindowError(NONE_OPEN, calm=True)
         with self._power_lock:
             previous = self._check_start()
         vm = VmPaths.for_life(self.s)
@@ -1870,10 +1886,11 @@ class Life:
         if began is None:
             raise WindowError("The stop counts could not be read, so the model was not started.")
         if not wanted():
-            raise WindowError("A stop was asked for, so the run was not started.")
+            raise WindowError(YOU_STOPPED, called_off=True)
         if self.harness_alive():
             raise WindowError(
-                "The life lock is unavailable. The model may be starting or already running."
+                "The life lock is unavailable. The model may be starting or already running.",
+                calm=True,
             )
         refused = refused_because_ended(self.s, self.folder)
         if refused and not Control(self.s.control_dir).emergency():
@@ -1891,14 +1908,17 @@ class Life:
         if under_way is not None:
             raise WindowError(f"The model's machine is being shut down "
                               f"({startwindow.stopping_words(under_way, self.s)}), so the model was "
-                              f"not started. Start it once that stop has ended.")
+                              f"not started. Start it once that stop has ended.", calm=True)
         if vm and (not vm.scripts or place_doubt(vm)):
             raise WindowError("The machine folder does not match this window's launcher.")
         command = start_command(PROJECT / "Start the model.cmd", self.folder, began)
         with self._power_lock:
             if previous != self._check_start():
-                raise WindowError("An emergency stop was requested during start checks.")
+                raise WindowError(YOU_STOPPED, called_off=True)
 
+
+        if Control(self.s.control_dir).pc_in_use():
+            owner.set_pc(self.s, False)
         requested = time.time()
         if self.approval_session is None:
             proc, output = launch(command, start=True)
@@ -1993,6 +2013,12 @@ class Life:
                 "ok": True,
                 "lines": [head, "The model is running: its harness has taken the life up."],
             }
+        if locked and self._held_since(requested):
+            return {
+                "done": True,
+                "ok": True,
+                "lines": [head, "The run has started. Its thinking is stopped until Start."],
+            }
         lines = [head, *start_output(output)]
         if locked:
             done = code is not None or time.monotonic() - began > START_WATCH_SECONDS
@@ -2007,6 +2033,8 @@ class Life:
                 "lines": lines
                 + [reason + "The life lock is unavailable. Model activity is not confirmed."],
             }
+            if done and self._called_off():
+                return self._start_called_off(answer["lines"], requested)
             if done:
                 answer["plain"] = "It is not confirmed that the model started. Stop ends it; Details say more."
             return answer
@@ -2015,6 +2043,11 @@ class Life:
                     "lines": lines + [f"The launch command ended (exit code {code}). Model activity was not confirmed."],
                     "plain": "The harness stopped this run itself, and it stays stopped until you allow "
                              "it. Open Alerts: it says why and what to do."}
+
+
+        failed = any(line.startswith(start_watch.FAILED) for line in lines)
+        if not failed and self._called_off():
+            return self._start_called_off(lines, requested)
         if code is not None:
             return self._start_failed(
                 lines + [f"The launch command ended (exit code {code}). Model activity was not confirmed."])
@@ -2030,6 +2063,13 @@ class Life:
             + ["(The model is not running yet. This is looked at again every few seconds.)"],
         }
 
+    @staticmethod
+    def _start_called_off(lines: list[str], requested: float) -> dict:
+        """No fault of the start, so the page says it calmly."""
+        words = YOU_STOPPED if any(when >= requested for when in _stops) else WAS_STOPPED
+        return {"done": True, "ok": False, "called_off": True, "plain": words,
+                "lines": lines + ["A stop was asked for since this start."]}
+
     def _active_since(self, live: dict | None, requested: float) -> bool:
 
 
@@ -2043,6 +2083,24 @@ class Life:
         if active and getattr(self, "_awaiting_start", None) == requested:
             self._awaiting_start = None
         return active
+
+    def _held_since(self, requested: float) -> bool:
+        """Whether the harness has taken the run up since then and "Only stop thinking" holds it.
+        Its heartbeat is asked, not the live file, which is written once when the hold begins."""
+        held = bool(
+            self.state.get("alive")
+            and (self.state.get("heartbeat") or 0) >= requested
+            and Control(self.s.control_dir).pc_in_use()
+        )
+        if held and getattr(self, "_awaiting_start", None) == requested:
+            self._awaiting_start = None
+        return held
+
+    def _called_off(self) -> bool:
+        """Whether a stop of any kind was counted since this window's start."""
+        given = getattr(self, "_start_counts", None)
+        now = generation_token(self.s, VmPaths.for_life(self.s)) if given else None
+        return now is not None and now != given
 
     def power_stop(
         self, machine: bool = False, wait: float = STOP_ANSWER_SECONDS, *, for_start: bool = False
@@ -2375,7 +2433,7 @@ class Life:
                 f"SELECT COUNT(*) AS n, MIN(id) AS first FROM items WHERE id > ? AND {cond}",
                 since_item,
             )
-            if row["n"]:
+            if row and row["n"]:
                 counts[key] = {"n": row["n"], "first": row["first"]}
         contexts = [
             dict(r)
@@ -2389,7 +2447,7 @@ class Life:
         ]
         guard = self.db.one(
             "SELECT COUNT(*) AS n, MIN(first_item) AS first FROM guard_log WHERE ts > ?", since_ts
-        )
+        ) or {"n": 0, "first": None}
 
 
         rows = self.db.rows(
@@ -2477,6 +2535,10 @@ class Life:
         items = self.items_after(after, groups) if last > after else []
         return {"last": last, "items": items, "more": bool(items) and len(items) >= NEW_ITEMS,
                 "status": self.status()}
+
+    def settings_changed(self) -> None:
+        """The program itself has just written this run's settings anew."""
+        self.s = life_settings(self.folder, **({"reach": False} if self.application else {}))
 
     def went_back(self) -> None:
         """The run is an older one now (a checkpoint was loaded): what was remembered of it goes."""

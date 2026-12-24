@@ -168,8 +168,11 @@ class EndpointModel(LocalModel):
     test of this engine found (own_engine.FOUND). Without it nothing but plain Chat Completions is
     used."""
 
+    models_path = "/v1/models"
+    broken_stream = "The local inference stream failed"
+
     def __init__(self, settings, *, held=lambda: False, transport=None, found=None, api_key=None):
-        validate(settings)
+        url = self._address(settings)
         self.found = found or {}
         self._answers = self.found.get("answers", False)
         self.keeps_thinking = self._answers and settings.keep_thinking
@@ -178,16 +181,23 @@ class EndpointModel(LocalModel):
         self._socket = None
         self._cancel_reason = None
         self._capabilities = _Capabilities()
-        client = httpx.Client(
+        key = api_key or (lambda: os.getenv("HARNESS_MODEL_API_KEY"))
+        super().__init__(settings, http=self._client(transport), api_key=key)
+        self.url = url
+
+    def _address(self, settings):
+        validate(settings)
+        return origin(settings.server_url)
+
+    def _client(self, transport, **more):
+        return httpx.Client(
             trust_env=False,
             follow_redirects=False,
             transport=transport,
             limits=httpx.Limits(max_keepalive_connections=0),
             event_hooks={"request": [self._track_request]},
+            **more,
         )
-        key = api_key or (lambda: os.getenv("HARNESS_MODEL_API_KEY"))
-        super().__init__(settings, http=client, api_key=key)
-        self.url = origin(settings.server_url)
 
     def _track_request(self, request):
 
@@ -214,10 +224,11 @@ class EndpointModel(LocalModel):
 
     def _model_records(self) -> list[dict]:
         try:
-            response = self.http.get(self.url + "/v1/models", headers=self._headers(), timeout=10)
+            url = self.url + self.models_path
+            response = self.http.get(url, headers=self._headers(), timeout=10)
             if response.status_code != httpx.codes.OK:
-                self._raise_for(response.status_code, "")
-            data = response.json()["data"]
+                self._refused(response)
+            data = self._rows(response.json())
             if not isinstance(data, list):
                 raise ValueError("Invalid model list")
             return [row for row in data if isinstance(row["id"], str) and row["id"].isprintable()]
@@ -228,6 +239,9 @@ class EndpointModel(LocalModel):
         finally:
             self._socket = None
             self._cancel_reason = None
+
+    def _rows(self, told: dict) -> list[dict]:
+        return told["data"]
 
     def models(self):
         return [row["id"] for row in self._model_records()]
@@ -368,11 +382,14 @@ class EndpointModel(LocalModel):
                     choice["delta"] = delta | {"reasoning_content": thinking, "content": said}
             yield event
 
+    def _chunks(self, response, heard):
+        return super()._reply_events(response, heard)
+
     def _reply_events(self, response, heard):
         finish = None
         ids = {}
         try:
-            for event in self._own_fields(super()._reply_events(response, heard)):
+            for event in self._own_fields(self._chunks(response, heard)):
                 if self._cancel_reason:
                     break
                 choices = event.get("choices") or []
@@ -384,7 +401,7 @@ class EndpointModel(LocalModel):
                 yield event
         except (httpx.HTTPError, httpx.StreamError, ModelUnavailable):
             if not self._cancel_reason:
-                raise ModelUnavailable("The local inference stream failed") from None
+                raise ModelUnavailable(self.broken_stream) from None
         if self._cancel_reason:
             yield {DONE: True, "interruption": Verdict("hold", self._cancel_reason)}
 

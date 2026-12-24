@@ -8,7 +8,7 @@ import re
 import time
 from typing import Optional
 
-from . import wake
+from . import model_takeup, wake
 from .control import write_alert
 from .server import ServerFailed
 from .world.files import FilesUnavailable
@@ -47,13 +47,15 @@ class Outages:
     def _fatal(self, fact: str, detail: str = "", told: Optional[str] = None) -> str:
         """`told`: the fact as the model is shown and can read it, when it differs from the
         owner's (`fact`)."""
+        if model_takeup.given_up(self, at_once=True):
+            return "unavailable"
         with self.store.tx():
             reason = self._record_stop(fact, detail, told)
         self._finish_stop(reason)
         raise HarnessStopped(reason)
 
     def _unavailable(self, fact: str, detail: str = "", ctx: Optional[int] = None,
-                     request: Optional[list] = None) -> str:
+                     request: Optional[list] = None, least: float = 0) -> str:
         """The model could not be reached (or its server not started). Tried again
         after a wait that grows; the server is started again if it is not running
         (`_call_model`). The start of the outage is recorded and logged, and after
@@ -64,16 +66,16 @@ class Outages:
         starts a fresh one. `request` names the request that failed (its context
         and length) when it was the reply itself: if a freshly restarted server
         fails that same request twice again, the server cannot process it, and
-        the context is ended as for a rejected request (`_rejected`)."""
+        the context is ended as for a rejected request (`_rejected`). `least`: the shortest
+        wait, where the server named one."""
+        if model_takeup.given_up(self, at_once=least > model_takeup.LONGEST_WAIT):
+            return "unavailable"
         n = int(self.store.get("unavailable_streak", 0)) + 1
         self._model_checked = False
         self.live.state("model_down")
         with self.store.tx():
             self.store.set("unavailable_streak", n)
-            if self.store.get("outage_since") is None:
-                self.store.set("outage_since", self.clock())
-                self._system_item(*SR.record(SR.OUTAGE, SR.BEGAN, reasons=self.s.stop_reasons,
-                                             with_reason=CANNOT_RUN, plain=SR.STOPPED))
+            self._outage_begins()
         self._log(f"{fact} (try {n}){': ' + detail if detail else ''}")
         if n == self.s.model_alert_after_failures:
             write_alert(self.s.data_dir, f"{fact}, {n} times in a row; the loop keeps trying"
@@ -101,13 +103,24 @@ class Outages:
         else:
 
             self.store.set("failed_request", None)
-        wait = min(60 * 2 ** (n - 1), 900)
+        wait = max(min(60 * 2 ** (n - 1), 900), least)
         self.report(f"{fact}; trying again in {wait} seconds")
 
         end = self.clock() + wait
-        while self.clock() < end and not self.control.pc_in_use():
+        while self.clock() < end and not self.control.pc_in_use() and self._waits_on():
             self._sleep(min(self.s.poll_seconds, end - self.clock()))
         return "unavailable"
+
+    def _waits_on(self) -> bool:
+        """Whether a wait goes on to its end (CloudHold)."""
+        return True
+
+    def _outage_begins(self) -> None:
+        """Recorded once, with the first failure. Call inside a transaction."""
+        if self.store.get("outage_since") is None:
+            self.store.set("outage_since", self.clock())
+            self._system_item(*SR.record(SR.OUTAGE, SR.BEGAN, reasons=self.s.stop_reasons,
+                                         with_reason=CANNOT_RUN, plain=SR.STOPPED))
 
     def _running_failure(self, request: list | None) -> tuple[int, bool]:
         """Every failure counts toward restarting a hung server. Only a full run

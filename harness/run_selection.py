@@ -16,7 +16,7 @@ from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import backup_places, internet_switch, run_disks
+from . import backup_places, internet_switch, no_run, run_disks
 from .config import OLD_DOOR_KEYS, Settings, door_of_old
 from .fixture_targets import direct
 from .life_folder import LIFE_FILE, OPENING_FILE, LifeError, _strata_digest
@@ -312,7 +312,9 @@ def _inspect(folder: Path, *, stopped: bool, registration=None, machine=None):
             raise SelectionConflict("A selected run is active.")
 
 
-        if archive is None and (registration is not None or profile.get("world") != "vm"):
+
+        kept = profile.get("world") == "vm" or no_run.is_it(folder)
+        if archive is None and (registration is not None or not kept):
             _layout(folder, opening)
     signature = _digest((folder, route, world, raw))
     if binding[0] is not None:
@@ -557,6 +559,8 @@ class RunSelection:
                 self._mend(db)
             (initial_id,) = db.execute("SELECT run_id FROM choices WHERE version=1").fetchone()
             selected = _current(db).run_id
+            if selected == no_run.KEY:
+                self._put_no_run(db)
 
 
             if not self._application:
@@ -565,6 +569,23 @@ class RunSelection:
                 self._resolve(db, selected, selected, stopped=False)
         if initialize_as is not None:
             _place_for_copies(initial, initialize_as)
+
+    def _put_no_run(self, db) -> None:
+        folder = self._folder(no_run.KEY, "prepared")
+        no_run.make(folder)
+        signature, *_ = _inspect(folder, stopped=False)
+        db.execute(
+            "INSERT INTO runs (run_key,name,kind,signature) VALUES (?,?,'prepared',?) "
+            "ON CONFLICT(run_key) DO UPDATE SET signature=excluded.signature",
+            (no_run.KEY, no_run.NAME, signature),
+        )
+
+    def no_run(self) -> str:
+        """The id of the place that stands for no run, which is there from now on. To be chosen
+        like any other (ui/run_host.py). No list of the runs names it."""
+        with self._connect() as db:
+            self._put_no_run(db)
+        return no_run.KEY
 
     def _place_of(self, key: str, kind: str) -> Path:
         return self._initial if kind == "initial" else self._folder(key, kind)
@@ -746,12 +767,12 @@ class RunSelection:
             start = "" if before is None else _key(before)
             query = (
                 _RUN
-                + """ WHERE r.trashed=?
+                + """ WHERE r.trashed=? AND r.run_key!=?
                        AND (?='' OR r.rowid<(SELECT rowid FROM runs WHERE run_key=?))
                        ORDER BY r.rowid DESC LIMIT ?"""
             )
             current = _current(db).run_id
-            rows = db.execute(query, (trashed, start, start, limit))
+            rows = db.execute(query, (trashed, no_run.KEY, start, start, limit))
             return [_registered(row, current) for row in rows]
 
     def _resolve(self, db, key, current, *, stopped, pin=True):
@@ -785,7 +806,8 @@ class RunSelection:
         """Every registered run, the newest first, also in the trash. No folder is looked at."""
         with self._connect(read=True) as db:
             current = _current(db).run_id
-            rows = db.execute(_RUN + " ORDER BY r.rowid DESC").fetchall()
+            query = _RUN + " WHERE r.run_key!=? ORDER BY r.rowid DESC"
+            rows = db.execute(query, (no_run.KEY,)).fetchall()
             left = {key: rest for key, *rest in db.execute("SELECT * FROM trash")}
         found = []
         for row in rows:
@@ -865,7 +887,8 @@ class RunSelection:
         """Every registered run by its ID, also one in Trash: its name, and where it lies. Host
         only, and only for looking what is at work: no folder is checked here."""
         with self._connect(read=True) as db:
-            rows = db.execute("SELECT run_key, name, kind FROM runs").fetchall()
+            query = "SELECT run_key, name, kind FROM runs WHERE run_key!=?"
+            rows = db.execute(query, (no_run.KEY,)).fetchall()
         return {key: (name, self._place_of(key, kind)) for key, name, kind in rows}
 
     def resolve(self, run_id: str) -> Path:

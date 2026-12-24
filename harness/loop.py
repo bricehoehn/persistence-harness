@@ -17,7 +17,16 @@ from pathlib import Path
 from typing import Callable, Optional, Protocol
 
 from . import archive as A
-from . import background, checkpoint_load, clear_stop, machine_start, mailbox, naming, save_hold, wake
+from . import (
+    background,
+    checkpoint_load,
+    clear_stop,
+    context_takeup,
+    machine_start,
+    mailbox,
+    model_takeup,
+)
+from . import naming, save_hold, wake
 from .file_carrier import Carrier, clear_unnamed
 from .indexer import OUTSIDE_CALLS, STATE_FILE as INDEXING_FILE, Indexer
 from .archive import Archive
@@ -37,7 +46,7 @@ from .live import LIVE_FILE, Live
 from .health import Health, PcSampler
 from .pressure import Pressure
 from .mirror import Mirror
-from .model import ModelClient, ModelFatal, ModelUnavailable
+from .model import ModelClient, ModelFatal, ModelUnavailable, NeedsOwner
 from .model_state import ModelState
 from .notes import UNREADABLE_NOTES, VIA_OUTSIDE, NotesFile
 from .search import Searcher
@@ -49,6 +58,7 @@ from .world.files import FilesUnavailable, FilesUnreadable
 from .actions import CUT_CALLS_KEY, ENDED_UNSEEN, INTERRUPTED, Actions
 from .world import runs as machine_runs
 from .world.runs import START_ACT_SECONDS, STOP_ACT_SECONDS
+from .cloud_hold import CloudHold
 from .outages import CANNOT_RUN, OUTAGE, Outages
 from .replies import Replies
 from .stops import EndedByHim, HarnessStopped, StopRequested
@@ -172,11 +182,14 @@ def _disk_held(harness) -> bool:
         return False
 
 
-class Harness(Turnover, Replies, Outages, Actions, Waiting, StateKeeping, Posting):
+class Harness(Turnover, Replies, CloudHold, Outages, Actions, Waiting, StateKeeping, Posting):
     """One life's loop. Its parts are in turnover, replies, outages, actions,
     waiting and state_keeping; what is here runs the steps and holds what they share."""
 
     carrier: Optional[Carrier] = None
+
+    connect: Optional[Callable[[Settings], tuple]] = None
+    takes_over = None
 
     def __init__(self, settings: Settings, store: Store, archive: Archive, searcher: Searcher,
                  notes: NotesFile, journal: Journal, usage: UsageLog, model: ModelClient,
@@ -575,6 +588,8 @@ class Harness(Turnover, Replies, Outages, Actions, Waiting, StateKeeping, Postin
             if not again and not loaded and shown_at is not None
             else None
         )
+        if self.s.cloud:
+            self._cloud_started()
 
 
         with self.store.tx():
@@ -665,9 +680,13 @@ class Harness(Turnover, Replies, Outages, Actions, Waiting, StateKeeping, Postin
             self._log(f"messages of the model's recorded before the stop were put in the outbox: "
                       f"items {', '.join(map(str, posted))}")
         self.health.tick(force=True)
+        context_takeup.begin(self)
         if self.server and not self.control.pc_in_use():
             self.report(f"starting the model server (its log: {self.s.server_log_path})")
-            if self._start_server() is None:
+            failed = self._start_server()
+            if failed is not None and context_takeup.give_up(self):
+                failed = self._start_server() if self.server else None
+            if failed is None:
                 self._ready_note()
         self._resume_outage(now)
         self._stop_line = self._pending_machine_note = None
@@ -679,6 +698,8 @@ class Harness(Turnover, Replies, Outages, Actions, Waiting, StateKeeping, Postin
             stamp = self.model.check()
         except ModelFatal as e:
             self._fatal("the model server is not usable", str(e), told=CANNOT_RUN)
+        except NeedsOwner as e:
+            self._owner_needed(e)
         except ModelUnavailable as e:
             self.report(f"the model could not be checked yet ({e}); the loop tries again")
         else:
@@ -1529,7 +1550,8 @@ class Harness(Turnover, Replies, Outages, Actions, Waiting, StateKeeping, Postin
         rows = self.db.execute(
             "SELECT role, content FROM messages WHERE context_no=? ORDER BY seq", (ctx,))
         messages = [{"role": r["role"], "content": json.loads(r["content"])} for r in rows]
-        if getattr(self.s, "quiet_rollover", False):
+        messages = model_takeup.shown(self, messages)
+        if getattr(self.s, "quiet_rollover", False) and not self.s.history_as_sent:
             return present(self.db, ctx, messages, self.s.shown_timezone)
         return messages
 

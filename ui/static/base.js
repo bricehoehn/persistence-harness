@@ -103,6 +103,8 @@ function hear(r) {
 function nameHeard(r) {
   try { return decodeURIComponent(r.headers?.get("X-Window-Name") || ""); } catch { return ""; }
 }
+// Whether the program shows no run now (harness/no_run.py): one was moved to Trash and none was opened since.
+const noRun = () => S.info?.no_run === true;
 function showName() {
   setText("life-name", S.info.name);
   $("life-name").title = canRename() ? `${S.info.name}. Click to rename.` : S.info.name;
@@ -247,7 +249,7 @@ const onEscape = (close) => (e) => { if (e.key === "Escape") { e.stopPropagation
 // gives it up is pressed. The focus stands on Cancel, so Enter keeps everything, as do Escape and a press
 // anywhere else (which then does what it does). The page goes on behind it: look again after the answer.
 let answerAsk = null;
-function askFirst(words, yes) {
+function askFirst(words, yes, only = false) {                              // (only: there is nothing to say no to)
   answerAsk?.(false);
   const box = $("ask"), from = document.activeElement;
   return new Promise((done) => {
@@ -260,15 +262,15 @@ function askFirst(words, yes) {
       done(value);
     };
     // (new buttons each time: the second of two quick clicks cannot answer the next question)
-    const button = (id, text, value) => el("button", { id, type: "button", text, class: value ? "danger" : "", onclick: () => answer(value) });
+    const button = (id, text, value) => el("button", { id, type: "button", text, class: value ? (only ? "primary" : "danger") : "", onclick: () => answer(value) });
     const no = button("ask-no", "Cancel", false), give = button("ask-yes", yes, true);
-    box.replaceChildren(el("div", { id: "ask-words", text: words }), el("div", { class: "row" }, no, give));
+    box.replaceChildren(el("div", { id: "ask-words", text: words }), el("div", { class: "row" }, ...(only ? [] : [no]), give));
     box.onkeydown = (e) => {
       if (e.key === "Escape") { e.stopPropagation(); answer(false); }
-      else if (e.key === "Tab") { e.preventDefault(); (document.activeElement === no ? give : no).focus(); }
+      else if (e.key === "Tab") { e.preventDefault(); (only || document.activeElement === no ? give : no).focus(); }
     };
     box.hidden = false;
-    no.focus({ preventScroll: true });
+    (only ? give : no).focus({ preventScroll: true });
   });
 }
 const askElsewhere = (e) => { if (answerAsk && !$("ask").contains(e.target)) answerAsk(false); };
@@ -386,9 +388,13 @@ async function expandText(item) {
 function folded(item, lines, extraClass) {
   const box = el("div", { class: "body" + (extraClass ? " " + extraClass : "") });
   const pre = el("pre");
-  const all = item.text.split("\n");
-  const long = all.length > lines || item.text.length > lines * 220;
-  const short = long ? all.slice(0, lines).join("\n").slice(0, lines * 220) : item.text;
+  let short = item.text.split("\n").slice(0, lines).join("\n").slice(0, lines * 220);
+  // The button is there for a real rest: a few last words are shown with the others, and of a text
+  // that came in part only (4,000 characters) not nearly all of it stands there already.
+  if (item.cut && short.length > item.length / 3) short = short.slice(0, 1200);
+  else if (!item.cut && lines > 3 && item.text.length - short.length < 300) short = item.text;
+  const long = short.length < item.text.length;
+  if (long) short = short.trimEnd();
   pre.textContent = short + (long ? " …" : "");
   box.append(pre);
   if (long || item.cut) {

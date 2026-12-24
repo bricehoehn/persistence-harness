@@ -10,6 +10,7 @@ Nothing here starts, stops or shows a run, and nothing depends on which device a
 
 import hashlib
 import json
+import math
 import secrets
 import shutil
 import sqlite3
@@ -21,13 +22,27 @@ from contextlib import closing, suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from harness import backup, describe, internet_switch, power, run_disks, startwindow
+from harness import (
+    backup,
+    context_limits,
+    context_resize,
+    describe,
+    health,
+    internet_switch,
+    model_swap,
+    model_takeup,
+    power,
+    run_disks,
+    startwindow,
+)
 from harness.config import Settings
+from harness.context_size import SizeError
 from harness.control import held_retry
 from harness.life_folder import LIFE_FILE, LifeError, end_mark, harness_running, life_settings
 from harness.live import LIVE_FILE
-from harness.machine_profile import MAX_CPUS, MAX_MEMORY_MB, MIN_CPUS, MIN_MEMORY_MB, MachineProfile
+from harness.machine_profile import MIN_CPUS, MIN_MEMORY_MB, MachineProfile
 from harness.machine_settings import MachineSettingsError, change_begun
+from harness.model_choices import ModelChoiceError
 from harness.pressure import DISK_PAUSE_BYTES
 from harness.prompt_library import Prompt, PromptError, PromptLibrary, free_name
 from harness.run_draft import (
@@ -45,28 +60,36 @@ from harness.run_draft import (
     _portable_tools,
     usual_communication,
 )
-from harness.run_options import OptionError, RunOptions
+from harness.run_options import OptionError, RunOptions, option_schema
 from harness.run_prepare import LimitsRefused, _prepared_id, untouched
 from harness.run_removal import Removal, RemovalError
-from harness.run_selection import Listed, SelectionConflict, SelectionError, model_of
+from harness.run_selection import (
+    Listed,
+    SelectionConflict,
+    SelectionError,
+    SelectionUnavailable,
+    model_of,
+)
 from harness.tool_policy import ToolPolicy
 from harness.trash import TRASH_SECONDS
 from harness.world.clean import defuse_special_tokens
 
 from . import run_drafts
 from .db import connect_read_only
-from .life import WindowError
+from .life import NONE_OPEN, WindowError
 
 ROUTE = "/api/runs"
 ONE, SIZE, START = ROUTE + "/one", ROUTE + "/size", ROUTE + "/start"
+MODEL = ROUTE + "/model"
 SAVE, TRASH, RESTORE = ROUTE + "/save", ROUTE + "/trash", ROUTE + "/restore"
 DELETE = ROUTE + "/delete"
 TEMPLATES = "/api/templates"
 TEMPLATE_WRITES = tuple(f"{TEMPLATES}/{what}" for what in ("save", "rename", "delete"))
-READS = (ROUTE, ONE, SIZE, START, TEMPLATES)
+READS = (ROUTE, ONE, MODEL, SIZE, START, TEMPLATES)
 WRITES = (SAVE, START, TRASH, RESTORE, DELETE, *TEMPLATE_WRITES)
 BODY_LIMIT = 512 * 1024
 TIDY_SECONDS = 3600.0
+MOVE_SECONDS = 12.0
 
 ALWAYS, STOPPED, BEFORE = "always", "stopped", "before start"
 WHEN = {
@@ -76,6 +99,7 @@ WHEN = {
     "internet": ALWAYS,
     "processors": STOPPED,
     "memory_mb": STOPPED,
+    "context": STOPPED,
     "prompt": BEFORE,
     "model": BEFORE,
     "own_computer": BEFORE,
@@ -94,21 +118,27 @@ WHILE_STOPPED = "Only while this run and its computer are stopped."
 NOT_SWITCHED = "The internet of this run could not be switched. Nothing was changed. Try again."
 NO_COMPUTER = "Only a run with its own computer has these."
 NEXT_CONTEXT = "Counts from the next context of this run on."
-OPEN_RUN = "This is the open run. Open another one first."
+OPEN_RUN = "This is the open run. Move it to Trash first."
+OPEN_ALREADY = "This run is open already."
 WORKING = "This run is working. Stop it first."
 WORKS_ALREADY = "This run is working already."
-BUSY = "A run is being started. Try again when that is done."
+BUSY = "Another run is being started or moved. Try again when that is done."
 STILL_GOING = "Something of this run is still being taken away. Try again in a moment."
 IN_TRASH = "This run is in the trash. Take it out first."
 DELETING = "This run is being deleted."
 NO_MODEL = "No model is chosen. Choose one."
 MODEL_GONE = "The model of this run is not in the list any more. Choose another one."
 MODELS_UNREAD = "The list of models on this PC could not be read."
+LIST_CHANGED = "The list of models was changed. Choose the model again."
+ONE_BY_ONE = "Choose the model first, then the context size."
 NO_PROMPT = "No prompt is chosen. Choose one."
 FILE_GONE = "A file of the model or of its engine is missing on this PC."
-FEW_CPUS = "This PC has too few processors for this choice. One is always kept free."
-SIZE_RANGE = (
-    f"Choose {MIN_CPUS} to {MAX_CPUS} processors and {MIN_MEMORY_MB:,} to {MAX_MEMORY_MB:,} MB."
+FEW_CPUS = "The computer of this run asks for {:,} processors, and this PC has {:,}. Choose fewer."
+LITTLE_MEMORY = (
+    "The computer of this run asks for more memory ({:,} MB) than this PC has ({:,} MB). Choose less."
+)
+SIZE_LEAST = (
+    f"Choose whole numbers, at least {MIN_CPUS} processor and {MIN_MEMORY_MB:,} MB of memory."
 )
 NO_ROOM = "There is not enough free space for the computer of another run."
 MARKERS = "These words contain a control marker of a model. Take it out."
@@ -134,14 +164,18 @@ HALTED = "The program stopped this run itself. Alerts says why, and there it can
 ENDED = "The model ended this run itself. It cannot be started again."
 ELSEWHERE = "It works, although another run is open."
 
+CALM = {OPEN_RUN, OPEN_ALREADY, WORKING, WORKS_ALREADY, BUSY, STILL_GOING, IN_TRASH, DELETING}
+
 
 class Refused(Exception):
     """An answer that changes nothing: its status, the words for the owner, and what else the page
-    can use of it."""
+    can use of it. `calm`: nothing is wrong, so the page does not say it in red."""
 
-    def __init__(self, status: int, words: str, **more):
+    def __init__(self, status: int, words: str, *, calm: bool = False, **more):
         super().__init__(words)
-        self.status, self.answer = status, {"error": words, **more}
+        self.calm = calm or words in CALM
+        self.status = status
+        self.answer = {"error": words, **({"calm": True} if self.calm else {}), **more}
 
 
 @dataclass(frozen=True)
@@ -250,6 +284,33 @@ def _halted(folder: Path) -> bool:
         return bool(row and json.loads(row[0]))
     except (OSError, ValueError, sqlite3.Error):
         return False
+
+
+def _stored(folder: Path, key: str) -> dict:
+    """One small thing that the archive of a run keeps for its owner."""
+    try:
+        with closing(connect_read_only(folder / "data" / "life.db", busy_ms=0)) as db:
+            row = db.execute("SELECT value FROM state WHERE key=?", (key,)).fetchone()
+        found = json.loads(row[0]) if row else {}
+        return found if isinstance(found, dict) else {}
+    except (OSError, ValueError, sqlite3.Error):
+        return {}
+
+
+def _differences(before: Settings, after: Settings) -> dict[str, list]:
+    """What the owner knows from "New run" and is another value now: [was, is], each None where
+    that model does not take one."""
+    names = ("context_tokens", "temperature", "top_p", "top_k", "thinking_level", "keep_thinking")
+    taken = [option_schema(s).keys() | {"context_tokens"} for s in (before, after)]
+    out = {}
+    for name in names:
+        both = [
+            getattr(s, name) if name in known else None
+            for s, known in zip((before, after), taken, strict=True)
+        ]
+        if both[0] != both[1]:
+            out[name] = both
+    return out
 
 
 def _ended(folder: Path) -> bool:
@@ -383,7 +444,7 @@ class Runs:
         before = () if entry.started else entry.before
         return internet_switch.stands_of([one.folder for one in (*before[::-1], entry.listed)])
 
-    def _replaced(self) -> None:
+    def replaced(self) -> None:
         """What a change that was broken off has left."""
         current = self.registry.current().run_id
         for entry in self.entries():
@@ -395,6 +456,8 @@ class Runs:
             return self.one(given)
         if path == SIZE:
             return self.size(given)
+        if path == MODEL:
+            return self.model_change(given)
         if given:
             raise Refused(400, "Unexpected parameters.")
         if path == START:
@@ -415,7 +478,8 @@ class Runs:
         now, entries = time.time(), self.entries()
         current = self.current(entries)
         models = self.models()
-        rows = [self.row(entry, current, models) for entry in entries]
+        held = self._held()
+        rows = [self.row(entry, current, models, held) for entry in entries]
         rows.sort(key=lambda row: not row["open"])
         return {
             "now": now,
@@ -427,8 +491,18 @@ class Runs:
             "may_change": True,
         }
 
-    def row(self, entry: Entry, current: str | None = None, models: dict | None = None) -> dict:
+    def _held(self) -> dict[str, str]:
+        return self.starting.held() if self.starting else {}
+
+    def row(
+        self,
+        entry: Entry,
+        current: str | None = None,
+        models: dict | None = None,
+        held: dict | None = None,
+    ) -> dict:
         current = current or self.current()
+        held = self._held() if held is None else held
         models = self.models() if models is None else models
         shown = entry.id == current
         out = {
@@ -449,7 +523,7 @@ class Runs:
                 "deleting": entry.deleting,
                 "problem": entry.listed.problem if entry.listed else "",
             }
-        out["cannot"] = self._cannot(entry, out, changed)
+        out["cannot"] = self._cannot(entry, out, changed, held)
         return out
 
     def _facts(self, entry: Entry, models: dict) -> dict:
@@ -516,7 +590,9 @@ class Runs:
             return "stopped", ENDED
         return "stopped" if entry.started else "not started", _NOTES.get(state, "")
 
-    def _cannot(self, entry: Entry, row: dict, changed: str) -> dict:
+    def _cannot(self, entry: Entry, row: dict, changed: str, held: dict) -> dict:
+        """Why each of these cannot be done now. A run that works, or is open, can go into the trash
+        all the same: it is stopped and closed first (trash)."""
         out, works = {}, row["state"] in ("running", "starting", "stopping")
         if entry.trashed:
             out |= dict.fromkeys(("start", "copy", "trash"), IN_TRASH)
@@ -533,9 +609,13 @@ class Runs:
         elif row["note"] in (ENDED, HALTED):
             out["start"] = row["note"]
         if row["open"]:
-            out |= dict.fromkeys(("trash", "delete"), OPEN_RUN)
+            out["delete"] = OPEN_RUN
         elif works:
-            out |= dict.fromkeys(("trash", "delete"), WORKING)
+            out["delete"] = WORKING
+        if entry.id in held:
+            out |= dict.fromkeys(("start", "trash", "delete"), held[entry.id])
+        elif held:
+            out.setdefault("start", self.starting.under_way())
         return out
 
 
@@ -651,9 +731,8 @@ class Runs:
             found.append(NO_PROMPT)
         if plan.values.machine:
             found.append(self.application.machine.problem())
-            size, cpus = self._size_of(plan), startwindow._available_cpus()
-            if size and type(cpus) is int and cpus <= size.cpus:
-                found.append(FEW_CPUS)
+            if size := self._size_of(plan):
+                found += [_too_much(size, name) for name in _SIZE]
         return [words for words in dict.fromkeys(found) if words]
 
     def _unfit(self, plan: Plan) -> str:
@@ -751,23 +830,38 @@ class Runs:
 
             given["context_hidden"]["value"] = False
             del given["end_early"]
+        if started and (size_now := self._context(entry, plan)):
+            given["context"] = size_now
+            given["model"] |= self._other_models(entry, plan)
         if values.machine:
             given["internet"] = {"value": values.internet}
         if values.machine and size:
-            cpus = startwindow._available_cpus()
-            most = max(MIN_CPUS, min(MAX_CPUS, cpus - 1)) if type(cpus) is int else MAX_CPUS
-            given["processors"] = {"value": size.cpus, "least": MIN_CPUS, "most": most}
-            memory = {"value": size.memory_mb, "least": MIN_MEMORY_MB, "most": MAX_MEMORY_MB}
-            given["memory_mb"] = memory
+
+            here, free = startwindow.this_pc(), health.PcSampler().available_ram_mib()
+            given["processors"] = {
+                "value": size.cpus,
+                "least": MIN_CPUS,
+                "most": max(MIN_CPUS, here["cpus"] or size.cpus),
+            }
+            given["memory_mb"] = {
+                "value": size.memory_mb,
+                "least": MIN_MEMORY_MB,
+                "most": max(MIN_MEMORY_MB, here["memory_mb"] or size.memory_mb),
+                "kept": startwindow.SYSTEM_RESERVE_MIB,
+                "free": int(free) if type(free) in (int, float) and math.isfinite(free) else None,
+            }
         if not started and plan.model[0]:
             with suppress(DraftError, ValueError):
                 seen = self.preparer().check(plan.draft())
                 given["options"] |= {"schema": seen["schema"], "preview": seen["preview"]}
+                given["options"]["memory"] = self.application.context(self._model_settings(plan))
                 rules = dict(plan.policy.rules)
                 given["tools"]["value"] = {k: rules.get(k, "allow") for k in seen["tools"]}
         stopped = row is None or row["state"] in ("stopped", "not started", "needs attention")
         for name, setting in given.items():
             when, why = WHEN[name], ""
+            if started and name == "model" and "choices" in setting:
+                when = STOPPED
             if started and when == BEFORE:
                 why = FIXED
             elif when != ALWAYS and not stopped:
@@ -795,6 +889,107 @@ class Runs:
             "text": opening.text,
         }
 
+    def _context(self, entry: Entry, plan: Plan) -> dict | None:
+        """The size of its context, of a run that has begun: between which sizes it can be changed,
+        how much the open context holds, and from which size on that one goes on (with a smaller
+        one a new context begins). None: its settings cannot be read, or name their limits alone."""
+        folder = entry.listed.folder
+        try:
+            s = life_settings(folder, reach=False)
+            held, goes_on = context_resize.goes_on_from(folder)
+        except (LifeError, OSError, ValueError, sqlite3.Error):
+            return None
+        if not s.auto_context:
+            return None
+        listed = self._model_settings(plan)
+        return {
+            "value": s.context_tokens,
+            "least": context_limits.MIN_WINDOW,
+            "most": context_resize.largest(s, listed),
+            "used": held,
+            "goes_on_from": goes_on,
+            "memory": self.application.context(_profile(folder)),
+        }
+
+
+
+    def _other_models(self, entry: Entry, plan: Plan) -> dict:
+        """The models it can go on with, and the one it had before. `newer`: the list has its own
+        model with other settings now, with a file for pictures for example."""
+        folder, (key, revision) = entry.listed.folder, plan.model
+        found, row = self._model(plan, choices=True), self.models().get(key)
+        return {
+            "choices": found["choices"],
+            "newer": row is not None and row["revision"] != revision,
+            "before": _stored(folder, model_swap.BEFORE).get("name", ""),
+        }
+
+    def _wanted(self, entry: Entry, given) -> model_swap.Wanted:
+        """What the page asked for: {"id", "revision"} of a model of the list, or {"back": true}."""
+        was = (self._facts(entry, self.models())["model"] or {}).get("name") or ""
+        if given == {"back": True}:
+            return model_swap.Wanted(was)
+        row = None
+        if type(given) is dict and given.keys() == {"id", "revision"} and type(given["id"]) is str:
+            row = self.models().get(given["id"])
+        if row is None or row["revision"] != given["revision"]:
+            raise Refused(409, LIST_CHANGED, field="model")
+        try:
+            template = self._catalog.current().resolve(row["id"], row["revision"])
+        except ModelChoiceError as error:
+            raise Refused(409, str(error), field="model") from None
+        mark = f"{row['id']} {row['revision']}"
+        return model_swap.Wanted(was, row["name"], mark, template)
+
+    def model_change(self, given: dict) -> dict:
+        """What another model changes of a run that has begun, for its owner to look at first.
+        Nothing is changed or loaded."""
+        if given.keys() not in ({"id", "model", "revision"}, {"id", "back"}):
+            raise Refused(400, "Choose one model.")
+        entry = self.find(given["id"])
+        if not entry.started or entry.trashed:
+            raise Refused(409, CHANGED)
+        back = "back" in given
+        asked = {"back": True} if back else {"id": given["model"], "revision": given["revision"]}
+        wanted, folder = self._wanted(entry, asked), entry.listed.folder
+        try:
+            raw = (folder / LIFE_FILE).read_bytes()
+            swap = model_swap.prepared(folder, raw, wanted)
+        except SizeError as error:
+            raise Refused(409, str(error), field="model") from None
+        except (LifeError, OSError, ValueError):
+            raise Refused(409, UNREAD, field="model") from None
+        values = tomllib.loads(swap.raw.decode())
+        try:
+            leaves = self.application.leaves(values)
+        except ValueError as error:
+            raise Refused(409, str(error), field="model") from None
+        return {
+            "name": swap.name,
+            "was": swap.was,
+            "pictures": [swap.before.supports_images, swap.after.supports_images],
+            "values": _differences(swap.before, swap.after),
+            "not_taken": [
+                name
+                for name in context_resize.chosen_options(raw.decode())
+                if name not in context_resize.chosen_options(swap.raw.decode())
+            ],
+            "last_reply": model_takeup.replied(folder),
+            "paid": swap.before.cloud,
+            "leaves": leaves,
+            "memory": self.application.context(values),
+        }
+
+    def _model_settings(self, plan: Plan) -> dict:
+        """Those of its model as the list has them now, for the program itself and never for the
+        page. Empty: it is not in the list any more."""
+        key, _ = plan.model
+        row = self.models().get(key)
+        try:
+            return tomllib.loads(self._catalog.current().resolve(key, row and row["revision"]))
+        except (ModelChoiceError, ValueError):
+            return {}
+
     def _model(self, plan: Plan, *, choices: bool) -> dict:
         models, (key, _) = self.models(), plan.model
         row = models.get(key)
@@ -816,6 +1011,21 @@ class Runs:
         for entry in entries:
             if harness_running(entry.listed.folder / "data" / "harness.lock"):
                 return entry
+        return self._with_computer_on(entries)
+
+    def at_work(self, entry: Entry) -> bool:
+        """Whether this run has to be stopped before it is left or moved. Also one that its page's
+        own Start has just begun to start."""
+        if entry.listed is None:
+            return False
+        folder, life = entry.listed.folder, self.page.life
+        return (
+            harness_running(folder / "data" / "harness.lock")
+            or (life.folder == folder and life._start_under_way())
+            or self._with_computer_on([entry]) is not None
+        )
+
+    def _with_computer_on(self, entries: list[Entry]) -> Entry | None:
         machine = self.application.machine
         if machine.root is None or not run_disks.separate(machine.root):
             return None
@@ -869,7 +1079,8 @@ class Runs:
         rest = {k: v for k, v in settings.items() if k not in ("name", "note")}
         for key, value in settings.items():
             _single(key, value)
-        if entry.started and (fixed := [key for key in rest if WHEN[key] == BEFORE]):
+        fixed = [key for key in rest if WHEN[key] == BEFORE and key != "model"]
+        if entry.started and fixed:
             raise Refused(409, FIXED, field=fixed[0])
         internet = None
         if "internet" in rest and (entry.started or self._has_computer(entry)):
@@ -921,7 +1132,11 @@ class Runs:
     def _change_begun(self, entry: Entry, settings: dict) -> None:
         if not settings:
             return
-        folder, size = entry.listed.folder, None
+        folder, size, context = entry.listed.folder, None, settings.get("context")
+        if context is not None and "model" in settings:
+            raise Refused(400, ONE_BY_ONE, field="context")
+        model = self._wanted(entry, settings["model"]) if "model" in settings else None
+        listed = self._model_settings(self.plan(entry)) if context is not None else None
         if settings.keys() & set(_SIZE):
             plan = self.plan(entry)
             if not plan.values.machine or self._size_of(plan) is None:
@@ -934,9 +1149,17 @@ class Runs:
                 pause=settings.get("longest_pause"),
                 size=size,
                 machine=self.application.machine.root,
+                context=context,
+                listed=listed or None,
+                model=model,
             )
+        except SizeError as error:
+            field = "model" if model else "context"
+            raise Refused(400, str(error), field=field) from None
         except MachineSettingsError as error:
             raise Refused(409, str(error)) from None
+        if (context is not None or model) and self.page.life.folder == folder:
+            self.page.life.settings_changed()
 
     def _switch(self, entry: Entry, on: bool) -> None:
         """At once, whatever the run does now, as the switch on its own page (ui/internet.py): on the
@@ -979,16 +1202,19 @@ class Runs:
         try:
             made = MachineProfile(cpus, memory)
         except ValueError:
-            raise Refused(400, SIZE_RANGE, field=field) from None
-        there = startwindow._available_cpus()
-        if "processors" in settings and type(there) is int and there <= made.cpus:
-            raise Refused(400, FEW_CPUS, field="processors")
+            raise Refused(400, SIZE_LEAST, field=field) from None
+
+        for name in (name for name in _SIZE if name in settings):
+            if problem := _too_much(made, name):
+                raise Refused(400, problem, field=name)
         return made
 
     def _changed(self, plan: Plan, settings: dict) -> Plan:
         """The plan with these settings. What a choice makes impossible goes with it."""
         for key, value in settings.items():
             _single(key, value)
+        if "context" in settings:
+            raise Refused(400, "Unexpected settings.", field="context")
         values, size = plan.values, plan.values.size
         machine = settings.get("own_computer", values.machine)
         if machine and not values.machine and (why := self.application.machine.problem()):
@@ -1047,9 +1273,7 @@ class Runs:
             raise Refused(400, NO_MODEL, field="model")
         row = self.models().get(given["id"]) if type(given["id"]) is str else None
         if row is None or row["revision"] != given["revision"]:
-            raise Refused(
-                409, "The list of models was changed. Choose the model again.", field="model"
-            )
+            raise Refused(409, LIST_CHANGED, field="model")
         plan = replace(plan, model=(row["id"], row["revision"]))
         if keep:
             try:
@@ -1104,25 +1328,60 @@ class Runs:
         return []
 
     def _movable(self, entry: Entry, what: str) -> None:
-        self._quiet()
         if why := self.row(entry)["cannot"].get(what):
-            raise Refused(409, why)
+            raise Refused(409, why, calm=True)
 
     def trash(self, body: dict, *, back: bool = False) -> dict:
-        with self._turn:
-            entry = self._asked(body)
+        """At any time, whatever another run does. One that works is stopped first, once its owner has
+        said so (`stop`: its id), and the open one is closed first. That goes on by itself
+        (run_start), and the list says how far it is."""
+        stop = None if back else body.get("stop")
+        with self._turn, self.starting.still():
+            entry = self._asked({k: v for k, v in body.items() if back or k != "stop"})
             self._movable(entry, "restore" if back else "trash")
-            if entry.listed:
-                run = entry.listed.run
-                self.registry.move(run.run_id, run.revision, not back, authorize=lambda: True)
+            works = not back and self.at_work(entry)
+            if works and stop != entry.id:
+                stops = {"id": entry.id, "name": entry.name}
+                raise Refused(409, f"{entry.name} is stopped and saved first.", stops=stops)
+            if works or not back and entry.id == self.current():
+                self.starting.begin_trash(entry, stop=works)
             else:
-                draft = entry.kept.draft
-                when = None if back else time.time()
-                self.drafts.trash(draft.draft_id, draft.version, when)
+                self._move(entry, back)
+                self.starting.forget(entry)
         return self.listing()
 
-    def delete(self, body: dict) -> dict:
+    def into_trash(self, key: str) -> None:
+        """A run that was stopped and closed for it, by the name and the note it has now."""
         with self._turn:
+            if not (entry := self.find(key)).trashed:
+                self._move(entry, False)
+
+    def _move(self, entry: Entry, back: bool) -> None:
+        if entry.listed is None:
+            draft = entry.kept.draft
+            self.drafts.trash(draft.draft_id, draft.version, None if back else time.time())
+            return
+        run = entry.listed.run
+        self._soon(
+            lambda: self.registry.move(
+                run.run_id, run.revision, not back, authorize=lambda: True
+            )
+        )
+
+    def _soon(self, change: Callable[[], None]) -> None:
+        """While the page changes over to another run, the saving of the one it leaves holds the list."""
+        until = time.monotonic() + MOVE_SECONDS
+        while True:
+            try:
+                return change()
+            except SelectionUnavailable:
+                if not self.starting.working or time.monotonic() > until:
+                    raise
+                time.sleep(0.2)
+
+    def delete(self, body: dict) -> dict:
+        """For good. What is under way with another run goes on: its files go when that is over."""
+        with self._turn, self.starting.still():
             entry = self._asked(body, "name")
             if body["name"] != entry.name:
                 raise Refused(409, CHANGED)
@@ -1131,6 +1390,7 @@ class Runs:
                 self.drafts.remove(entry.kept.draft.draft_id, entry.kept.draft.version)
                 return self.listing()
             if entry.before:
+                self._quiet()
                 self.settle(entry)
                 entry = self.find(entry.id)
                 if entry.before:
@@ -1138,8 +1398,14 @@ class Runs:
             if why := self.removal.refusal(entry.listed):
                 raise Refused(409, why)
             if not entry.deleting:
-                self.discard(entry.listed)
-        threading.Thread(target=self._finish, args=(entry.id,), daemon=True).start()
+                self._soon(lambda: self.discard(entry.listed))
+
+        def later():
+
+            self.starting.wait()
+            self._finish(entry.id)
+
+        threading.Thread(target=later, daemon=True).start()
         return self.listing()
 
     def discard(self, one: Listed) -> None:
@@ -1162,7 +1428,7 @@ class Runs:
 
         def work():
             with suppress(Exception):
-                self._replaced()
+                self.replaced()
             with self._tidying, suppress(Exception):
                 self.removal.tidy(time.time(), say)
                 self.library.tidy(time.time())
@@ -1242,6 +1508,16 @@ _CHECKS = {
 }
 
 
+def _too_much(size: MachineProfile, name: str) -> str:
+    """Why this PC cannot give a run's own computer that much. Empty: it can, or cannot be read."""
+    here = startwindow.this_pc()
+    if name == "processors":
+        words, wanted, most = FEW_CPUS, size.cpus, here["cpus"]
+    else:
+        words, wanted, most = LITTLE_MEMORY, size.memory_mb, here["memory_mb"]
+    return words.format(wanted, most) if most is not None and wanted > most else ""
+
+
 def _single(key: str, value) -> None:
     """What can be said of one setting alone, so that the page can say it beside the field."""
     try:
@@ -1257,9 +1533,13 @@ def startable(server) -> None:
     runs = server.runs
     if runs is None:
         return
+    if server.life.no_run:
+        raise WindowError(NONE_OPEN, calm=True)
     if runs.starting.working:
-        raise WindowError(BUSY)
+        raise WindowError(BUSY, calm=True)
     entries = runs.entries()
     (entry,) = (one for one in entries if one.id == runs.current(entries))
     if entry.kept or entry.unread or entry.before and not entry.started:
-        raise WindowError("The settings of this run were changed. Start it from the list of runs.")
+        raise WindowError(
+            "The settings of this run were changed. Start it from the list of runs.", calm=True
+        )

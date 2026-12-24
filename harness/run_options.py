@@ -7,7 +7,7 @@ controls whether previous thinking is sent back, independently of the reply toke
 from dataclasses import dataclass
 from pathlib import PureWindowsPath
 
-from . import context_limits
+from . import cloud, context_limits, context_size
 from .config import OUR_TEMPLATE, Settings
 
 _HISTORY = tuple(f"history_{key}_tokens" for key in context_limits.HISTORY)
@@ -73,7 +73,11 @@ def _context_fields(s: Settings):
         return set()
     context = set(CONTEXT_OPTIONS)
     llama = PureWindowsPath(s.server_program).name in ("llama-server", "llama-server.exe")
-    if s.inference != "managed" or not (llama or getattr(s, "strata_config", None)):
+    if s.inference != "managed":
+        told = {"inference": s.inference, "engine_file": s.engine_file}
+        if not context_size.most({**told, "engine_sha256": s.engine_sha256}):
+            context.remove("context_tokens")
+    elif not (llama or getattr(s, "strata_config", None)):
         context.remove("context_tokens")
     if s.external_inference:
         context.remove("notes_max_tokens")
@@ -92,6 +96,8 @@ def _context_fields(s: Settings):
 
 def _supported(s: Settings):
     strata = getattr(s, "strata_config", None) is not None
+    if s.cloud:
+        return _context_fields(s) | cloud.sampling(s)
     if s.external_inference:
         return set() if strata else _context_fields(s) | {"temperature", "top_p"}
     if s.inference != "managed":

@@ -387,6 +387,21 @@ function computer() {
     el("span", { class: "note", text: wanted ? "The AI works in a computer of its own, apart from your files. It can use the internet by itself." : s.reason ? "" : "Without it the AI can remember things and write to you, but has no browser and runs no programs." }), box,
     [s.reason ? el("p", { class: "problem", text: `${s.reason} Until then it can be left out and added later.` }) : null, notes("machine"), fault("machine")]);
 }
+// One of the usual sizes, or any other that the model was made for. What it takes here is said, and none is forbidden.
+const number = (n) => (known(n) ? n.toLocaleString("en-US") : "not known");
+function contextChoice(r, now, save) {
+  const sizes = [...new Set([...(r.contexts || []), r.context_most, now])].filter(known).sort((a, b) => a - b);
+  const node = el("select", { onchange: () => { if (node.value !== "other") return save(Number(node.value)); node.replaceWith(typed); typed.focus(); return null; } },
+    sizes.map((n) => el("option", { value: String(n), text: number(n), selected: n === now })), el("option", { value: "other", text: "Other size\u2026" }));
+  const typed = el("input", { id: "resources-context", type: "number", class: "short", min: String(r.context_least), max: String(r.context_most), step: "1", value: String(now), onchange: () => typed.value && save(Math.round(Number(typed.value))) });
+  return node;
+}
+function contextWords(memory, size) {
+  const { each, room, card_room: card } = memory || {};
+  if (!each || !size) return "";
+  return `It takes about ${gb(Math.round(size * each / 2 ** 30 * 10) / 10)} of memory once it is full.` + (known(room) && size > room ? " That is more than this PC is likely to hold beside the model: it may not start, or be very slow. You can choose it all the same."
+    : known(card) && size > card ? " That is more than fits on the graphics card beside the model, so it will be slower." : "");
+}
 // What hardly anybody changes: the engine, how it is set, and the extra wall around the AI's computer.
 function advanced() {
   const s = step("engine"), r = step("resources"), m = step("machine"), way = engineWay(), context = r.values?.context || r.proposed?.context, threads = value("resources", "threads", r.proposed?.threads);
@@ -394,8 +409,8 @@ function advanced() {
   return el("details", { class: "advanced", open: S.open === "engine" }, el("summary", { id: "advanced-open", text: "Advanced" }),
     s.none ? null : el("fieldset", null, el("legend", { text: "Engine" }), say("The program that runs the model. It is picked for the model and your graphics card."), engine(s, way), problems("engine"), notes("engine"), fault("engine")),
     r.none || ownServer() ? null : el("fieldset", null, el("legend", { text: "Speed and memory" }), say(r.card, "note"),
-      field("resources-context", "Context size", el("select", { onchange: (e) => speed({ context: Number(e.target.value) }) }, (r.contexts || []).map((n) => el("option", { value: String(n), text: n.toLocaleString("en-US"), selected: n === context }))),
-        "How much the AI can keep in view at once, counted in tokens (small pieces of words). Bigger needs more memory."),
+      field("resources-context", "Context size", contextChoice(r, context, (n) => speed({ context: n })),
+        `How much the AI can keep in view at once, counted in tokens (small pieces of words). Any size up to ${number(r.context_most)} with this model. Bigger needs more memory.`), say(contextWords(r.context_memory, context), "note"),
       r.own_threads ? null : field("resources-threads", `Processor threads (at most ${r.threads_most ?? "not known"})`, input("resources", "threads", r.proposed?.threads, { type: "number", min: "1", max: r.threads_most, class: "short", onchange: () => speed() }),
         "How many parts of your processor work on the AI at the same time."), problems("resources"), notes("resources"), fault("resources")),
     m.none || !m.values?.wanted ? null : tick("machine", "firewall", "Extra protection around its computer (recommended)", true,

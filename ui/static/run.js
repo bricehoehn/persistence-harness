@@ -4,7 +4,35 @@
 
 const SEES = { start: ["From the start", "What you write stands before the model as it is, as soon as the step it is at has ended."],
   first_message: ["After my first", "It knows nothing of messages until your first one. It finds that in its mailbox when it looks."], none: ["Never", "It has no messages at all."] };
-const CONTEXT_STEPS = [8000, 16000, 32000, 64000, 128000, 200000, 262144, 500000, 1000000];
+const CONTEXT_STEPS = [8000, 16000, 32000, 64000, 128000, 200000, 262144, 524288, 1048576];
+// The size of a context: one of the usual ones, or any other up to what the model was made for.
+function contextChoice(id, { value, least, most, standard }, save, refuse) {
+  const sizes = [...new Set([...CONTEXT_STEPS.filter((n) => n >= least && n <= most), most, standard, value])].filter(Boolean).sort((a, b) => a - b);
+  const node = el("select", { id, onchange: () => (node.value === "other" ? other() : save(Number(node.value))) },
+    ...sizes.map((n) => el("option", { value: n, text: thousands(n) + (n === standard ? " (default)" : "") })), el("option", { value: "other", text: "Other size…" }));
+  node.value = String(value ?? "");
+  function other() {
+    const typed = el("input", { id, type: "number", min: least, max: most, step: 1, value: value ?? "", onchange: () => {
+      const n = Number(typed.value);
+      return typed.value === "" || !Number.isInteger(n) || n < least || n > most ? refuse(`Enter a whole number from ${num(least)} to ${num(most)}.`) : save(n);
+    } });
+    node.replaceWith(typed);
+    typed.focus();
+  }
+  return node;
+}
+// What stands under it: what this size takes on this PC. It never forbids one.
+function contextNote(size, { each, room, card_room: card } = {}) {
+  if (!each || !size) return null;
+  const more = room !== undefined && size > room ? "That is more than this PC is likely to hold beside the model: it may not start, or be very slow. You can choose it all the same."
+    : card !== undefined && size > card ? "That is more than fits on the graphics card beside the model, so it will be slower." : "";
+  return el("div", { class: more ? "small notice" : "small muted", text: `Takes about ${diskSize(size * each)} of memory once it is full. ${more}`.trim() });
+}
+// What is said under the processors and the memory of its own computer. A choice that is only tight stays a choice.
+function sizeNote(value, most, words) {
+  const text = value > most ? `This is more than this PC has. Choose ${words.most} or less, or the run cannot start here.` : words.tight;
+  return text ? el("div", { class: "small notice", text }) : null;
+}
 const budgetLabels = {
   turnover_tokens: "Start handover at", handover_reserve_tokens: "Handover reserve",
   notes_max_tokens: "Notes", history_entry_tokens: "Previous handover", history_thinking_tokens: "Recent thinking",
@@ -12,6 +40,7 @@ const budgetLabels = {
   compact_repeats: "Group repeated entries",
 };
 const optionLabels = { context_tokens: "Context size", temperature: "Temperature", top_p: "Top P", top_k: "Top K", thinking_level: "Thinking level", keep_thinking: "Send previous thinking", ...budgetLabels };
+const CONTEXT_ABOUT = "How much the model has in view at once, in tokens (small pieces of words). A larger one needs more memory.";
 const optionText = (value) => (typeof value === "boolean" ? (value ? "Yes" : "No") : typeof value === "number" ? num(value) : String(value));
 const toolLabels = { search: "Search memory", read: "Read memory", notes_add: "Add notes", notes_replace: "Replace notes", read_mail: "Read messages", send_mail: "Send messages" };
 // What each of them does, behind its "i".
@@ -42,13 +71,6 @@ const toolAbout = {
 const permissionLabels = { allow: "Allow", ask: "Ask", disabled: "Off" };
 const wholeGb = (mb) => `${num(Math.round(mb / 1024 * 10) / 10)} GB`;
 
-// Hours, minutes and seconds, as they are typed. null: not a time.
-const hms = (s) => [s / 3600, s / 60 % 60, s % 60].map((n) => pad(Math.floor(n))).join(":");
-function fromHms(text) {
-  const [, h, m, s] = /^\s*(\d{1,3}):([0-5]?\d):([0-5]?\d)\s*$/.exec(text) || [];
-  return h === undefined ? null : h * 3600 + m * 60 + Number(s);
-}
-
 // `ask`: {id}, or for a new run {new: 1}, {template: id} or {like: id}.
 async function showRun(ask) {
   underTab("runs");
@@ -62,11 +84,11 @@ async function showRun(ask) {
 }
 
 function runPage(first, ask, { prompts, templates }) {
-  let now = first, waiting = {}, sent = {}, missed = {}, going = false, saving = null, running = S.status?.running, size = null, custom = false, typing = "", points = null;
+  let now = first, waiting = {}, sent = {}, missed = {}, going = false, saving = null, running = S.status?.running, custom = false, typing = "", points = null, picked = null;
   const rows = new Map(), slots = new Map(), wrong = new Map(), lastRow = {};           // (the rows as drawn, where each says what is wrong, and that)
   const fresh = () => !now.run?.started, own = () => now.run?.open === true;
   const title = el("h3", { class: "run-title" }), tag = el("span", { class: "tag", text: "Open", hidden: true }), actions = el("span", { class: "row" }), problems = el("div", { id: "run-problems" });
-  const said = el("div", { id: "run-said", role: "status", class: "answer" }), body = el("div", { class: "groups" }), foot = el("p", { class: "muted" });
+  const said = el("div", { id: "run-said", role: "status", class: "answer" }), body = el("div", { class: "groups" }), foot = el("p", { class: "muted" }), takes = el("span");
   const page = el("form", { id: "run-page", class: "wide-page", autocomplete: "off", onsubmit: (e) => e.preventDefault() },
     backButton("All runs", leave), el("div", { class: "page-head" }, el("div", { class: "with-info" }, title, tag), actions), problems, said, body, foot);
   page.about = ask.id;
@@ -88,8 +110,9 @@ function runPage(first, ask, { prompts, templates }) {
     waiting[name] = value;
     return flush();
   }
-  function fault(row, words) {
+  function fault(row, words, calm = false) {
     if (words) wrong.set(row, words); else wrong.delete(row);
+    slots.get(row)?.classList.toggle("problem", !calm);
     if (slots.has(row)) slots.get(row).textContent = words;
     rememberEdit(wrong.size ? page : null, "run");
   }
@@ -108,9 +131,9 @@ function runPage(first, ask, { prompts, templates }) {
     } catch (e) {
       const { field, fits } = e.answer || {}, { [field]: refused, ...rest } = settings;
       if (field in settings) { fault(lastRow[field] || field, [e.message, ...nearest(fits)].join(" ")); waiting = { ...rest, ...waiting }; return; }
-      for (const name of names) fault(lastRow[name] || name, e.status === 409 ? "Not saved: it was changed elsewhere meanwhile. Choose it again." : "Not saved.");
+      for (const name of names) fault(lastRow[name] || name, !isFault(e) ? "Not saved yet." : e.status === 409 ? "Not saved: it was changed elsewhere meanwhile. Choose it again." : "Not saved.", !isFault(e));
       missed = { ...missed, ...settings };                            // (Start tries it once more)
-      sayAt(said, refusal(e), true);
+      sayAt(said, refusal(e), isFault(e));
       if (now.run && e.status !== 400) await read();
     } finally { sent = {}; }
   }
@@ -151,6 +174,12 @@ function runPage(first, ask, { prompts, templates }) {
     return node;
   }
   const set = (name) => now.settings[name], may = (name) => set(name)?.editable;
+  const cpusNote = () => { const { value, most } = set("processors"); return sizeNote(value, most, { most: num(most), tight: value === most && "These are all the processors this PC has. Windows and your other programs share them, so the PC may feel slow while the run works. You can choose it all the same." }); };
+  const memoryNote = () => {
+    const { value, most, kept, free } = set("memory_mb");
+    const tight = value + kept > most ? `This leaves less than ${wholeGb(kept)} for Windows, your other programs and the model. The PC may become slow. You can choose it all the same.` : free != null && value > free ? `Only ${wholeGb(free)} are free on this PC now. The run can start once this much is free.` : "";
+    return sizeNote(value, most, { most: wholeGb(most), tight });
+  };
   const option = (key) => set("options")?.schema?.[key];
   function setOption(key, value) {
     const options = { ...latest("options") };
@@ -159,6 +188,45 @@ function runPage(first, ask, { prompts, templates }) {
   }
 
   const context = () => set("options")?.value.context_tokens ?? option("context_tokens")?.default ?? now.run?.context_tokens ?? now.settings.model?.choices?.find((m) => m.id === set("model").value?.id)?.context_tokens;
+
+  // ---- another model for a run that has begun: chosen, looked at, and only then changed
+
+  const swaps = () => !fresh() && set("model")?.when === "stopped";
+  async function look(choice) {
+    const { value, choices } = set("model"), m = choices.find((one) => one.id === (choice === "again" ? value.id : choice));
+    fault("model", "");
+    picked = m && (choice === "again" || m.id !== value?.id) ? { choice, model: { id: m.id, revision: m.revision } } : null;
+    draw();
+    const mine = picked;
+    if (!mine) return;
+    let found;
+    try { found = { said: await api(`/api/runs/model?${new URLSearchParams({ id: now.run.id, model: m.id, revision: m.revision })}`, 20000) }; } catch (e) { found = { error: e.message }; }
+    if (picked === mine) { picked = { ...mine, ...found }; draw(); }
+  }
+  function swapWords({ name, was, pictures, values, not_taken: lost, last_reply: last, paid, memory }) {
+    const shown = (key, value) => (value === null ? "as the model has it" : key === "context_tokens" ? thousands(value) : optionText(value));
+    return [last ? `At the next start ${was} writes down what it wants to keep.${paid ? " You pay for this reply like for any other." : ""} Then a new context begins with ${name}, with that and the notes. If ${was} does not answer any more, it begins without it.` : `${name} goes on where the run is.`,
+      "Everything else stays: the notes, the memory, your messages, its computer and the checkpoints. The model is told nothing of the change.",
+      pictures[0] && !pictures[1] && `${name} sees no pictures. The ones shown so far stay in the record.`, pictures[1] && !pictures[0] && `${name} sees pictures.`,
+      ...Object.entries(values).map(([key, [before, after]]) => `${optionLabels[key]}: ${shown(key, after)} instead of ${shown(key, before)}.`),
+      lost.length > 0 && `What you chose for ${lost.map((key) => optionLabels[key] || named(key)).join(", ")} does not fit ${name}, so its own value counts.`]
+      .filter(Boolean).map((text) => el("p", { text })).concat(contextNote(values.context_tokens?.[1], memory) || []);
+  }
+  function swapReview({ said, error, model }) {
+    if (error) return el("div", { class: "small problem", role: "alert", text: error });
+    if (!said) return el("div", { class: "small muted", text: "…" });
+    return el("div", { id: "run-swap", role: "group", "aria-label": `Change to ${said.name}` }, ...swapWords(said), ...(said.leaves ? [el("h4", { text: "What leaves this PC" }), el("p", { text: said.leaves })] : []),
+      el("div", { class: "row" }, el("button", { id: "run-swap-yes", type: "button", class: "primary", text: `Change to ${said.name}`, onclick: () => { picked = null; return change("model", model); } }), el("button", { id: "run-swap-no", type: "button", text: "Cancel", onclick: () => { picked = null; draw(); $("run-model")?.focus(); } })));
+  }
+  function swapRow() {
+    const { value, choices, before, newer } = set("model"), name = value?.name || now.run?.model?.name || "Not known";
+    const about = "You can change the model while the run is stopped. The page says what changes before you agree.";
+    if (!may("model")) return line("model", "Model", null, { text: name, about, under: before && el("div", { class: "small muted", text: `Before: ${before}. Stop the run to go back to it.` }) });
+    const node = choose("model", [...(value ? [] : [["", name]]), ...choices.map((m) => [m.id, m.name]), ...(newer ? [["again", `${name}, as the list has it now`]] : [])], picked?.choice ?? value?.id, () => look(node.value));
+    const back = before && el("div", { id: "run-before", class: "row" }, el("span", { class: "small muted", text: `Before: ${before}.` }), el("button", { id: "run-swap-back", type: "button", class: "small-button", text: `Go back to ${before}`, onclick: () => change("model", { back: true }) }));
+    return line("model", "Model", node, { about, under: picked ? swapReview(picked) : back });
+  }
+
   const LINES = {
     name: () => line("name", "Name", field("name", "text", set("name").value, { maxlength: 120, onchange: (e) => change("name", e.target.value) })),
     note: () => { const node = el("textarea", { id: id("note"), rows: 2, maxlength: 4096, onchange: () => change("note", node.value) }); node.value = set("note").value; return line("note", "Description", node, { about: "Only for you. Not shown to the model." }); },
@@ -181,7 +249,9 @@ function runPage(first, ask, { prompts, templates }) {
       return line("prompt", "Prompt", node, { about: "The first words it reads. It keeps its own copy of them, so a later change in Prompts does not reach it.", under: free ? el("div", {}, words, el("span", { class: "small muted" }, enterHint())) : value && textBox(value.text) });
     },
     model: () => {
+      if (swaps()) return swapRow();
       const { value, choices } = set("model"), size = context();
+      if (!may("model") && set("context")) return line("model", "Model", null, { text: value?.name || now.run?.model?.name || "Not known" });
       if (!may("model")) return line("model", "Model and context size", null, { text: [value?.name || now.run?.model?.name || "Not known", size && thousands(size)].filter(Boolean).join(" · ") });
       const node = choose("model", [...(value ? [] : [["", choices.length ? "Choose a model" : "No model yet", true]]), ...choices.map((m) => [m.id, m.name])], value?.id, () => { const m = choices.find((one) => one.id === node.value); return change("model", { id: m.id, revision: m.revision }); });
       return line("model", "Model", node, { under: offered("models") && el("button", { type: "button", text: "Add a model", onclick: () => showTab("models") }) });
@@ -189,14 +259,16 @@ function runPage(first, ask, { prompts, templates }) {
     "options.context_tokens": () => {
       const spec = option("context_tokens"), size = context(), key = "options.context_tokens";
       if (!spec) return size ? line(key, "Context size", null, { text: thousands(size), about: "How much the model has in view at once. This model has one size only." }) : null;
-      const sizes = [...new Set([...CONTEXT_STEPS.filter((n) => n >= spec.minimum && n <= spec.maximum), spec.maximum, spec.default, size])].sort((a, b) => a - b);
-      const node = choose("context", [...sizes.map((n) => [n, thousands(n) + (n === spec.default ? " (default)" : "")]), ["other", "Other size…"]], size, () => {
-        if (node.value !== "other") return setOption("context_tokens", Number(node.value));
-        const typed = number(key, { value: size, least: spec.minimum, most: spec.maximum }, (n) => setOption("context_tokens", n));
-        node.replaceWith(typed);
-        typed.focus();
-      });
-      return line(key, "Context size", node, { about: "How much the model has in view at once, in tokens. A larger one needs more memory on the graphics card." });
+      const node = contextChoice(id("context"), { value: size, least: spec.minimum, most: spec.maximum, standard: spec.default }, (n) => setOption("context_tokens", n), (words) => fault(key, words));
+      return line(key, "Context size", node, { about: `${CONTEXT_ABOUT} This model was made for up to ${num(spec.maximum)}.`, under: contextNote(size, set("options").memory) });
+    },
+    // Of a run that has begun. Smaller than what is in view now: said here, and it is no reason to refuse it.
+    context: () => {
+      const { value, least, most, used, goes_on_from: goesOn, memory } = set("context"), about = `${CONTEXT_ABOUT} It can be from ${num(least)} to ${num(most)} with this model, and counts from the next start.`;
+      const begins = value < goesOn && el("div", { class: "small notice", text: `Its context holds ${num(used)} tokens now, more than fits into this size. At the next start the model writes down what it wants to keep, and a new context begins with that and its notes. Its memory keeps everything.` });
+      const under = [contextNote(value, memory), begins].filter(Boolean);
+      if (!may("context")) return line("context", "Context size", null, { text: thousands(value), about, under: under.length > 0 && el("div", {}, ...under) });
+      return line("context", "Context size", contextChoice(id("context"), { value, least, most }, (n) => change("context", n), (words) => fault("context", words)), { about, under: under.length > 0 && el("div", {}, ...under) });
     },
     context_hidden: () => may("context_hidden") ? line("context_hidden", "Sees its context count", turn("context_hidden", !set("context_hidden").value, (on) => change("context_hidden", !on)), { about: "On: the time line shows how much of the context is used, such as “context: 82,140 of 262,144 tokens”. Off: the model sees no figure. Fixed once the run has started." })
       : line("context_hidden", "Sees its context count", null, { text: optionText(!set("context_hidden").value) }),
@@ -211,11 +283,9 @@ function runPage(first, ask, { prompts, templates }) {
     },
     longest_pause: () => {
       const { value, least, most } = set("longest_pause");
-      const node = field("longest_pause", "text", hms(value), { class: "time", inputmode: "numeric", autocomplete: "off", onchange: () => {
-        const typed = fromHms(node.value);
-        return typed === null || typed < least || typed > most ? fault("longest_pause", `Hours, minutes and seconds, from ${hms(least)} to ${hms(most)}.`) : change("longest_pause", typed);
-      } });
-      return line("longest_pause", "Longest pause", node, { about: `Hours, minutes and seconds. It may wait as long as it likes, up to this.${set("longest_pause").why ? ` ${set("longest_pause").why}` : ""}` });
+      const node = timeField(field("longest_pause", "text", hms(value), { class: "time" }), (typed) =>
+        typed < least || typed > most ? fault("longest_pause", `Hours, minutes and seconds, from ${hms(least)} to ${hms(most)}.`) : change("longest_pause", typed));
+      return line("longest_pause", "Longest pause", node, { about: `Hours, minutes and seconds. Type only the digits and they move in from the right, so 100 is one minute. It may wait as long as it likes, up to this.${set("longest_pause").why ? ` ${set("longest_pause").why}` : ""}` });
     },
     own_computer: () => {
       const { value, why_not: not } = set("own_computer");
@@ -223,18 +293,14 @@ function runPage(first, ask, { prompts, templates }) {
       return line("own_computer", "Own computer", turn("own_computer", value, switchComputer, !!not && !value), { about: "A computer inside this PC, sealed off, with a shell, a desktop and the web. Without one it has its memory, notes and messages.",
         under: not && !value && el("div", { class: "small muted" }, `${not} `, S.info.app && el("button", { id: "run-add-computer", type: "button", class: "small-button", text: "Add its own computer", onclick: () => addOrRepair((words, problem) => sayAt(said, words, problem)) })) });
     },
-    processors: () => set("processors") && (may("processors") ? line("processors", "Processors", number("processors", set("processors"), (n) => change("processors", n)), { about: `${num(set("processors").least)} to ${num(set("processors").most)}. How many of this PC's processor threads its computer may use while the run works.` }) : line("processors", "Processors", null, { text: num(set("processors").value) })),
-    memory_mb: () => { const s = set("memory_mb"); return s && (may("memory_mb") ? line("memory_mb", "Memory (GB)", number("memory_mb", { ...s, step: "any", scale: 1024 }, (n) => change("memory_mb", n)), { about: `${wholeGb(s.least)} to ${wholeGb(s.most)}. It is taken from this PC's memory while the run works.` }) : line("memory_mb", "Memory", null, { text: wholeGb(s.value) })); },
+    processors: () => set("processors") && (may("processors") ? line("processors", "Processors", number("processors", set("processors"), (n) => change("processors", n)), { about: `${num(set("processors").least)} to ${num(set("processors").most)}. How many of this PC's processor threads its computer may use while the run works.`, under: cpusNote() }) : line("processors", "Processors", null, { text: num(set("processors").value) })),
+    memory_mb: () => { const s = set("memory_mb"); return s && (may("memory_mb") ? line("memory_mb", "Memory (GB)", number("memory_mb", { ...s, step: "any", scale: 1024 }, (n) => change("memory_mb", n)), { about: `${wholeGb(s.least)} to ${wholeGb(s.most)}. It is taken from this PC's memory while the run works.`, under: memoryNote() }) : line("memory_mb", "Memory", null, { text: wholeGb(s.value) })); },
     // (one not started yet has its computer only in its settings: there is nothing to switch, only something to choose)
     internet: () => (own() && now.run.started && now.run.own_computer ? internetRow() : set("internet") && line("internet", "Internet", turn("internet", set("internet").value, (on) => change("internet", on)), { about: "On: its computer reaches websites and downloads. Off: nothing gets in or out. You can switch it any time, also while the run works." })),
     watch: () => S.observation && watchNodes(),
     commands: () => commandsRow(),
     schedule: () => checkpointsEnabled() && (points ||= checkpointRows()).schedule,
     load: () => (own() ? checkpointsEnabled() && (points ||= checkpointRows()).load : line("load", "Load checkpoint", null, { text: "Open the run to see its checkpoints" })),
-    trash: () => {
-      const why = now.run.cannot?.trash, node = el("button", { id: "run-trash", type: "button", text: "Move to Trash", disabled: !!why, onclick: toTrash });
-      return line("trash", "Delete", node, { plain: true, under: el("div", { class: "small muted" }, size === null ? "" : `${diskSize(size)}. `, why || "It stays in Trash for 7 days, then it is permanently deleted.") });
-    },
     more: () => el("details", { id: "run-more", class: "wide" }, el("summary", { text: fresh() ? "Advanced" : "All settings" }), ...advanced()),
   };
   const textBox = (text) => el("details", { class: "read-it" }, el("summary", { text: "Show text" }), el("pre", { class: "block", tabindex: "0", text: text || "(empty)" }));
@@ -264,13 +330,13 @@ function runPage(first, ask, { prompts, templates }) {
 
   // ---- drawing it: only what changed is made anew, so what is being typed or chosen stays
 
-  const layout = () => fresh() ? [["The run", ["name", "prompt", "model", "options.context_tokens", "context_hidden", "end_early"]], ["Messages", ["communication", "longest_pause", "commands"]], ["Its computer", ["own_computer", "processors", "memory_mb", "internet"]], ["", ["more", ...(now.run ? ["trash"] : [])]]]
-    : [["Change any time", ["name", "note", "longest_pause", "internet", ...(own() ? ["watch", "commands", "schedule"] : [])]], ["Only while stopped", ["processors", "memory_mb", "load", "trash"]], ["Fixed since the first start", ["prompt", "model", "own_computer", "communication", "context_hidden", "end_early", "more"]]];
+  const layout = () => fresh() ? [["The run", ["name", "prompt", "model", "options.context_tokens", "context_hidden", "end_early"]], ["Messages", ["communication", "longest_pause", "commands"]], ["Its computer", ["own_computer", "processors", "memory_mb", "internet"]], ["", ["more"]]]
+    : [["Change any time", ["name", "note", "longest_pause", "internet", ...(own() ? ["watch", "commands", "schedule"] : [])]], ["Only while stopped", [...(swaps() ? ["model"] : []), "context", "processors", "memory_mb", "load"]], ["Fixed since the first start", ["prompt", ...(swaps() ? [] : ["model"]), "own_computer", "communication", "context_hidden", "end_early", "more"]]];
   let shape = "";
   function draw() {
     body.className = fresh() ? "groups" : "groups started";
     const groups = layout().map(([name, names]) => [name, names.filter((row) => !SETTINGS.has(row) || set(row))]);
-    const key = (row) => JSON.stringify([fresh(), own(), row === "more" ? [set("options"), set("tools"), fresh() && set("note")] : row === "options.context_tokens" ? [set("options"), set("model")] : row === "trash" ? [now.run?.cannot, size] : row === "internet" ? [set(row), now.run?.own_computer] : [set(row), row === "model" && context()], row === "prompt" && custom]);
+    const key = (row) => JSON.stringify([fresh(), own(), row === "more" ? [set("options"), set("tools"), fresh() && set("note")] : row === "options.context_tokens" ? [set("options"), set("model")] : row === "internet" ? [set(row), now.run?.own_computer] : [set(row), row === "model" && [context(), picked, now.run?.model?.name]], row === "prompt" && custom]);
     const made = groups.map(([name, names]) => [name, names.map((row) => {
       const was = rows.get(row), is = key(row);
       if (was?.key === is) return was.node;
@@ -292,32 +358,46 @@ function runPage(first, ask, { prompts, templates }) {
   }
 
   function show(answer) {
-    const was = now.run?.id;
+    const was = now.run?.id, model = now.run?.model?.name;
     now = answer;
     if (now.run) { page.about = now.run.id; ask = { id: now.run.id }; }
     tag.hidden = !own();
+    if (own() && set("context") && S.info.context && (set("context").value !== S.info.context.window || (was === now.run.id && model !== now.run.model?.name))) followSize();
     title.textContent = now.run ? now.run.name : "New run";
     const starting = S.starting?.state === "working";
     actions.replaceChildren(...[
       !now.run && templates.length > 0 && fromTemplate(),
       now.run && !fresh() && el("button", { id: "run-copy", type: "button", text: "Copy", title: "A new run with the same settings", onclick: () => showRun({ like: now.run.id }) }),
       now.run && !fresh() && !own() && el("button", { id: "run-look", type: "button", text: "Open", title: "Shows it without starting it", disabled: starting, onclick: () => go(false) }),
-      (fresh() || !own()) && el("button", { id: "run-start", type: "button", class: "primary", text: fresh() ? "Start" : "Switch", disabled: starting || !!now.run?.cannot?.start, title: now.run?.cannot?.start, onclick: () => go(true) })].filter(Boolean));
-    foot.replaceChildren(...(fresh() ? [now.stops ? `${now.stops.name} is stopped and saved first. ` : "", "After the start, prompt, model, context size and computer can no longer be changed."]
-      : ["Want to change something fixed? Copy makes a new run with the same settings, and there you can change everything."]), " ", ...(now.run ? [templateButton(now.run)] : []));
+      el("button", { id: "run-start", type: "button", class: "primary", text: now.run ? startWord(now.run) : "Start", title: now.run?.cannot?.start, onclick: () => go(true) }),
+      now.run && el("button", { id: "run-trash", type: "button", text: "Move to Trash", title: now.run.cannot?.trash || TRASH_ABOUT, onclick: toTrash })].filter(Boolean));
+    foot.replaceChildren(...(fresh() ? [now.stops ? `${now.stops.name} is stopped and saved first. ` : "", "After the start, prompt and own computer can no longer be changed."]
+      : ["Want to change something fixed? Copy makes a new run with the same settings, and there you can change everything."]), " ", takes, " ", ...(now.run ? [templateButton(now.run)] : []));
     draw();
     page.showStart();
     if (was !== now.run?.id && own()) showName();
   }
+  // (the head of the page counts by the size of the open run, too, and what can be sent and what it costs go by its model)
+  async function followSize() {
+    let info;
+    try { info = await api("/api/life", 20000); } catch { return; }
+    for (const name of ["context", "pictures", "limits"]) if (name in info) S.info[name] = info[name];
+    if (S.status) showContext(S.status.context || {});
+    if (S.costSaid === "{}") { S.costSaid = ""; followCost(); }          // (it ends by itself for a model on this PC)
+  }
+  let underWay = startingNow();
   page.showStart = () => {
-    const at = now.run && startOf(now.run.id), cannot = (fresh() || !own()) && now.run?.cannot?.start, open = [...(now.problems || []), ...(cannot && !now.problems?.length ? [cannot] : [])];
+    const at = now.run && startOf(now.run.id), cannot = now.run && whyNot(now.run), open = [...(now.problems || []), ...(cannot && !now.problems?.length ? [cannot] : [])];
     // (settings of 1.0.0 can have a rule for a tool that runs with direct messages do not have)
     const rule = open.findIndex((words) => /tool restrictions are unavailable|restrictions include unavailable tools/.test(words));
     if (rule >= 0) open[rule] = "It has a permission for a tool that is no longer there.";
     const reset = rule >= 0 && fresh() && el("button", { id: "run-reset-tools", type: "button", class: "small-button", text: "Reset tool permissions", onclick: () => change("tools", {}) });
-    problems.replaceChildren(...(at ? [startSteps(at)] : open.length ? [el("div", { class: fresh() ? "muted" : "problem", text: `${fresh() ? "Before it can start: " : ""}${open.join(" ")} ` }, reset)] : []));
-    const button = actions.querySelector("#run-start");
-    if (button) button.disabled = at?.state === "working" || !!now.run?.cannot?.start;
+    problems.replaceChildren(...(at ? [startSteps(at)] : open.length ? [el("div", { class: now.run?.state === "needs attention" || (!fresh() && now.problems?.length) ? "problem" : "muted", text: `${fresh() && now.problems?.length ? "Before it can start: " : ""}${open.join(" ")} ` }, reset)] : []));
+    const button = actions.querySelector("#run-start"), trash = actions.querySelector("#run-trash"), under = startingNow();
+    if (button) button.disabled = under || !!now.run?.cannot?.start;
+    if (trash) trash.disabled = at?.state === "working" || !!now.run.cannot?.trash;
+    if (underWay !== under && now.run) read();                          // (what can be done changes as one begins and ends)
+    underWay = under;
   };
   function fromTemplate() {
     const node = el("select", { id: "run-from", "aria-label": "Begin with the settings of a template", onchange: () => showRun(node.value ? { template: node.value } : { new: 1 }) }, el("option", { value: "", text: "Default settings" }), ...templates.map((t) => el("option", { value: t.id, text: t.name })));
@@ -341,19 +421,19 @@ function runPage(first, ask, { prompts, templates }) {
       try { show(await post("/api/runs/save", { ...(ask.template ? { template: ask.template } : ask.like ? { like: ask.like } : {}), settings: {} }, 20000)); }
       catch (e) { return sayAt(said, refusal(e), true); }
     }
-    return startRun({ ...now.run, revision: now.revision }, { start, say: (words) => sayAt(said, words, true) });
+    return startRun({ ...now.run, revision: now.revision }, { start, say: sayHere });
   }
   async function leave() {
     if (wrong.size && !await askFirst("Leave without what could not be saved?", "Leave")) return null;
     if (page.isConnected) rememberEdit(null, "run");
     return showRuns();
   }
+  const sayHere = (words, problem = true) => sayAt(said, words, problem);
   async function toTrash() {
-    try {
-      await post("/api/runs/trash", { id: now.run.id, revision: now.revision }, 20000);
-      rememberEdit(null, "run");
-      if (page.isConnected) await showRuns(`${now.run.name} is in Trash.`);
-    } catch (e) { sayAt(said, refusal(e), true); }
+    const words = await trashRun({ ...now.run, revision: now.revision }, sayHere);
+    if (!words) return;
+    rememberEdit(null, "run");
+    if (page.isConnected) await showRuns(words);
   }
   page.follow = () => {
     if (running === S.status?.running || !own()) return;
@@ -363,12 +443,12 @@ function runPage(first, ask, { prompts, templates }) {
   };
   show(first);
   // (measuring can take a while, so it comes when it is there)
-  if (now.run?.started) api(`/api/runs/size?id=${encodeURIComponent(now.run.id)}`, 120000).then((found) => { size = found.bytes; draw(); }, () => {});
+  if (now.run?.started) api(`/api/runs/size?id=${encodeURIComponent(now.run.id)}`, 120000).then((found) => { takes.textContent = `It takes ${diskSize(found.bytes)} on this PC.`; }, () => {});
   if (own() && now.run.started) page.append(...openRunParts());
   return page;
 }
 // (these rows show only where the run has the setting)
-const SETTINGS = new Set(["name", "note", "prompt", "model", "context_hidden", "end_early", "communication", "longest_pause", "own_computer", "processors", "memory_mb"]);
+const SETTINGS = new Set(["name", "note", "prompt", "model", "context", "context_hidden", "end_early", "communication", "longest_pause", "own_computer", "processors", "memory_mb"]);
 
 function commandsRow() {
   const toggle = el("input", { id: "run-commands", type: "checkbox", role: "switch", onchange: () => { Device.set({ commands: toggle.checked }); writeTo(); } });

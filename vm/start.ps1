@@ -42,8 +42,8 @@ param(
     # they are looked at again right before QEMU starts, and by supervise.py before every
     # start of QEMU or a proxy (stopcount.py lists each such act and its guard).
     [switch]$Authorized,
-    [ValidateRange(1, 8)][int]$ProfileCpus,
-    [ValidateRange(1024, 16384)][int]$ProfileMemoryMB,
+    [ValidateRange(1, 255)][int]$ProfileCpus,
+    [ValidateRange(1024, 4194304)][int]$ProfileMemoryMB,
     # By hand, where every run has a disk of its own: the folder of the run whose disk is meant.
     [string]$ForLife
 )

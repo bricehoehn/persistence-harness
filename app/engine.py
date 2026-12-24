@@ -23,6 +23,7 @@ from harness.server import LlamaServer, ServerFailed, SlotFailed
 
 PROGRAM, TOOL = "llama-server.exe", "llama-fit-params.exe"
 CONTEXTS = (32_768, 65_536, 98_304, 128_000)
+SIZES = (*CONTEXTS, 262_144, 524_288, 1_048_576)
 MARGIN_MB = 1536
 SMALLER_MB = 2048
 FIT_SECONDS, LOAD_SECONDS, ANSWER_SECONDS = 300, 900.0, 300.0
@@ -211,7 +212,7 @@ def _understood(said: str, context: int, threads: int) -> Tuning:
 
 def smaller(model: Model, tuning: Tuning) -> Tuning:
     """The one other proposal: about half the context, and more of the card left free."""
-    context = max([size for size in CONTEXTS if size * 5 <= tuning.context * 3] or CONTEXTS[:1])
+    context = max([size for size in SIZES if size * 5 <= tuning.context * 3] or CONTEXTS[:1])
     return fit(model, context, tuning.threads, more_mb=SMALLER_MB)
 
 

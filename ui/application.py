@@ -46,6 +46,11 @@ class Application:
 
 
         self.not_ready: Callable[[], str] = lambda: ""
+
+
+        self.context: Callable[[dict], dict] = lambda _settings: {}
+
+        self.leaves: Callable[[dict], str] = lambda _settings: ""
         self.launches = 0
 
         self.opening: dict = {}
@@ -60,7 +65,7 @@ class Application:
         self.launches += 1
         try:
             if why := self.not_ready():
-                raise WindowError(why)
+                raise WindowError(why, calm=True)
             return start()
         finally:
             self.launches -= 1

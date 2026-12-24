@@ -101,7 +101,7 @@ function itemNode(item) {
   } else if (item.group === "shown") {
     node.append(folded(item, item.fold ? 1 : 3));
   } else {
-    node.append(folded(item, item.group === "thinking" ? 14 : item.group === "mail" ? 400 : 24, item.kind === "mail_in" && "bubble"));
+    node.append(folded(item, item.group === "thinking" ? 14 : item.group === "notes" ? 3 : item.group === "mail" ? 400 : 24, item.kind === "mail_in" && "bubble"));
   }
   if (item.cut_off) node.append(el("div", { class: "small muted", text: "Interrupted here" }));
   if (item.pictures) node.append(thumbs(item));

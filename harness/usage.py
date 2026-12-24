@@ -1,8 +1,9 @@
 """Usage of the model: every request is recorded in the life's `calls` table,
 first as begun, then with the server's token counts, the time it took and the
-stamp of what answered (model file, build, settings). The local model costs
-nothing; the table's money and cache-write columns are kept only so that the
-archives of earlier lives still open, and are always 0. Read by `stats` and the trial lives."""
+stamp of what answered (model file, build, settings). A local model costs
+nothing. For a cloud model cost_usd is what the reply cost; what counts is the PC's own record
+(cloud_money), which also has the requests that were cut off. The cache-write columns are always 0.
+Read by `stats` and the trial lives."""
 from __future__ import annotations
 
 from typing import Optional
@@ -32,10 +33,11 @@ class UsageLog:
         """The reply came back: keep the server's numbers (`LocalModel` gives
         input_tokens, output_tokens, cached_tokens and tokens_per_second)."""
         self.db.execute(
-            "UPDATE calls SET status='settled', cost_usd=0, input_tokens=?, cache_write_5m=0, "
+            "UPDATE calls SET status='settled', cost_usd=?, input_tokens=?, cache_write_5m=0, "
             "cache_write_1h=0, cache_read=?, output_tokens=?, seconds=?, stamp_id=?, "
             "tokens_per_second=? WHERE id=?",
-            (int(usage.get("input_tokens") or 0), int(usage.get("cached_tokens") or 0),
+            (usage.get("cost_usd") or 0,
+             int(usage.get("input_tokens") or 0), int(usage.get("cached_tokens") or 0),
              int(usage.get("output_tokens") or 0), seconds, stamp_id,
              usage.get("tokens_per_second"), call_id))
 

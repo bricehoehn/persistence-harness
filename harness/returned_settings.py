@@ -13,23 +13,27 @@ import tomllib
 from dataclasses import fields
 from pathlib import Path, PureWindowsPath
 
-from . import context_limits, place
+from . import context_limits, context_size, place
 from .config import Settings
 from .life_folder import _toml
-from .model_choices import ModelChoiceError, _tuning, strata_sized
+from .model_choices import ModelChoiceError, _tuning
 from .run_draft import COMMUNICATION
 from .run_options import RunOptions
 
 _FILES = ("model_file", "vision_file", "lora_file")
 _PATHS = (*_FILES, "strata_config", "server_program")
 _ENGINE = ("server_args", "cpu_moe_layers")
-STARTED_WITH = (*_PATHS, *_ENGINE, "strata_sha256", "inference", "server_url", "model")
+STARTED_WITH = (
+    *(*_PATHS, *_ENGINE, "strata_sha256", "inference", "server_url", "model"),
+    "cloud_connection",
+)
 _LINE = re.compile(r"\s*([A-Za-z0-9_-]+)\s*=")
 _PLAIN = {
     "lock_settings",
     "max_sleep_seconds",
     "context_size_hidden",
     "contexts_unsaid",
+    "history_as_sent",
     "voluntary_handover",
     *(name for way in COMMUNICATION.values() for name in way),
     "auto_context",
@@ -64,10 +68,12 @@ def _get(values: dict, name: str):
 
 
 def _model(values: dict) -> tuple:
-    """The same model has the same name and files of the same names, wherever they lie."""
+    """The same model has the same name and files of the same names, wherever they lie. One of a
+    provider also has the size of its context, which its connection was set up with."""
     files = (PureWindowsPath(_get(values, name)).name for name in _FILES)
     kind = bool(_get(values, "strata_config"))
-    return (*files, kind, _get(values, "inference"), _get(values, "model"))
+    size = _get(values, "context_tokens") if _get(values, "cloud_connection") else ""
+    return (*files, kind, _get(values, "inference"), _get(values, "model"), size)
 
 
 def _engine_of(values: dict) -> str:
@@ -75,7 +81,8 @@ def _engine_of(values: dict) -> str:
 
 
 def _differing(values: dict, entry: dict) -> set[str]:
-    return {name for name in STARTED_WITH if _get(values, name) != _get(entry, name)}
+    more = ("max_output_tokens",) if _get(entry, "cloud_connection") else ()
+    return {name for name in (*STARTED_WITH, *more) if _get(values, name) != _get(entry, name)}
 
 
 def taken(text: str, profiles: list[dict], own: dict | None = None) -> tuple[str, dict, set[str]]:
@@ -107,20 +114,21 @@ def taken(text: str, profiles: list[dict], own: dict | None = None) -> tuple[str
         as_here = name in plain and plain[name] == value
         if name == "line_role" and name not in plain:
             as_here = value == "program" and values.get("mail_delivery") == "shown"
-        if not (as_here or name in STARTED_WITH or name in _PLAIN):
+        if not (as_here or name in changed or name in STARTED_WITH or name in _PLAIN):
             raise _odd(name)
     return _with(text, values, entry, changed), entry, changed
 
 
 def _as_large(entry: dict, context) -> dict:
-    """A run of a Strata model may have chosen another size: then it has its own settings file."""
-    if not _get(entry, "strata_config") or context in (None, entry.get("context_tokens")):
+    """A run may have chosen another size than its model was tried with. What its engine is told
+    went with that."""
+    tried = entry.get("context_tokens")
+    if type(context) is not int or type(tried) is not int or context == tried:
         return entry
     try:
-        path, digest = strata_sized(Path(entry["strata_config"]), context)
-    except ModelChoiceError:
+        return entry | context_size.resized(entry, tried, context)
+    except (ModelChoiceError, context_size.SizeError, OSError):
         return entry
-    return entry | {"strata_config": str(path), "strata_sha256": digest}
 
 
 def _with(text: str, values: dict, entry: dict, changed: set[str]) -> str:

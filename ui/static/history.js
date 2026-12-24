@@ -68,7 +68,7 @@ const exactText = (text, label) => el("pre", { class: "block", tabindex: "0", ro
 
 function contextNode(c) {
   const t = c.tokens, end = c.ending, saved = c.saved;
-  const title = `Context ${c.no}: ${CONTEXT_ENDS[end.how] || "how it ended is not recorded"}, ` + (end.how === "open" ? `since ${known(c.started_ts, when)}` : known(c.ended_ts, when));
+  const title = `Context ${c.no}${c.model ? ` with ${c.model}` : ""}: ${CONTEXT_ENDS[end.how] || "how it ended is not recorded"}, ` + (end.how === "open" ? `since ${known(c.started_ts, when)}` : known(c.ended_ts, when));
   const linked = (part, kind) => !part ? "not recorded" : num(part.count) + (part.count ? ` (${kind} ${part.count > part.newest.length ? "…, " : ""}${part.newest.join(", ")})` : "");
   const rows = [["Began", el("span", {}, ...dotted(known(c.started_ts, when), c.opening_item && itemLink(c.opening_item, "its opening")))]];
   if (end.how !== "open") rows.push(["Ended", el("span", {}, ...dotted(known(c.ended_ts, when), end.why,

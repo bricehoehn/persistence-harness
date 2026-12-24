@@ -192,13 +192,14 @@ function setupSidebar() {
   return dismiss;
 }
 
-// The five places of the list on the left and the pages inside each, in their order. A page that this run or this
+// The six places of the list on the left and the pages inside each, in their order. A page that this run or this
 // program does not have is not offered.
 const PLACES = {
   live: { title: "Live view", pages: {} },
   runs: { title: "Run Management", pages: { runs: "Runs", prompts: "Prompts", templates: "Templates", models: "Models" } },
   history: { title: "History", pages: { timeline: "Timeline", notes: "Notes", journal: "Journal", bookmarks: "Bookmarks", egress: "Websites", alarms: "Alarms" } },
   health: { title: "Health", pages: { health: "Overview", alerts: "Alerts", load: "PC load", storage: "Storage", details: "Technical details" } },
+  statistics: { title: "Statistics", pages: { statistics: "This run", compare: "All runs" } },
   settings: { title: "Settings", pages: { look: "Appearance", notices: "Notifications", devices: "Devices", dictation: "Dictation", folder: "Storage folder", program: "Application" } },
   help: { title: "Help", pages: { help: "Help" } },
 };
@@ -208,10 +209,13 @@ const OFFERED = {
   models: () => hasRuns(),
   bookmarks: () => !!S.info.bookmarks,
   egress: () => S.info.live && S.info.world === "vm",
+  compare: () => hasRuns(),
   folder: () => !!S.info.app,
   help: () => !!S.info.help,
   dictation: () => !!S.dictation,
 };
+// These tell of the open run only.
+const OF_THE_RUN = new Set(["history", "health"].flatMap((place) => Object.keys(PLACES[place].pages)));
 // (the question about a tool call has a page of its own and no tab: it is there only while one waits)
 const placeOf = (page) => Object.keys(PLACES).find((place) => Object.hasOwn(PLACES[place].pages, page)) || "runs";
 const offered = (page) => !OFFERED[page] || OFFERED[page]();
@@ -291,7 +295,7 @@ async function showTab(tab, refresh = false) {
   Tip.hide();
   if (!refresh) panel.replaceChildren(el("div", { class: "muted", text: "…" }));
   let nodes;
-  try { nodes = await PANELS[tab](); }
+  try { nodes = noRun() && OF_THE_RUN.has(tab) ? noRunNodes() : await PANELS[tab](); }
   catch (e) { nodes = [el("div", { class: "problem", text: e.message })]; }
   if (asked === S.tabAsked && nodes) { panel.replaceChildren(...nodes); panel.scrollTop = at; }      // (no nodes: it has put itself there)
 }
@@ -350,6 +354,8 @@ const PAGE_INFO = {
   bookmarks: "Your bookmarks and private notes, newest first. They are kept with this run, are in no export, and the model is never told of them.",
   details: "For finding faults. It shows only what was recorded: a process ended by force can leave the same record as one that ended by itself.",
   notes: "The model's own notes file, every version of it.",
+  statistics: "Counted from what was recorded of the open run, in the time zone of this device. A run made from a copy counts what it took over too. Replies that were cut off are not counted.",
+  compare: "Every run that was started and is not in the trash.",
   storage: "Sizes are the ones measured last while the run worked. Nothing is measured when this page is opened.",
   egress: "Every connection made from the model's computer, and every refused attempt that names where it was going, newest first.",
   look: "For this device only. It is kept in this browser.",

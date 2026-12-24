@@ -25,6 +25,7 @@ from . import (
     backup_places,
     internet_switch,
     memory_return,
+    model_swap,
     place,
     returned_settings,
     startguard,
@@ -32,6 +33,7 @@ from . import (
 from .config import Settings
 from .life_folder import (
     BEGUN_WITH,
+    CONTEXT_RESIZE,
     LIFE_FILE,
     OPENING_FILE,
     SETTINGS_LOCK,
@@ -280,6 +282,7 @@ def _put_back(
         return ", ".join(bad)
     for name in set(backup.END_FILES) & files.keys():
         end_file(s).write_bytes(files[name])
+    _nothing_of_before(stage / "data" / "life.db")
     if changed:
         _renew_lock(stage / "data" / "life.db", s, changed)
     s = life_settings(stage, for_start=True)
@@ -289,16 +292,35 @@ def _put_back(
     return ""
 
 
+def _nothing_of_before(db: Path) -> None:
+    """The archive can name the model that the run had before, with its engine and its files. None of
+    that was looked at here, so nothing is ever started with it: where that model was still to
+    write its last reply, its context ends without one."""
+    with closing(sqlite3.connect(db)) as archive, archive:
+        archive.execute("DELETE FROM state WHERE key=?", (model_swap.BEFORE,))
+        row = archive.execute("SELECT value FROM state WHERE key=?", (CONTEXT_RESIZE,)).fetchone()
+        note = json.loads(row[0]) if row else None
+        for one in (note, (note or {}).get("was")):
+            if one and (one.get("from") or {}).keys() & {*model_swap.OF_A_MODEL}:
+                one["from"] = None if one.get("swap") else {}
+        if note:
+            say = (json.dumps(note), CONTEXT_RESIZE)
+            archive.execute("UPDATE state SET value=? WHERE key=?", say)
+
+
 def _renew_lock(db: Path, s: Settings, changed: set[str]) -> None:
     """The archive of the new run remembers what the run began with. Only what it is started with
     otherwise now is written anew there; every other setting is still compared at its start."""
     with closing(sqlite3.connect(db)) as archive, archive:
-        row = archive.execute("SELECT value FROM state WHERE key=?", (BEGUN_WITH,)).fetchone()
-        began = json.loads(row[0]) if row else {}
-        if lock := began.get(SETTINGS_LOCK):
-            now = _locked_values(s)
-            lock.update({name: now[name] for name in changed & lock.keys()})
-            archive.execute("UPDATE state SET value=? WHERE key=?", (json.dumps(began), BEGUN_WITH))
+        for key in (BEGUN_WITH, CONTEXT_RESIZE):
+            row = archive.execute("SELECT value FROM state WHERE key=?", (key,)).fetchone()
+            kept = json.loads(row[0]) if row else None
+            if lock := (kept or {}).get(SETTINGS_LOCK):
+                now = _locked_values(s)
+                lock.update({name: now[name] for name in changed & lock.keys()})
+                if named := kept.get("model"):
+                    named.update({n: str(getattr(s, n) or "") for n in changed & named.keys()})
+                archive.execute("UPDATE state SET value=? WHERE key=?", (json.dumps(kept), key))
 
 
 def start_as_here(run: Path, entry: dict, changed: set[str]) -> None:

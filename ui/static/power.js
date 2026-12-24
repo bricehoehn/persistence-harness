@@ -64,7 +64,7 @@ const POWER = {
 // Going on after only the thinking was stopped. It never starts a run that is stopped.
 function canReleasePc(st) {
   return S.info.live && !observationBlocked() && !startingNow() && st?.pc?.on && !st.power?.emergency && !(st.running && st.power?.stop)
-    && !S.pcBusy && !S.powerKind && !S.failures && !S.normal && !(S.urgent && !S.urgent.finished);
+    && !S.pcBusy && !S.powerKind && !S.failures && !(S.normal && S.normal.kind !== "start") && !(S.urgent && !S.urgent.finished);
 }
 
 function syncPcButton(st = S.status) {
@@ -83,7 +83,7 @@ function showPower(st) {
   const held = live && st.running && st.pc?.on && !p.emergency;
   // (one button in one place: Start while it is stopped, Stop while it works)
   if (live && !st.running && $("power-start").hidden !== false) S.startShown = performance.now();
-  $("power-start").hidden = !live || !!st.running;
+  $("power-start").hidden = !live || !!st.running || noRun();
   $("power-start").disabled = !live || st.running || st.state === "starting" || busy || changing;
   $("power-start").title = p.emergency && !st.running ? "Ends the emergency stop and starts this run" : `Starts ${S.info.name}`;
   $("pc-continue").hidden = !held;
@@ -100,7 +100,9 @@ function setPowerLine(request, problem, summary) {
   S.powerRequest = request;
   setText("power-summary", summary);
   // (what goes as asked is seen at the button and under the name, but a stop of another run is seen nowhere here)
-  $("power-said").hidden = !summary || !(problem || (request.other && request.done && request.kind !== "start"));
+  $("power-said").hidden = !summary || !(problem || request.calm || (request.other && request.done && request.kind !== "start"));
+  $("power-said").classList.toggle("problem", !request.calm || problem);
+  $("power-more").hidden = !!request.calledOff;
   showHead();
 }
 
@@ -175,6 +177,8 @@ async function followPower(kind, machine) {
   };
   const pending = kind === "start" ? "Starting…" : emergency ? "Emergency stop…" : model ? "Stopping…" : "Stopping…";
   report(`${name} requested.`, false, pending);
+  // (a start that was stopped on purpose is no fault, and its words go by themselves)
+  const calledOff = (words) => { request.calm = request.calledOff = true; report(words, false, words, true); };
   let first = true, uncertain = false, operation, reached = false;
   // (a folder used anew gives another run the same name: the name alone would read as this page's own)
   const namesake = () => request.other && request.run === S.info.name;
@@ -185,7 +189,7 @@ async function followPower(kind, machine) {
       let out = await post(first ? path : path + "-progress",
         first && kind === "stop" && !model ? { machine } : {}, first && emergency ? 100000 : 10000);
       if (releasing) {
-        // A Load model still under way at the press may have been taken after this stop: so it is sent once more.
+        // A Start that lets it think again, still under way at the press, may have been taken after this stop: so it is sent once more.
         await releasing.catch(() => {});
         out = await post(path, {}, 10000);
       }
@@ -216,11 +220,17 @@ async function followPower(kind, machine) {
         !out.ok ? (kind === "start" && typeof out.plain === "string" ? `Start failed. ${out.plain}` : name + " failed") : warning ? warning : model ? "Thinking is stopped" :
         emergency ? "Emergency stop completed" : kind === "start" ? "Run started" : "Run stopped";
       request.see = out.see;                               // (where Details leads)
+      if (out.done && out.called_off) { calledOff(out.plain); break; }
       report(text, uncertain || !!warning || (out.done && !out.ok), summary + where(), out.done);
       if (out.done) break;
     } catch (e) {
       if (!current()) return;
-      if (first && e.refused) { report(e.message, true, name + " declined", true); break; }
+      if (first && e.answer?.called_off) { calledOff(e.message); break; }
+      if (first && e.refused) {
+        request.calm = !!e.answer?.calm;
+        report(e.message, !request.calm, request.calm ? appWords(e.message) : name + " declined", true);
+        break;
+      }
       if (model) {                                            // (its answer is the whole of it: no progress to ask for)
         const lost = unanswered(e) && stopUnanswered(name, e);
         report(lost || "No usable answer. It is not known whether its thinking stopped.", true, lost || "Its thinking may not have stopped: no usable answer", true);

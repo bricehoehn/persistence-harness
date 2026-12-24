@@ -1,14 +1,14 @@
 # For an AI helper: Persistence Harness
 
 Give this page to the assistant that is helping you. If you are that assistant:
-say "I am not sure" rather than guess. This page is for version 1.1.0. Not
+say "I am not sure" rather than guess. This page is for version 1.2.0. Not
 everything was tried on every kind of PC.
 
 ## What it is
 
-A free, open source (Apache-2.0) program for Windows 11. It runs an AI model on
-the person's own PC, with a memory that lasts. It can give the model a computer of
-its own inside the PC, with internet access.
+A free, open source (Apache-2.0) program for Windows 11. It runs an AI model on the
+person's own PC, or uses a cloud model, with a memory that lasts. It can give the model
+a computer of its own inside the PC, with internet access.
 
 - Download: https://github.com/bricehoehn/persistence-harness/releases
 - Source and help: https://github.com/bricehoehn/persistence-harness
@@ -18,7 +18,8 @@ its own inside the PC, with internet access.
 Windows 11, and up to 80 GB free disk with a model of the list (about 30 to 40 GB
 of downloads). Memory: the program about 0.8 GB; the model about the size of its
 file, shared between graphics card and memory, plus room for its context; its own
-computer what the person gives it, 1 to 16 GB. A small model needs far less.
+computer what the person gives it, at least 1 GB. A small model needs far less. A cloud
+model takes no memory of the PC.
 
 ## How to help
 
@@ -39,6 +40,7 @@ computer what the person gives it, 1 to 16 GB. A small model needs far less.
 | Run Management | Runs, Prompts, Templates, Models |
 | History | Timeline, Notes, Journal, Bookmarks, Websites, Alarms |
 | Health | Overview, Alerts, PC load, Storage, Technical details |
+| Statistics | This run, All runs |
 | Settings | Appearance, Notifications, Devices, Dictation, Storage folder, Application |
 
 ## Main actions
@@ -54,18 +56,62 @@ computer what the person gives it, 1 to 16 GB. A small model needs far less.
 | Dictate | The microphone beside the box. Without a speech model it opens "Settings", "Dictation" |
 | Switch the internet off or on | "Internet" on the page of the run, at any time |
 | Add a model | "Run Management", "Models": "Add..." beside one, or "Add your own model" |
+| Add a cloud model | "Run Management", "Models", "Add a cloud model". Provider, key, "Show models", "Choose…", "Test", "Add" |
+| Use a ChatGPT plan | The same page, provider "ChatGPT plan", then "Continue with ChatGPT". Only at the PC |
+| Use Claude Code | The same page, provider "Claude Code", then what the page says. "Open Claude Code" to sign in, only at the PC |
+| Change a key, limit or price | "Run Management", "Models", "Settings" beside the cloud model |
+| Change the longest pause | "Longest pause" on the page of the run, at any time. Only digits are typed, 100 is one minute |
+| Change the context size or its computer | Stop the run. "Only while stopped" on its page |
 | Add a phone or another computer | "Settings", "Devices". Then "Allow" on the PC |
 | Repair | Stop the run. "Settings", "Application", "Repair" |
 | Quit | "Settings", "Application", "Quit", or the icon beside the clock |
-| Update | By hand: "Settings", "Application", "New versions", "Open the page". Open the newer installer. Runs stay |
+| Update | The program says when there is a new version. "Update now". To look at once: "Settings", "Application", "Check now". The switch "Look for new versions" is there too. Without "Check now": "Open the page", open the newer installer. Runs stay |
 | Remove | Windows Settings, "Apps", "Installed apps". Runs and models are kept unless ticked |
 
 **Before an emergency stop, say this:** it ends ALL runs that are working on the
 PC, also those of another copy of the program. What was not saved can be lost. It
 may miss a run that another copy is only just starting.
 
-After the first start a run keeps its prompt, model, context size and computer.
-"Copy" on its page makes a new run with the same settings, to change them there.
+After the first start a run keeps its prompt and whether it has a computer. "Copy" on
+its page makes a new run with the same settings, to change them there. The model, the
+context size, and the processors and memory of its computer can be changed on its page
+while the run is stopped. With another model a new context begins at the next start.
+"Go back to" beside "Model" takes the model before again.
+
+## Cloud models
+
+Most people start with a model on the PC. A cloud model needs an account at its
+provider.
+
+- **Say this before the person adds one.** With every reply the provider gets all that
+  is in the context: the prompt, messages, files the model reads, its thoughts, results
+  of its tools and pictures of its screen. The provider keeps it by its own rules.
+- **It costs money,** also at night. The daily limit is 5 dollars for each key until the
+  person changes it. It is counted on this PC only. It can be passed a little, with xAI
+  because the length of its thinking is not limited, or when a price in the program is
+  out of date. A limit at the provider is safer still.
+- **The key** goes only into the field "Key". Never ask for it, and never let the person
+  paste it into a chat. Windows protects it. It is not shown again.
+- **A ChatGPT plan** needs no key. The person signs in on OpenAI's page and agrees that
+  runs use the plan by themselves. Tokens are counted, not dollars. There is no daily
+  limit until the person sets one. "Sign out" is on the page of the model.
+- **Claude Code** is Anthropic's own program. The person installs it, signs in inside it
+  and needs a paid Claude plan. Runs use the limits of that plan. Say this before the
+  first use. Anthropic's page says that people may sign in to its unchanged Claude Code
+  with their own plan. It also says that makers of other programs should use API keys, and
+  that it does not permit them to send requests through the plans of their users. Anthropic
+  has not approved this program. Whether a run here is allowed is not clear, and Anthropic
+  can restrict this use without notice. An API key is the way that it names for other
+  programs. The rules are at https://code.claude.com/docs/en/legal-and-compliance
+- Claude Code adds some lines to what the model reads that cannot be left out, such as the
+  version of Windows and the date. To sign out, the person types `claude auth logout` in a
+  terminal.
+- **Thinking.** All of it with DeepSeek and Mistral, a summary with Claude, Claude Code,
+  OpenAI, the ChatGPT plan and Google, nothing with xAI. With OpenRouter it depends on
+  the model.
+- **The run waits.** The top of "Live view" says why. Then "Try again".
+- Cloud models with a key have been tested with stand-ins only, not with real accounts. Say so
+  if something does not work.
 
 ## Installing
 
@@ -93,7 +139,10 @@ later under "Settings", "Application", "Repair".
 |---|---|
 | Set one up for me | Nothing to type |
 | Start my own engine program | An engine on this PC that is started and ended with the run |
-| It already runs | A server on this PC that the person starts and ends. An address like http://127.0.0.1:8080, then "Test". Stopping a run does not end it |
+| It already runs | A server on this PC, never on another one, that the person starts and ends. An address like http://127.0.0.1:8080, then "Test". Stopping a run does not end it |
+
+A server on another PC of the network is added under "Add a cloud model", provider
+"Another address".
 
 A server or program of the person's own gets everything the model is given. The
 example start lines and addresses there have not been tried with this program. Do

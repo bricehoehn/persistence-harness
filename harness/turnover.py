@@ -10,7 +10,7 @@ from dataclasses import replace
 from typing import Optional
 
 from . import archive as A
-from . import carry
+from . import carry, context_takeup
 from . import wake
 from .config import CONTEXT_SETTINGS, LONGEST_PAUSE, MAKER_TEMPLATE, TAKEN_UP
 from .guard import reset_note
@@ -62,6 +62,7 @@ REJECTED_NOTE = "[your last context was ended because it could not be run any fu
 
 GATE_CALLS = ("notes_add", "notes_replace", "send_mail", "read_mail", "pause", "set_alarm",
               "set_watch", END_CONTEXT)
+TOOLS_AS_SENT = "tools_as_sent"
 HANDOVER = "handover"
 FIRST, SECOND, GATE = 1, 2, 3
 _ACCOUNT = (
@@ -362,10 +363,8 @@ class Turnover:
                 parts.append(reports)
         return parts, shown, carried
 
-    def _open_context(self) -> int:
-
-        switched = self._apply_next_context()
-        first = self.db.execute("SELECT 1 FROM contexts LIMIT 1").fetchone() is None
+    def _system_now(self, first: bool) -> tuple[list[dict], int | None]:
+        """(the system text that a context beginning now has, the version of the notes in it)."""
         try:
             notes, missing = self._opening_notes(first)
         except FilesUnreadable as e:
@@ -375,7 +374,25 @@ class Turnover:
             self._notes_unreadable(e)
 
         version_id = notes.version_id if notes is not None else None
-        system = self._opening_system(notes, missing)
+        return self._opening_system(notes, missing), version_id
+
+    def _begins_anew(self, ctx: int, system: list[dict], version_id: int | None) -> None:
+        """A context in which nobody has replied yet goes over to another model (model_takeup)."""
+        with self.store.tx():
+            self.db.execute(
+                "UPDATE contexts SET notes_version=?, system_json=? WHERE no=?",
+                (version_id, json.dumps(system), ctx),
+            )
+            self.store.set(TOOLS_AS_SENT, None)
+            self._record_template_turn(ctx)
+            self._record_description(ctx, self.description)
+
+    def _open_context(self) -> int:
+        context_takeup.end(self)
+
+        switched = self._apply_next_context()
+        first = self.db.execute("SELECT 1 FROM contexts LIMIT 1").fetchone() is None
+        system, version_id = self._system_now(first)
         entry = self.journal.latest()
         prev = self.db.execute(
             "SELECT * FROM contexts WHERE ended_ts IS NOT NULL ORDER BY no DESC LIMIT 1"
@@ -969,7 +986,7 @@ class Turnover:
         if self.s.handover == "staged":
 
 
-            self._record_template_turn(ctx, tools=[])
+            self._record_template_turn(ctx, tools=self._last_tools(ctx))
             if unsaid(self.s):
                 line = UNSAID_LINES["keep"]
             elif self._quiet_rollover():
@@ -1025,13 +1042,32 @@ class Turnover:
     def _request_system(self, ctx: int) -> list:
         row = self.db.execute("SELECT system_json FROM contexts WHERE no=?", (ctx,)).fetchone()
         system = json.loads(row["system_json"])
-        if self._quiet_rollover():
+        if self._quiet_rollover() and not self.s.history_as_sent:
             from .describe import request_system
 
             return request_system(self.s, system)
         return system
 
     def _request_tools(self, ctx: int, *, with_notice: bool = False) -> list:
+        if self.s.history_as_sent:
+            return self._tools_as_sent(ctx)
+        return self._tools_now(ctx, with_notice=with_notice)
+
+    def _tools_as_sent(self, ctx: int) -> list:
+        """Those the context was opened with (Settings.history_as_sent), whatever a restart or a new
+        version of the program would offer now."""
+        kept = self.store.get(TOOLS_AS_SENT)
+        if not kept or kept["ctx"] != ctx:
+            self.store.set(TOOLS_AS_SENT, {"ctx": ctx, "tools": self._tools_now(ctx)})
+            kept = self.store.get(TOOLS_AS_SENT)
+        return kept["tools"]
+
+    def _last_tools(self, ctx: int) -> list:
+        """What a context's last request carries: no tools, or those of the others, which it may then
+        not call (Settings.history_as_sent)."""
+        return self._request_tools(ctx) if self.s.history_as_sent else []
+
+    def _tools_now(self, ctx: int, *, with_notice: bool = False) -> list:
         tools = self.toolbox.definitions()
         if self._quiet_rollover() and not with_notice:
             from .tools import request_tools

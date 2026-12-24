@@ -9,6 +9,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 
 from . import wake
+from .model import KEPT
 from .text import fmt_ts
 
 _TIME = r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}"
@@ -45,9 +46,10 @@ def _candidates(messages: list[dict]) -> Iterator[tuple[int, dict, str]]:
         answer = messages[i + 1]
         if reply["role"] != "assistant" or answer["role"] != "user":
             continue
-        if len(reply["content"]) != 1 or len(answer["content"]) != 1:
+        said = [block for block in reply["content"] if block.get("type") != KEPT]
+        if len(said) != 1 or len(answer["content"]) != 1:
             continue
-        use, result = reply["content"][0], answer["content"][0]
+        use, result = said[0], answer["content"][0]
         if use.get("type") != "tool_use" or use.get("name") != "pause":
             continue
         if result.keys() != {"type", "tool_use_id", "content"}:

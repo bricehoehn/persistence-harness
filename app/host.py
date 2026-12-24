@@ -31,7 +31,7 @@ from http.client import HTTPConnection, HTTPException
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from harness import place, power, startguard, stopfacts
+from harness import no_run, place, power, startguard, stopfacts
 from harness.config import Settings
 from harness.control import Control
 from harness.life_folder import (
@@ -49,7 +49,19 @@ from ui.life import Life, WindowError
 from ui.server import LOOK_HEADER
 from vm.private import PrivateError, _close_empty, current_user, private_folder
 
-from . import dictation, first_run, hardware, models, notices, own, remote, updates
+from . import (
+    chatgpt_sign_in,
+    claude_code_here,
+    cloud_models,
+    dictation,
+    first_run,
+    hardware,
+    models,
+    notices,
+    own,
+    remote,
+    updates,
+)
 from .away import STOP, Away
 from .devices import ROUTES as DEVICE_ROUTES
 from .devices import Devices
@@ -150,9 +162,19 @@ class Host:
 
         outside = models.Outside(at_work=self._run_with_card)
         self.models = models.Models(data, self.page, outside)
+        plan = self.product.get("chatgpt_plan") is True
+        self.claude_code = claude_code_here.ClaudeCodeHere(self.product.get("claude_code") is True)
+        by_program = self.claude_code if self.claude_code.offered else None
+        cloud_out = cloud_models.Outside(plan=plan, claude_code=by_program)
+        self.cloud = cloud_models.CloudModels(data, self.page, self.models, cloud_out)
+        self.sign_in = chatgpt_sign_in.SignIn(
+            plan, self.product["name"], self.cloud.known, self.models._fresh
+        )
         self.dictation = dictation.Dictation(data)
         self.workers: list = [self.models, self.dictation]
         self.application.not_ready = self.models.testing
+        self.application.context = self.models.context
+        self.application.leaves = cloud_models.leaves
         self._leaving = False
         self._gone_at = time.monotonic()
         self._heard = -HOLD_SECONDS * 2
@@ -304,6 +326,9 @@ class Host:
             **dict.fromkeys(notices.ROUTES, self.notices.answer),
             **dict.fromkeys(updates.ROUTES, self.updates.answer),
             **dict.fromkeys(models.ROUTES, self.models.answer),
+            **dict.fromkeys(cloud_models.ROUTES, self.cloud.answer),
+            **dict.fromkeys(chatgpt_sign_in.ROUTES, self.sign_in.answer),
+            **dict.fromkeys(claude_code_here.ROUTES, self.claude_code.answer),
             **dict.fromkeys(dictation.ROUTES, self.dictation.answer),
             NOW: self._now,
             RETRY: self._retry,
@@ -795,11 +820,15 @@ class Host:
             said["healthy"] = self.front.setup is not None
             return said
         life = page.life
-        said["run"] = life.name
+        nothing = no_run.is_it(life.folder)
+        said["run"] = "" if nothing else life.name
         said["healthy"] = self._answers(page) and not place.found(ROOT).problem
         said["line"] = "working" if work else "not running"
         if elsewhere and not work:
             said["line"] = "still on: " + ", ".join(elsewhere)
+        elif nothing:
+            said["line"] = "no run is open"
+            return said
         elif live := life.live_state():
             said["line"] = str(live.get("state", said["line"]))
         if Control(life.s.control_dir).emergency():

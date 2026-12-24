@@ -182,6 +182,12 @@ class NotesFile:
             self._keep(text, count)
         return count
 
+    def count_with(self, model) -> None:
+        """Another model counts from here on, and what the one before it counted is forgotten."""
+        self._pieces = getattr(model, "text_pieces", None)
+        self._count = None if self._pieces else getattr(model, "count_text", None)
+        self.db.execute("DELETE FROM notes_tokens")
+
     def known_tokens(self, text: str) -> int | None:
         row = self.db.execute(
             "SELECT tokens FROM notes_tokens WHERE sha256=?", (_sha(text),)

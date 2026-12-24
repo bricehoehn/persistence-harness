@@ -4,21 +4,30 @@
 #            [-Follows 1.0.0] [-Days 180] [-Notes <text file>]
 #   sign.ps1 -Key <private key, PEM> -ShowPublic        the line for "update_keys" in product.json
 #
-# The key: RSA, 3072 bits, PKCS#8 without a password, on a drive that is only put in for this. This file makes
+# The key: RSA, 3072 bits, PKCS#8. Either in PEM without a password, on a drive that is only put in for this, or
+# in a file ending in .protected, which only the Windows user who made it can open on that PC. This file makes
 # none and copies none. Made once with OpenSSL:
 #   openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out <drive>\update-key.pem
 # Whoever has it can put programs on every user's PC. Lost: no update reaches anyone any more.
 #
 # Result in <Out>: update.json and update.json.sig. They go to the release page with the installer: tag v<version>, all
-# three in the same release. Nothing is uploaded here.
+# three in the same release. -Setup is the very file that is uploaded, under the name it has there: the text names it.
+# Nothing is uploaded here. check_update.py proves the three together, before and after that, without the key.
 param([Parameter(Mandatory)][string]$Key, [string]$Setup, [string]$Out,
-    [string]$Product = "$PSScriptRoot\..\product.json", [string]$Follows = '1.0.0', [int]$Days = 180, [string]$Notes, [switch]$ShowPublic)
+    [string]$Product, [string]$Follows = '1.0.0', [int]$Days = 180, [string]$Notes, [switch]$ShowPublic)
 $ErrorActionPreference = 'Stop'
+if (-not $Product) { $Product = "$PSScriptRoot\..\product.json" }     # (among the parameters the folder is not known yet with -File)
 
-$pem = [IO.File]::ReadAllText((Resolve-Path -LiteralPath $Key).ProviderPath)
-if ($pem -notmatch '(?s)-----BEGIN PRIVATE KEY-----(.+?)-----END PRIVATE KEY-----') { throw 'the key is not a PKCS#8 key in PEM without a password' }
-$inner = [Convert]::FromBase64String(($Matches[1] -replace '\s'))
-Remove-Variable pem
+if ([IO.Path]::GetExtension($Key) -eq '.protected') {
+    Add-Type -AssemblyName System.Security
+    $inner = [Security.Cryptography.ProtectedData]::Unprotect([IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $Key).ProviderPath), $null, 'CurrentUser')
+}
+else {
+    $pem = [IO.File]::ReadAllText((Resolve-Path -LiteralPath $Key).ProviderPath)
+    if ($pem -notmatch '(?s)-----BEGIN PRIVATE KEY-----(.+?)-----END PRIVATE KEY-----') { throw 'the key is not a PKCS#8 key in PEM without a password' }
+    $inner = [Convert]::FromBase64String(($Matches[1] -replace '\s'))
+    Remove-Variable pem
+}
 $rsa = New-Object Security.Cryptography.RSACng ([Security.Cryptography.CngKey]::Import($inner, [Security.Cryptography.CngKeyBlobFormat]::Pkcs8PrivateBlob))
 [Array]::Clear($inner, 0, $inner.Length)
 try {

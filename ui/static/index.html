@@ -37,20 +37,26 @@
 <script src="/static/power.js" defer></script>
 <script src="/static/history.js" defer></script>
 <script src="/static/health.js" defer></script>
+<script src="/static/statistics.js" defer></script>
 <script src="/static/storage.js" defer></script>
 <script src="/static/access.js" defer></script>
 <script src="/static/automation.js" defer></script>
 <script src="/static/qr.js" defer></script>
 <script src="/static/remote.js" defer></script>
+<script src="/static/update.js" defer></script>
 <script src="/static/settings.js" defer></script>
 <script src="/static/approval.js" defer></script>
 <script src="/static/checkpoints.js" defer></script>
 <script src="/static/prompts.js" defer></script>
 <script src="/static/runs.js" defer></script>
+<script src="/static/timefield.js" defer></script>
 <script src="/static/run.js" defer></script>
 <script src="/static/internet.js" defer></script>
 <script src="/static/templates.js" defer></script>
 <script src="/static/models.js" defer></script>
+<script src="/static/cloud.js" defer></script>
+<script src="/static/chatgpt.js" defer></script>
+<script src="/static/claudecode.js" defer></script>
 <script src="/static/microphone.js" defer></script>
 <script src="/static/reload.js" defer></script>
 <script src="/static/phone.js" defer></script>
@@ -64,6 +70,7 @@
   <symbol id="i-runs" viewBox="0 0 20 20"><rect x="2.5" y="3" width="15" height="6" rx="2"/><rect x="2.5" y="11.5" width="15" height="6" rx="2"/><path d="M5.5 6h.1M5.5 14.5h.1"/></symbol>
   <symbol id="i-history" viewBox="0 0 20 20"><path d="M3 4v4h4M3 8a7.3 7.3 0 1 1 .6 6M10 6v4l3 2"/></symbol>
   <symbol id="i-health" viewBox="0 0 20 20"><path d="M10 17C3 12 2 9.5 2 7a4.5 4.5 0 0 1 8-2.8A4.5 4.5 0 0 1 18 7c0 2.5-1 5-8 10ZM7 9.5h6M10 6.5v6"/></symbol>
+  <symbol id="i-statistics" viewBox="0 0 20 20"><path d="M3 17h14M5.5 14v-4M10 14V4M14.5 14V7.5"/></symbol>
   <symbol id="i-settings" viewBox="0 0 20 20"><circle cx="10" cy="10" r="2.6"/><path d="M8.7 2.5h2.6l.4 2.1 1.5.9 2-.8 1.3 2.3-1.6 1.4v1.7l1.6 1.4-1.3 2.3-2-.8-1.5.9-.4 2.1H8.7l-.4-2.1-1.5-.9-2 .8-1.3-2.3 1.6-1.4V8.4L3.5 7l1.3-2.3 2 .8 1.5-.9z"/></symbol>
   <symbol id="i-help" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7.5"/><path d="M7.8 8a2.2 2.2 0 1 1 3.3 1.9c-.7.4-1.1.8-1.1 1.6M10 14v.1"/></symbol>
   <symbol id="i-plus" viewBox="0 0 20 20"><path d="M10 3.5v13M3.5 10h13"/></symbol>
@@ -127,6 +134,7 @@
     <button type="button" id="changed-hide" class="icon-button small-button" title="Dismiss" aria-label="Dismiss"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
   </div>
   <div id="device-wants" role="alert" hidden></div>
+  <div id="update-news" role="status" hidden></div>
   <div id="approval-alert" class="facts" role="status" hidden>
     <span>Tool approval pending</span>
     <button type="button" id="approval-review" class="small-button" aria-controls="drawer">Review</button>
@@ -159,6 +167,7 @@
     <button id="sidebar-runs" type="button" data-place="runs"><svg class="icon" aria-hidden="true"><use href="#i-runs"/></svg><span>Run Management</span></button>
     <button type="button" data-place="history"><svg class="icon" aria-hidden="true"><use href="#i-history"/></svg><span>History</span></button>
     <button id="sidebar-health" type="button" data-place="health"><svg class="icon" aria-hidden="true"><use href="#i-health"/></svg><span>Health</span><span id="health-count" class="count" hidden></span></button>
+    <button type="button" data-place="statistics"><svg class="icon" aria-hidden="true"><use href="#i-statistics"/></svg><span>Statistics</span></button>
     <button id="sidebar-settings" type="button" data-place="settings"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg><span>Settings</span></button>
   </nav>
   <div id="sidebar-resize" role="separator" tabindex="0" aria-label="Sidebar width" aria-controls="sidebar"
@@ -186,6 +195,7 @@
       </div>
       <button id="checkpoint-open" type="button" class="icon-button" title="Save checkpoint" aria-label="Save checkpoint" hidden><svg class="icon" aria-hidden="true"><use href="#i-checkpoint"/></svg></button>
     </div>
+    <div id="cloud-line" class="small" hidden></div>
     <div id="checkpoint-line" class="small" role="status"></div>
     <div id="away-banner" class="away small" hidden></div>
     <div id="view-box">

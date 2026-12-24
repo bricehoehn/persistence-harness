@@ -22,7 +22,8 @@ function setupHelp() {
 }
 
 const APP_WORDS = { keep_awake: ["Keep the PC awake", "While a run works, the PC does not go to sleep. The screen may turn off."],
-  start_with_windows: ["Start with Windows", "Opens the program when you sign in. A run is never started by itself."] };
+  start_with_windows: ["Start with Windows", "Opens the program when you sign in. A run is never started by itself."],
+  look_for_updates: ["Look for new versions", "When you open the window, and once a day while the program is open, it asks the project's page at GitHub which version is the newest. It sends nothing about you, your PC or your runs. GitHub sees your internet address, as every website does. Nothing is installed without your yes."] };
 const APP_QUIT_MS = 310_000;                                      // (a stop with the machine takes minutes)
 
 // What is missing is put back, or its own computer added, on a page of the setup.
@@ -68,12 +69,13 @@ function appNodes() {
       } catch (e) { say(e.refused ? e.message : S.info.afar ? "The PC does not answer any more: the program has ended, or the way to it is broken." : "Quit not confirmed. Check the icon beside the clock.", true); }
       quit.disabled = false;
     } });
+    const looks = "look_for_updates" in now;                             // (a version without an address to look at does not say it)
     box.replaceChildren(...[factsTable([["Version", now.version], ...(now.places || []).map(({ name, path }) => [name, path])]),
-      toggle("keep_awake"), toggle("start_with_windows"), ...(now.notes || []).map((text) => el("p", { class: "small muted", text })),
+      toggle("keep_awake"), toggle("start_with_windows"), looks && toggle("look_for_updates"), ...(now.notes || []).map((text) => el("p", { class: "small muted", text })),
       setting(el("span", { class: "with-info" }, el("span", { text: "Repair" }), infoButton("repairing", "Puts back a part that is missing, tests an engine of your own again after it was updated, or adds its own computer. Your runs stay as they are.")),
         el("button", { id: "app-add", type: "button", class: now.repair?.length ? "primary" : "", text: "Open…", "aria-label": "Open Repair", onclick: () => addOrRepair((words, problem) => say(words, problem)) }), now.repair?.length > 0 && el("div", { class: "notice", text: `Missing: ${now.repair.join(", ")}` })),
-      setting(el("span", { class: "with-info" }, el("span", { text: "New versions" }), infoButton("new versions", "This version does not look for new ones by itself. They are on the page of the project.")),
-        remoteLink("https://github.com/bricehoehn/persistence-harness/releases", "Open the page")),
+      setting(el("span", { class: "with-info" }, el("span", { text: "New versions" }), infoButton("new versions", looks ? "A new version is downloaded and installed when you press Update now. A run that works is stopped and saved first. The program closes for a moment and opens again. Your runs, models and settings stay. If it fails, the version you have goes on." : "This version does not look for new ones by itself. They are on the page of the project.")),
+        el("span", { class: "row" }, looks && checkButton(say), remoteLink("https://github.com/bricehoehn/persistence-harness/releases", "Open the page"))),
       setting(el("span", { class: "with-info" }, el("span", { text: "Quit the program" }), infoButton("quitting", "Stops the run with its computer, then closes the program. Closing the window does that too when nothing works. When something works, it asks.")), quit), said].filter(Boolean));
   };
   api("/api/app", 10000).then(show, () => say("The application's settings could not be read.", true));
@@ -83,9 +85,19 @@ function appNodes() {
 // The long texts of the program, from its own files (app/howto.py), each on a page of its own under Application.
 const PROGRAM_TEXTS = [["Terms of use", "TERMS.md"], ["Privacy", "PRIVACY.md"], ["Licence", "LICENSE.txt"], ["Parts used", "THIRD-PARTY.md"]];
 const programTexts = () => el("section", { class: "part", id: "program-texts" }, el("h3", { text: "About" }), el("div", { class: "row" }, ...PROGRAM_TEXTS.map((one) => el("button", { type: "button", text: one[0], onclick: () => showProgramText(...one) }))));
-async function showProgramText(title, file) {
+function showProgramText(title, file) {
   const body = el("div", { class: "help" }, el("p", { class: "muted", text: "…" }));
   managementPage(el("section", { id: "program-text", class: "wide-page" }, backButton("Application", () => showTab("program")), el("h3", { text: title }), body));
+  return readProgramText(body, file);
+}
+// The same text folded into another page, read when it is opened.
+function foldedProgramText(title, file, id) {
+  const body = el("div", { class: "help" });
+  const box = el("details", { id, class: "read-it" }, el("summary", { text: title }), body);
+  box.addEventListener("toggle", () => { if (box.open && !body.children.length) readProgramText(body, file); });
+  return box;
+}
+async function readProgramText(body, file) {
   try {
     const answer = await fetch(`/help/${file}`, { credentials: "same-origin", cache: "no-store" });
     if (!answer.ok) throw new Error();

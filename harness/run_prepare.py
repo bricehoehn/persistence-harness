@@ -14,12 +14,12 @@ from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 
-from . import context_limits, internet_switch
+from . import context_limits, context_size, internet_switch
 from .config import MAIL_DELIVERIES, OLD_DOOR_KEYS, Settings, door_of_old
 from .draft_opening import saved_opening
 from .fixture_targets import direct
 from .life_folder import LIFE_FILE, OPENING_FILE, LifeError, _toml, target_settings
-from .model_choices import STRATA_MOST, ModelChoiceError, ModelChoices, _template, strata_sized
+from .model_choices import ModelChoiceError, ModelChoices, _template
 from .power import settled_stop
 from .run_disks import RUN_ID, DiskError, id_of, name_run
 from .run_draft import (
@@ -111,6 +111,7 @@ def _capabilities(host: dict, plan: dict) -> Settings:
     base = Settings(Path("data"), Path("world"))
     for key in (
         "inference",
+        "cloud_connection",
         "template_kwargs",
         "strata_config",
         "max_output_tokens",
@@ -130,6 +131,9 @@ def _capabilities(host: dict, plan: dict) -> Settings:
     if "chat_template_file" in host:
         path = host["chat_template_file"]
         base.chat_template_file = Path(path) if isinstance(path, str) and path else None
+    if "engine_file" in host:
+        base.engine_file = Path(host["engine_file"])
+        base.engine_sha256 = host.get("engine_sha256", "")
     base.auto_context = host.get("auto_context", True)
     base.contexts_unsaid = True
     for key, value in plan.items():
@@ -217,7 +221,7 @@ def _project(template: str, options: RunOptions, *, catalog: bool):
     if host.keys() & original.keys() or ("server_args" in host and not catalog):
         schema.pop("context_tokens", None)
 
-    most = max(approved, STRATA_MOST) if host.get("strata_config") else approved
+    most = max(approved, context_size.most(host))
     if "context_tokens" in schema:
         schema["context_tokens"].update(default=approved, maximum=most)
     values = options.as_dict()
@@ -239,13 +243,14 @@ def _project(template: str, options: RunOptions, *, catalog: bool):
     return schema, {**plan, "last_reply_at": base.last_reply_at()}, template
 
 
-def _sized(template: str, context: int | None) -> str:
-    """The size of a Strata model stands in its settings file too."""
+def _sized(template: str, tried: int, context: int | None) -> str:
+    """What the engine is told follows the size that was chosen."""
     host = tomllib.loads(template)
-    if context is None or not host.get("strata_config"):
-        return template
-    path, digest = strata_sized(Path(host["strata_config"]), context)
-    return _template(host | {"strata_config": str(path), "strata_sha256": digest})
+    try:
+        more = {} if context is None else context_size.resized(host, tried, context)
+    except context_size.SizeError as error:
+        raise DraftConflict(str(error)) from None
+    return _template(host | more) if more else template
 
 
 _CONFLICT = "The communication settings conflict with the host template."
@@ -281,8 +286,9 @@ def _settings_text(
         choices["line_role"] = "program"
     options = draft.options.as_dict()
     if options:
+        tried = tomllib.loads(template).get("context_tokens", Settings.context_tokens)
         _, _, template = _project(template, draft.options, catalog=draft.model_id is not None)
-        template = _sized(template, draft.options.context_tokens)
+        template = _sized(template, tried, draft.options.context_tokens)
     choices.update(options)
     lines = [f"{key} = {_toml(value)}" for key, value in choices.items()]
     if options:

@@ -18,8 +18,6 @@ from harness import power, run_disks, startwindow
 from harness.health import PcSampler
 from harness.life_folder import BEGUN_WITH, LIFE_FILE, SETTINGS_LOCK, _settings_file
 from harness.machine_profile import (
-    MAX_CPUS,
-    MAX_MEMORY_MB,
     MIN_CPUS,
     MIN_MEMORY_MB,
     MachineProfile,
@@ -45,7 +43,10 @@ NOT_MATCHED = "The machine, its disk or its scripts are not confirmed as the one
 BEGINNING = (
     "The first start has begun, but nothing is fixed yet. The choice can no longer be changed here."
 )
-NO_CPUS = "This PC has too few processors for this choice. One is always kept free."
+NO_CPUS = "This PC has too few processors for this choice."
+FULL_MEMORY = (
+    "This leaves little memory for Windows, your other programs and the model. The PC may become slow."
+)
 NO_MEMORY = "Not enough memory is free on this PC now. The run cannot start like this."
 UNKNOWN_CPUS = "The processors of this PC could not be read."
 UNKNOWN_MEMORY = "The free memory of this PC could not be read."
@@ -93,16 +94,13 @@ def of(server, request) -> Machine | None:
 
 def _host(s) -> dict:
     """What this PC can give a machine that is not running yet. None: it could not be read."""
-    cpus, free = startwindow._available_cpus(), PcSampler().available_ram_mib()
+    here, free = startwindow.this_pc(), PcSampler().available_ram_mib()
     return {
-        "cpus": cpus if type(cpus) is int and cpus > 0 else None,
+        "cpus": here["cpus"],
         "free_mb": int(free) if type(free) in (int, float) and math.isfinite(free) else None,
         "kept_mb": startwindow.kept_free(s),
         "least": {"cpus": MIN_CPUS, "memory_mb": MIN_MEMORY_MB},
-        "most": {
-            "cpus": min(MAX_CPUS, cpus - 1) if type(cpus) is int else None,
-            "memory_mb": MAX_MEMORY_MB,
-        },
+        "most": here,
     }
 
 
@@ -110,11 +108,18 @@ def _room(profile: MachineProfile, host: dict) -> list[str]:
     """What startwindow._host_room will refuse at the start, in the page's words."""
     cpus, free = host["cpus"], host["free_mb"]
     out = []
-    if cpus is None or cpus <= profile.cpus:
+    if cpus is None or cpus < profile.cpus:
         out.append(UNKNOWN_CPUS if cpus is None else NO_CPUS)
-    if free is None or free < profile.memory_mb + host["kept_mb"]:
+    if free is None or free < profile.memory_mb:
         out.append(UNKNOWN_MEMORY if free is None else NO_MEMORY)
     return out
+
+
+def _tight(profile: MachineProfile, host: dict) -> list[str]:
+    """What is said of a choice that can start all the same."""
+    free = host["free_mb"]
+    tight = free is not None and 0 <= free - profile.memory_mb < host["kept_mb"]
+    return [FULL_MEMORY] if tight else []
 
 
 def _record(life) -> dict | None:
@@ -187,7 +192,7 @@ def look(server, request) -> dict:
         return {"machine": None}
     disk = _disk(life)
     out = {"resources": None, "standard": None, "read": True, "fixed": False, "revision": None}
-    out |= {"disk": disk, "host": None, "problems": []}
+    out |= {"disk": disk, "host": None, "problems": [], "notes": []}
     try:
         out["fixed"], profile = _saved(life)
         out["resources"] = asdict(profile) if profile else None
@@ -205,6 +210,7 @@ def look(server, request) -> dict:
         out["host"] = _host(life.s)
         if out["resources"]:
             out["problems"] += _room(profile, out["host"])
+            out["notes"] = _tight(profile, out["host"])
     return {"machine": out}
 
 
@@ -222,9 +228,11 @@ def _wanted(body: dict) -> MachineProfile | None:
     except ValueError:
         raise _Refused(400, OUT_OF_RANGE) from None
 
-    cpus = startwindow._available_cpus()
-    if type(cpus) is not int or cpus <= profile.cpus:
-        raise _Refused(422, f"Nothing was saved. {NO_CPUS if type(cpus) is int else UNKNOWN_CPUS}")
+    here = startwindow.this_pc()
+    if here["cpus"] is None or here["cpus"] < profile.cpus:
+        raise _Refused(422, f"Nothing was saved. {NO_CPUS if here['cpus'] else UNKNOWN_CPUS}")
+    if here["memory_mb"] is not None and here["memory_mb"] < profile.memory_mb:
+        raise _Refused(400, OUT_OF_RANGE)
     return profile
 
 

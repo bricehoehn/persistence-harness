@@ -29,8 +29,10 @@ from .trash import overdue, stamped
 DESCRIPTION_LIMIT = 4096
 PAGE_LIMIT = 50
 MINUTE = 60
-MAX_PAUSE = 24 * 60 * MINUTE
-PAUSE_RANGE = "The longest pause is from 00:01:00 to 24:00:00."
+
+
+MAX_PAUSE = 87_599 * 60 * MINUTE
+PAUSE_RANGE = "The longest pause is from 00:01:00 to 87599:00:00."
 RUN, TEMPLATE = "run", "template"
 
 

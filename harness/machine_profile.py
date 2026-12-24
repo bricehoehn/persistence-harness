@@ -1,12 +1,14 @@
-"""Resource bounds for the first supported VM profile.
+"""The processors and memory of a run's own computer.
 
-The host must also check its own ceilings and available resources before launch.
+These bounds are those of the virtual machine itself (vm/start.ps1 has the same). How much of it
+there is on this PC is read anew each time (startwindow.this_pc): the page offers no more than that,
+and a run that was brought from a bigger PC still reads here, so that its owner can lower it.
 """
 
 from dataclasses import dataclass
 
-MIN_CPUS, MAX_CPUS = 1, 8
-MIN_MEMORY_MB, MAX_MEMORY_MB = 1024, 16_384
+MIN_CPUS, MAX_CPUS = 1, 255
+MIN_MEMORY_MB, MAX_MEMORY_MB = 1024, 4_194_304
 
 
 @dataclass(frozen=True, slots=True)

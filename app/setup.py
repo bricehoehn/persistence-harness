@@ -56,7 +56,7 @@ from app.setup_work import (
     told,
     write_place,
 )
-from harness import endpoint, own_engine, place
+from harness import context_limits, endpoint, own_engine, place
 from harness.run_draft import MINUTE, usual_communication
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -807,16 +807,27 @@ class Setup:
         seen, tuning = looks["hardware"], self.kept.get("tuning", {})
         good = self._suits(looks)["level"] == "fits"
         most = seen["processor"]["threads"] or 1
+        most_context, memory = self._contexts(looks)
         proposed = {
             "threads": min(most, engine.threads_proposed(seen["processor"]["cores"])),
-            "context": engine.CONTEXTS[-1] if good else SMALL_CONTEXT,
+            "context": max(
+                (
+                    size
+                    for size in engine.CONTEXTS
+                    if size <= min(most_context, engine.CONTEXTS[-1] if good else SMALL_CONTEXT)
+                ),
+                default=context_limits.MIN_WINDOW,
+            ),
         }
         size = hardware.machine_size(seen["processor"]["threads"], seen["memory"]["usable_gb"])
         shown = {
             "values": values or {},
             "proposed": proposed,
             "threads_most": most,
-            "contexts": list(engine.CONTEXTS),
+            "contexts": [size for size in engine.SIZES if size <= most_context],
+            "context_least": context_limits.MIN_WINDOW,
+            "context_most": most_context,
+            "context_memory": memory,
             "card": "" if "row" in tuning else tuning.get("words", ""),
             "own_threads": strata.is_one(self._engine_part(looks)),
             "machine": {"cpus": size["cpus"], "memory_gb": size["memory_mb"] // 1024},
@@ -834,9 +845,23 @@ class Setup:
         problems = []
         if not 1 <= values["threads"] <= most:
             problems.append(_problem("threads", f"1 to {most} on this PC."))
-        if values["context"] not in engine.CONTEXTS:
-            problems.append(_problem("context", "Choose one of the sizes offered."))
+        if not context_limits.MIN_WINDOW <= values["context"] <= most_context:
+            words = f"{context_limits.MIN_WINDOW:,} to {most_context:,} tokens with this model."
+            problems.append(_problem("context", words))
         return shown, problems, True
+
+    def _contexts(self, looks: dict) -> tuple[int, dict]:
+        """(the largest context of the chosen model, what one takes on this PC)."""
+        listed = model_files.LISTED_MOST, model_files.LISTED_TOKEN
+        if part := (model := self._model(looks)).get("part"):
+            (most, each), need = listed, model_files.need_of(part, self.out.tools.parts)
+        else:
+            try:
+                found = self._found(model["file"])
+                (most, each), need = model_files.context_of(found), found.need
+            except (Refused, model_files.NotAModel):
+                return listed[0], {}
+        return most, model_files.rooms(need, each, looks["hardware"])
 
     def _limits(self) -> list[dict]:
         """What the test of the user's own model file found that it cannot do."""

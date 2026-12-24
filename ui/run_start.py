@@ -8,16 +8,25 @@ can go on and the new one stands in the list.
 
 The page of a run ends when the page changes over, so this lives beside the pages (ui/managed.py),
 in a thread of its own. A stop of any kind that was asked for since the request, here or outside
-this program, ends it before the next step, and at the last one the start itself sees it."""
+this program, ends it before the next step, and at the last one the start itself sees it.
+
+The same way a run that works, or is the open one, goes into the trash: it is stopped, the page lets
+go of it and shows no run (harness/no_run.py), and then the registry puts it there.
+
+One of these is under way at a time, and it holds the runs it is about (`held`): the one that is
+made and started, the one that is stopped for it, and the one the page is leaving. What would move
+or delete one of them waits until it is over, because its folder, its draft or its archive is in use
+until then. Every other run is free meanwhile. Whoever moves a run does it under `still`, where
+nothing new can begin."""
 
 import threading
 import time
 from collections.abc import Callable
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from hashlib import sha256
 
-from harness import power
+from harness import no_run, power
 from harness.control import Control
 from harness.life_folder import harness_running
 from harness.run_disks import DiskError
@@ -26,21 +35,33 @@ from harness.run_prepare import PublishedRunError, _prepared_id
 from harness.run_removal import RemovalError
 from harness.run_selection import SelectionError
 
-from .life import Life, WindowError, stops_asked
+from .life import WAS_STOPPED, YOU_STOPPED, Life, WindowError, stops_asked
 from .run_host import ActivationError
-from .runs import BUSY, CHANGED, IN_TRASH, Entry, Plan, Refused, Runs
+from .runs import BUSY, CHANGED, IN_TRASH, OPEN_ALREADY, Entry, Plan, Refused, Runs
 
 STOP_SECONDS = 900.0
+END_SECONDS = 60.0
 LOOK_SECONDS = 0.5
 CHANGE_TRIES = 3
 CHECK, MAKE, STOP, CHANGE, START = "check", "make", "stop", "change", "start"
+TRASH = "trash"
+STARTS = "This run is being started."
+MOVES = "This run is being moved to Trash."
+_STARTS, _MOVES = "{} is being started.", "{} is being moved to Trash."
+_FOR = "This run is stopped and saved, because {} is being started."
 _TRY = "Press Start again. What is done already is not done again."
 
 
 class Failed(Exception):
-    def __init__(self, words: str, do: str = _TRY):
+    """`calm`: nothing broke, there is only something to do first."""
+
+    def __init__(self, words: str, do: str = _TRY, *, calm: bool = False):
         super().__init__(words)
-        self.do = do
+        self.do, self.calm = do, calm
+
+
+class CalledOff(Exception):
+    """A stop was asked for. No fault, and never shown as one."""
 
 
 @dataclass
@@ -55,6 +76,8 @@ class _Job:
     problem: dict | None = None
     changed: bool = False
     since: float = field(default_factory=time.time)
+    what: str = START
+    holds: dict[str, str] = field(default_factory=dict)
 
     def told(self) -> dict:
         names = list(self.steps)
@@ -72,23 +95,24 @@ class _Job:
                 for step, state in zip(names, states, strict=True)
             ],
             "problem": self.problem,
+            "what": self.what,
             "switched": self.changed,
             "since": self.since,
         }
 
 
-def _marks(runs: Runs) -> tuple:
+def _marks(runs: Runs) -> set:
     """The emergency stops in force, each as it was written: also one from outside this program."""
     found = []
-    for one in runs.registry.listed():
-        control = Control(one.folder / "data" / "control")
-        if (mark := control.emergency_mark()) is not None:
-            found.append((one.run.run_id, mark))
+    folders = [one.folder for one in runs.registry.listed()]
+    for folder in (*folders, runs.prepared / no_run.FOLDER):
+        if (mark := Control(folder / "data" / "control").emergency_mark()) is not None:
+            found.append((folder.name, mark))
     if root := runs.application.machine.root:
         with suppress(OSError):
             info = power.VmPaths.at(root).mark.stat()
             found.append((info.st_mtime_ns, info.st_size))
-    return tuple(found)
+    return set(found)
 
 
 class Starting:
@@ -101,6 +125,7 @@ class Starting:
         self._job: _Job | None = None
         self._thread: threading.Thread | None = None
         self._called_off = False
+        self._seen: tuple[int, set] | None = None
 
     @property
     def working(self) -> bool:
@@ -108,6 +133,35 @@ class Starting:
 
     def progress(self) -> dict | None:
         return self._job.told() if self._job else None
+
+    def held(self) -> dict[str, str]:
+        """The runs that what is under way is about, by the id each has now, and why it waits."""
+        job, found = self._job, {}
+        if job is not None and self.working:
+            for key, words in job.holds.items():
+                with suppress(Refused, SelectionError, DraftError):
+                    found[self._runs.find(key).id] = words
+        return found
+
+    def under_way(self) -> str:
+        """In one sentence, for the runs it is not about."""
+        return (_STARTS if self._job.what == START else _MOVES).format(self._job.name)
+
+    @contextmanager
+    def still(self):
+        """Nothing begins while this is held."""
+        with self._turn:
+            yield
+
+    def wait(self) -> None:
+        """Until nothing is under way."""
+        if thread := self._thread:
+            thread.join()
+
+    def forget(self, entry: Entry) -> None:
+        """What came of an earlier try with this run is no news any more. The caller is `still`."""
+        if not self.working and self._job and self._job.id == entry.id:
+            self._job = None
 
     def call_off(self) -> None:
         """Before the next step. The program is being closed, or everything is to be stopped."""
@@ -137,21 +191,53 @@ class Starting:
             if start and (why := runs.row(entry)["cannot"].get("start")):
                 raise Refused(409, why)
             if not start and shown:
-                raise Refused(409, "This run is open already.")
+                raise Refused(409, OPEN_ALREADY)
             works = runs.works(but=entry.id)
             if works and body["stop"] != works.id:
                 stops = {"id": works.id, "name": works.name}
                 raise Refused(409, f"{works.name} is stopped and saved first.", stops=stops)
-            steps = self._steps(entry, works, start)
-            self._called_off = False
-            self._job = _Job(entry.id, entry.name, steps)
+            job = _Job(entry.id, entry.name, self._steps(entry, works, start))
 
-            seen = stops_asked(), _marks(runs)
-            self._thread = threading.Thread(
-                target=self._work, args=(self._job, entry, works, start, seen), daemon=True
+            left = [runs.current()] if CHANGE in job.steps else []
+            left += [works.id] if works else []
+            job.holds = dict.fromkeys(left, _FOR.format(entry.name)) | {entry.id: STARTS}
+
+            self._seen = stops_asked(), _marks(runs)
+            return self._begin(
+                job,
+                {
+                    CHECK: lambda: self._check(entry),
+                    MAKE: lambda: self._make(job, entry),
+                    STOP: lambda: self._stop(works),
+                    CHANGE: lambda: self._change(job, entry),
+                    START: lambda: self._start(job, entry),
+                },
             )
-            self._thread.start()
-            return self._job.told()
+
+    def begin_trash(self, entry: Entry, *, stop: bool) -> dict:
+        """The caller is `still`, and has looked that the run may go. `stop`: it works, and its
+        owner said that it may be stopped."""
+        runs = self._runs
+        if self.working:
+            raise Refused(409, BUSY)
+        steps = {STOP: f"Stopping {entry.name}"} if stop else {}
+        if entry.id == runs.current():
+            steps[CHANGE] = f"Saving and closing {entry.name}"
+        job = _Job(entry.id, entry.name, steps | {TRASH: f"Moving {entry.name} to Trash"})
+        job.at, job.what, job.holds = next(iter(job.steps)), TRASH, {entry.id: MOVES}
+        self._seen = None
+        do = {
+            STOP: lambda: self._stop(entry),
+            CHANGE: lambda: self._close(job),
+            TRASH: lambda: runs.into_trash(entry.id),
+        }
+        return self._begin(job, do)
+
+    def _begin(self, job: _Job, do: dict[str, Callable]) -> dict:
+        self._called_off, self._job = False, job
+        self._thread = threading.Thread(target=self._work, args=(job, do), daemon=True)
+        self._thread.start()
+        return job.told()
 
     def _steps(self, entry: Entry, works: Entry | None, start: bool) -> dict[str, str]:
         """In their order. The disk for a new run's computer can only be made while no computer is
@@ -161,7 +247,10 @@ class Starting:
         stop = {STOP: f"Stopping {works.name}"} if works else {}
         first = stop and make and entry.kept.draft.values.machine
         steps |= stop | make if first else make | stop
-        if entry.id != self._runs.registry.current().run_id or entry.kept or entry.before:
+        current = self._runs.registry.current().run_id
+        if current == no_run.KEY:
+            steps[CHANGE] = f"Opening {entry.name}"
+        elif entry.id != current or entry.kept or entry.before:
             steps[CHANGE] = f"Saving the open run and changing to {entry.name}"
         if start:
             steps[START] = f"Starting {entry.name}"
@@ -169,41 +258,43 @@ class Starting:
 
 
 
-    def _work(self, job: _Job, entry: Entry, works, start: bool, seen: tuple) -> None:
-        self._seen = seen
+    def _work(self, job: _Job, do: dict[str, Callable]) -> None:
         try:
-            do = {
-                CHECK: lambda: self._check(entry),
-                MAKE: lambda: self._make(job, entry),
-                STOP: lambda: self._stop(works),
-                CHANGE: lambda: self._change(job, entry),
-                START: self._start,
-            }
             for step in job.steps:
-                self._still(step)
+                self._still()
                 job.at = step
                 do[step]()
             job.state = "done"
+        except CalledOff:
+            job.problem = {"words": self._by_whom(), "do": "", "calm": True}
+            job.state = "stopped"
         except Failed as error:
-            job.problem = {"words": str(error), "do": error.do}
+            job.problem = {"words": str(error), "do": error.do, "calm": error.calm}
             job.state = "failed"
         except Refused as error:
-            job.problem = {"words": str(error), "do": "Change it, then press Start again."}
+            again = "Change it, then press Start again." if job.what == START else ""
+            job.problem = {"words": str(error), "do": again, "calm": error.calm}
             job.state = "failed"
         except Exception as error:
             self._runs.page.note_fault(error)
-            job.problem = {"words": "This step could not be finished.", "do": _TRY}
+            again = _TRY if job.what == START else "Try again."
+            job.problem = {"words": "This step could not be finished.", "do": again, "calm": False}
             job.state = "failed"
 
     def _wanted(self) -> bool:
-        return not self._called_off and (stops_asked(), _marks(self._runs)) == self._seen
+        if self._called_off or self._seen is None:
+            return not self._called_off
+        asked, marks = self._seen
 
-    def _still(self, step: str) -> None:
+        return stops_asked() == asked and _marks(self._runs) <= marks
+
+    def _still(self) -> None:
         if not self._wanted():
-            raise Failed(
-                "A stop was asked for, so nothing more was started.",
-                "Press Start if you still want it.",
-            )
+            raise CalledOff
+
+    def _by_whom(self) -> str:
+        here = self._called_off or self._seen and stops_asked() != self._seen[0]
+        return YOU_STOPPED if here else WAS_STOPPED
 
     def _check(self, entry: Entry) -> None:
         runs = self._runs
@@ -211,14 +302,14 @@ class Starting:
             if why := runs.registry.changed(entry.id):
                 raise Failed(why, "Nothing was changed.")
             if why := runs.application.not_ready():
-                raise Failed(why, "Try again when that is done.")
+                raise Failed(why, "Try again when that is done.", calm=True)
             return
         plan = runs.fresh(runs.plan(entry))
         found = runs.problems(plan)
         if plan.values.machine and not found and (why := runs.no_room()):
             found = [why]
         if found:
-            raise Failed(" ".join(found), "Change it, then press Start again.")
+            raise Failed(" ".join(found), "Change it, then press Start again.", calm=True)
 
     def _make(self, job: _Job, entry: Entry) -> None:
         """The run in its folder and in the list. Looks first what an earlier try has left."""
@@ -282,7 +373,7 @@ class Starting:
         """The run's own stop, as its Stop button makes it, with its computer."""
         runs, page = self._runs, self._runs.page
         folder = works.listed.folder
-        if runs.works(but=self._job.id) is None:
+        if not runs.at_work(works):
             return
         other = None if page.life.folder == folder else self._life(folder)
         life = page.life if other is None else other
@@ -290,63 +381,87 @@ class Starting:
             life.power_stop(machine=True, wait=0, for_start=True)
             until = time.monotonic() + STOP_SECONDS
             while not (said := life.power_stop_progress())["done"]:
-                self._still(STOP)
+                self._still()
                 if time.monotonic() > until:
                     raise Failed(
                         f"{works.name} has not stopped yet.",
-                        "Wait until it has, then press Start again.",
+                        "Wait until it has, then try again.",
                     )
                 time.sleep(LOOK_SECONDS)
         except WindowError as error:
-            raise Failed(str(error)) from None
+            raise Failed(str(error), self._again()) from None
         finally:
             if other is not None:
                 other.close()
         if not said["ok"] or harness_running(folder / "data" / "harness.lock"):
             raise Failed(
                 f"{works.name} could not be stopped completely.",
-                "Press Stop there, then Start again.",
+                "Press Stop there, then try again.",
             )
+
+        launch = (getattr(life, "_start", None) or (None,))[0] if other is None else None
+        until = time.monotonic() + END_SECONDS
+        while launch is not None and launch.poll() is None and time.monotonic() < until:
+            self._still()
+            time.sleep(LOOK_SECONDS)
 
     def _change(self, job: _Job, entry: Entry) -> None:
         """The page changes over to the run, which saves the one that was open. What stood for a
         prepared run takes its place, and that one goes: it never did anything."""
         runs = self._runs
-        for left in reversed(range(CHANGE_TRIES)):
-            current = runs.registry.current()
-            if current.run_id == job.id:
-                break
-            host = runs._host()
-            left_page = host.active
-            try:
-                host.activate(left_page, current.run_id, current.version, job.id)
-            except ActivationError as error:
-                self._still(CHANGE)
-                if left == 0:
-                    raise Failed(str(error)) from None
-                time.sleep(LOOK_SECONDS)
-            else:
 
-                try:
-                    runs.same_internet(runs.find(job.id))
-                finally:
-                    with suppress(RuntimeError):
-                        self._retire(left_page)
+        self._show(job.id, lambda: runs.same_internet(runs.find(job.id)))
         job.changed = True
         runs.settle(runs.find(job.id))
 
-    def _start(self) -> None:
+    def _close(self, job: _Job) -> None:
+        """The page lets go of the open run, which is saved as at every change, and shows none."""
+        self._show(self._runs.registry.no_run())
+        job.changed = True
+        self._runs.replaced()
+
+    def _show(self, key: str, then: Callable[[], None] = lambda: None) -> None:
+        runs = self._runs
+        for left in reversed(range(CHANGE_TRIES)):
+            current = runs.registry.current()
+            if current.run_id == key:
+                return
+            host = runs._host()
+            left_page = host.active
+            try:
+                host.activate(left_page, current.run_id, current.version, key)
+            except ActivationError as error:
+                self._still()
+                if left == 0:
+                    raise Failed(str(error), self._again()) from None
+                time.sleep(LOOK_SECONDS)
+            else:
+                try:
+                    then()
+                finally:
+                    with suppress(RuntimeError):
+                        self._retire(left_page)
+
+    def _again(self) -> str:
+        return _TRY if self._job.what == START else "Move it to Trash again."
+
+    def _start(self, job: _Job, entry: Entry) -> None:
+
+        job.holds = {entry.id: STARTS}
         life = self._runs.page.life
         if harness_running(life.s.lock_path):
             return
         try:
             life.power_start(wait=0, wanted=self._wanted)
         except WindowError as error:
-            raise Failed(str(error)) from None
+            self._still()
+            raise Failed(str(error), calm=bool(error.more.get("calm"))) from None
         while not (said := life.power_start_progress())["done"]:
             if self._called_off:
-                return
+                raise CalledOff
             time.sleep(LOOK_SECONDS)
         if not said["ok"]:
+            if said.get("called_off"):
+                raise CalledOff
             words = said.get("plain") or "It is not confirmed that the run started."
             raise Failed(words, _TRY)

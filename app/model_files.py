@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from app import fetch, hardware
+from harness import context_limits, gguf
 from harness.fixture_targets import direct
 from harness.model_choices import label
 
@@ -48,9 +49,10 @@ SMALL_PACK_GB, PACK_GB = 20, 15.3
 PACK_BESIDE_GB, BESIDE_FOR_EACH_GB = 7.6, 0.26
 SPARE_GB, CACHE_GB = 1.5, 3.0
 CONTEXT = 128_000
+
+
+LISTED_MOST, LISTED_TOKEN = 1_048_576, 10_240
 _PIECE = re.compile(r"(.+)-(\d{5})(-of-(\d{5}))\.gguf", re.I)
-_PLAIN = {0: "B", 1: "b", 2: "H", 3: "h", 4: "I", 5: "i", 6: "f", 7: "?", 10: "Q", 11: "q", 12: "d"}
-_TEXT, _LIST = 8, 9
 _MOST_VALUES, _MOST_TENSORS, _MOST_DIMENSIONS = 100_000, 1_000_000, 8
 
 _FORMS = {0: (1, 4), 1: (1, 2), 2: (32, 18), 3: (32, 20), 6: (32, 22), 7: (32, 24), 8: (32, 34)}
@@ -89,54 +91,12 @@ class Found:
 
 
 
-@dataclass(frozen=True)
-class _Head:
-    values: dict
-    sizes: dict
-
-    def told(self, name: str, default=0):
-        """A figure that stands under the architecture's own name."""
-        value = self.values.get(f"{self.values.get('general.architecture')}.{name}")
-        return value if type(value) is int else default
-
-
-class _Reader:
-    def __init__(self, data):
-        self.data, self.at = data, 0
-
-    def take(self, form: str):
-        (value,) = struct.unpack_from(f"<{form}", self.data, self.at)
-        self.at += struct.calcsize(f"<{form}")
-        return value
-
-    def text(self) -> str:
-        size, start = self.take("Q"), self.at
-        if size > len(self.data) - start:
-            raise ValueError
-        self.at += size
-        return self.data[start : self.at].decode("utf-8", "replace")
-
-    def value(self, kind: int):
-        """Lists are passed over: none of them is needed."""
-        if kind == _TEXT:
-            return self.text()
-        if kind != _LIST:
-            return self.take(_PLAIN[kind])
-        inner, count = self.take("I"), self.take("Q")
-        if inner in _PLAIN:
-            self.at += struct.calcsize(f"<{_PLAIN[inner]}") * count
-            return None
-        for _ in range(count):
-            self.value(inner)
-        return None
-
-
 @lru_cache(maxsize=256)
-def _gguf(path: Path, _stamp: tuple) -> _Head:
+def _gguf(path: Path, _stamp: tuple) -> gguf.Head:
     with path.open("rb") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as data:
         if data[:4] != b"GGUF":
             raise NotAModel(f"{path.name} is no model. It only has the name of one.")
-        read = _Reader(data)
+        read = gguf.Reader(data)
         read.at = 8
         try:
             return _head(read, len(data))
@@ -144,7 +104,7 @@ def _gguf(path: Path, _stamp: tuple) -> _Head:
             raise NotAModel(f"{path.name} {HALF}") from None
 
 
-def _head(read: _Reader, whole: int) -> _Head:
+def _head(read: gguf.Reader, whole: int) -> gguf.Head:
     tensors, count = read.take("Q"), read.take("Q")
     if tensors > _MOST_TENSORS or count > _MOST_VALUES:
         raise ValueError
@@ -173,7 +133,7 @@ def _head(read: _Reader, whole: int) -> _Head:
         if start + at + held // block * size > whole:
             raise ValueError
         sizes[name] = end - at
-    return _Head(values, sizes)
+    return gguf.Head(values, sizes)
 
 
 
@@ -428,21 +388,48 @@ def _gguf_need(model: Path, vision: Path | None = None) -> Need:
     return Need(_gb(whole), pictures, context, round(card + CACHE_GB * split, 1), split)
 
 
-def _context_gb(head: _Head) -> float | None:
-    """The memory of a full context, one byte for each value, as the engine is told to keep it."""
-    layers, heads = head.told("block_count"), head.told("attention.head_count")
-    if not layers or not heads:
-        return None
-    layers //= max(head.told("full_attention_interval", 1), 1)
-    size = head.told("embedding_length") // heads
-    each = head.told("attention.key_length", size) + head.told("attention.value_length", size)
-    tokens = min(CONTEXT, head.told("context_length", CONTEXT))
-    return round(_gb(layers * head.told("attention.head_count_kv", heads) * each * tokens), 1)
+def _context_gb(head: gguf.Head, tokens: int = CONTEXT) -> float | None:
+    """The memory of a full context of this size, no larger than the model was made for."""
+    each = head.token_bytes()
+    return round(_gb(each * min(tokens, head.told("context_length", tokens))), 1) if each else None
 
 
-def holds(model: Path) -> int:
-    """The largest context that a GGUF was made for. 0: it does not say."""
-    return _gguf(model, stamp(model)).told("context_length")
+def context_of(found: Found) -> tuple[int, int]:
+    """(the largest context this model was made for, the bytes of each token of one). A file that
+    does not say how much it holds is taken for one of the usual size."""
+    if found.kind != "gguf":
+        return LISTED_MOST, LISTED_TOKEN
+    head = _gguf(found.files["model"], stamp(found.files["model"]))
+    return head.told("context_length") or context_limits.REFERENCE, head.token_bytes()
+
+
+def with_context(need: Need, each: int, tokens: int) -> Need:
+    """The same model with a context of this size, where that is larger than the figures are for."""
+    if tokens <= CONTEXT or not each:
+        return need
+    more = _gb(each * (tokens - CONTEXT))
+    beside = _gb(each * CONTEXT) if need.beside is None else need.beside
+    return need._replace(beside=round(beside + more, 1), card=round(need.card + more, 1))
+
+
+def rooms(need: Need, each: int, looks: dict) -> dict:
+    """What a context takes on this PC, for whoever chooses its size: `each` token in bytes, with
+    how many the memory is full (`room`), and with how many the graphics card (`card_room`). Advice
+    only, and nothing where it is not known."""
+    if not each:
+        return {}
+    found, card = fits(need, looks), hardware.best_card(looks["graphics"])
+    counted = 0 if need.beside is None else CONTEXT
+
+    def tokens(left: float, before: int) -> int:
+        return max(0, before + int(left * hardware.GB / each))
+
+    out = {"each": each}
+    if found["have_gb"] is not None and looks["graphics"] is not None:
+        out["room"] = tokens(found["have_gb"] - found["need_gb"], counted)
+        if card and card["memory_gb"] >= need.card:
+            out["card_room"] = tokens(card["memory_gb"] - need.card, CONTEXT)
+    return out
 
 
 def need_of(name: str, parts: dict) -> Need:

@@ -2,7 +2,13 @@
   "name": "Persistence Harness",
   "short": "Harness",
   "id": "PersistenceHarness",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "publisher": "Brice Hoehn",
-  "address": "https://github.com/bricehoehn/persistence-harness"
+  "address": "https://github.com/bricehoehn/persistence-harness",
+  "update_address": "https://github.com/bricehoehn/persistence-harness/releases/latest/download/update.json",
+  "update_keys": [
+    "srdYg7GVVERJ2HlpF2ZjhKPGwf5u6UJ9DOFXd4J+eqoCZH4l6XtCHrsbi1ftYSqZOe3OVCoyAAcikFuX1o72aoVY2bIIRqX8rm3WqYj3lvCsCRb2PwX3Rv6U5+ijjn/vptGG82Uf9mPizJzpHpuwmLsCTdhWAyBGHT1MvWH0yOVvf/V+MoRoluzTdMlKJqGaw4ZFQzs1PrHfQeEr4J+opqdpalDFJk757ZLPNB6rxOgWdE3vwWeyBxmEGZhBH+qYUZjS+YX6RfsrCHTFva8wu9fYlmkSdGS57sIqfb57xv15wh7Ot+H1trhQPWING5iCBNPchyxt0z8Jc2tVx+Fv8beoe54mA4ujtrRuQ6HeozkDZCb5ZudfQDTHr456R+sBCN7cGNc88amLz6L5NsQvHVsfK29UoDsBT3Ecs0SUdpPL9E6xvcRZWJyijqB/bXH4yQNQZiqXmdh6Hy8DJTycVlXCnHDa3IamM5dS8r0a/lID+v7zYR2a6TVQziPqQ+r1"
+  ],
+  "chatgpt_plan": true,
+  "claude_code": true
 }

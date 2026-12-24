@@ -51,6 +51,17 @@ NEXT_CONTEXT = "from_next_context"
 
 
 BEGUN_WITH = "begun_with"
+
+
+
+CONTEXT_RESIZE = "context_resize"
+_LEFT = ("ctx", "from", "swap", "names")
+
+_NEVER_LEFT_OUT = ("cloud_connection", "engine_sha256", "strata_sha256")
+NAMES_MODEL = (
+    *(*_NEVER_LEFT_OUT, "inference", "model", "server_url"),
+    *("server_program", "model_file", "vision_file", "lora_file"),
+)
 _SET_BY_FOLDER = ("data_dir", "world_dir", "opening_text")
 
 _RENAMED = {"display_timezone": "shown_timezone",
@@ -185,6 +196,7 @@ def life_settings(
     began = begun_with(
         folder / "data" / "life.db", locking=for_start and overrides.get("lock_settings", False)
     )
+    began = _with_change(began, began.pop(CONTEXT_RESIZE, None), overrides)
     overrides = _resolved_settings(overrides, began, for_start=for_start)
     try:
         s = Settings(data_dir=folder / "data", world_dir=folder / "world", **overrides)
@@ -238,6 +250,43 @@ def _resolved_settings(overrides: dict, began: dict, *, for_start: bool) -> dict
     return values
 
 
+def model_named(settings: dict, written) -> dict:
+    """Which model these settings name, as far as the settings file does (`written`: its names)."""
+    names = [name for name in NAMES_MODEL if name in _NEVER_LEFT_OUT or name in written]
+    return {name: str(settings.get(name) or "") for name in names}
+
+
+def _taken_up(change: Any, now: dict) -> bool:
+    """Whether the settings file has what the owner chose. Broken off before that was written, it is
+    as if it had not been asked for."""
+    if not isinstance(change, dict) or not isinstance(plan := change.get("plan"), dict):
+        return False
+    named = change.get("model") or {}
+    return plan.get("context_tokens") == now.get("context_tokens") and all(
+        str(now.get(name) or "") == value for name, value in named.items()
+    )
+
+
+def change_in_force(change: Any, now: dict) -> dict | None:
+    """What a run with these settings still has to take up of the owner's change: {"ctx", "from"}
+    and for another model "swap" and "names". One that was broken off leaves the one before it."""
+    if not isinstance(change, dict):
+        return None
+    if "plan" not in change:
+        return change
+    if not _taken_up(change, now):
+        return change.get("was")
+    return {name: change[name] for name in _LEFT if name in change}
+
+
+def _with_change(began: dict, change: Any, now: dict) -> dict:
+    """What the run began with, and the size or the model its owner has given it since."""
+    if not _taken_up(change, now):
+        return began
+    lock = {SETTINGS_LOCK: change[SETTINGS_LOCK]} if SETTINGS_LOCK in change else {}
+    return {**began, **change.get("begun", {}), "context_plan": change["plan"], **lock}
+
+
 def begun_with(db_path: Path, *, locking: bool = False) -> dict:
     """The values of the settings in EARLIER_DEFAULTS the life in this database began with
     (read only): as recorded at its first start; for a life that began before they were
@@ -259,7 +308,11 @@ def begun_with(db_path: Path, *, locking: bool = False) -> dict:
                     recorded = door_of_old(recorded)
                 except ValueError:
                     recorded = {k: v for k, v in recorded.items() if k not in OLD_DOOR_KEYS}
-                return {**EARLIER_DEFAULTS, **recorded}
+                resize = db.execute(
+                    "SELECT value FROM state WHERE key=?", (CONTEXT_RESIZE,)
+                ).fetchone()
+                pending = {CONTEXT_RESIZE: json.loads(resize[0])} if resize else {}
+                return {**EARLIER_DEFAULTS, **recorded, **pending}
             if locking:
                 _require_empty_archive(db)
             begun = db.execute("SELECT 1 FROM contexts LIMIT 1").fetchone() is not None
@@ -347,7 +400,7 @@ SETTINGS_LOCK = "settings_lock"
 
 FREE = frozenset((LONGEST_PAUSE, "machine_cpus", "machine_memory_mb"))
 
-_LOCKED_WHERE_ON = ("context_size_hidden", "contexts_unsaid")
+_LOCKED_WHERE_ON = ("context_size_hidden", "contexts_unsaid", "history_as_sent")
 _EXPERIMENT = (
     "lock_settings",
     "model",
@@ -461,6 +514,8 @@ def _locked_values(s: Settings) -> dict:
         values["opening_sha256"] = s.opening_sha256
     if s.engine_sha256:
         values["engine_sha256"] = s.engine_sha256
+    if s.cloud_connection:
+        values["cloud_connection"] = s.cloud_connection
     for key in (*_EXPERIMENT, *(key for key in _LOCKED_WHERE_ON if getattr(s, key))):
         value = getattr(s, key)
         if isinstance(value, float) and not math.isfinite(value):
@@ -548,6 +603,9 @@ def _record_settings(s: Settings, store: Any) -> dict | None:
         recorded = door_of_old(raw or {})
     except ValueError:
         recorded = {k: v for k, v in raw.items() if k not in OLD_DOOR_KEYS}
+    resize = store.get(CONTEXT_RESIZE)
+    sized = _taken_up(resize, vars(s))
+    recorded = _with_change(recorded, resize, vars(s))
 
 
 
@@ -562,7 +620,9 @@ def _record_settings(s: Settings, store: Any) -> dict | None:
     if raw is None and s.lock_settings:
         _require_empty_archive(store.db)
     missing.update(_settings_lock(s, recorded if raw is not None or begun else None))
-    if missing:
+    if sized:
+        store.set(CONTEXT_RESIZE, change_in_force(resize, vars(s)))
+    if missing or sized:
         store.set(BEGUN_WITH, {**recorded, **recordable(missing)})
     return recorded.get(SETTINGS_LOCK) or missing.get(SETTINGS_LOCK)
 

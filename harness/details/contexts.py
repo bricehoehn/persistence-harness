@@ -5,6 +5,7 @@ filled in from today's settings."""
 
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
 from bisect import bisect_right
@@ -15,6 +16,7 @@ from typing import Any
 from .. import archive as A
 from ..health import is_number
 from ..journal import BY_LAST_REPLY, BY_TOOL
+from ..model_takeup import MODELS
 from ..naming import KEPT, SAVED, UNSAID_LINES
 from ..stats import json_fields
 from ..text import marked
@@ -77,13 +79,14 @@ def page(db: sqlite3.Connection, *, before: int | None = None, limit: int = PAGE
         sizes = {} if "calls" in missing else _sizes(db, span)
         saved = {} if "journal" in missing else _saved(db, span, "state" not in missing)
         notes = None if "notes_versions" in missing else _notes(db, span)
-        contexts = []
+        contexts, models = [], [] if "state" in missing else _models(db)
         for row in rows:
             no = row["no"]
             entry = saved.get(no)
             contexts.append(
                 {
                     "no": no,
+                    "model": _model(models, no),
                     "started_ts": row["started_ts"],
                     "ended_ts": row["ended_ts"],
                     "first_item": row["first_item"] or _edge(db, no, "MIN"),
@@ -106,6 +109,21 @@ def page(db: sqlite3.Connection, *, before: int | None = None, limit: int = PAGE
         "unavailable": missing,
         **unplaced,
     }
+
+
+def _models(db: sqlite3.Connection) -> list[dict]:
+    """Which model was at work from which context on. Empty for a run that always had the same."""
+    row = db.execute("SELECT value FROM state WHERE key=?", (MODELS,)).fetchone()
+    try:
+        found = json.loads(row["value"]) if row else []
+        return [one for one in found if type(one["from"]) is int and type(one["name"]) is str]
+    except (ValueError, KeyError, TypeError):
+        return []
+
+
+def _model(models: list[dict], no: int) -> str | None:
+    """The owner's name for the model of this context, where the run has had more than one."""
+    return next((one["name"] for one in reversed(models) if one["from"] <= no), None)
 
 
 def handover(db: sqlite3.Connection, no: int) -> dict[str, Any] | None:

@@ -297,6 +297,22 @@ def write(folder: Path, engine: Engine, seen: dict, key: str = "") -> Path:
     return path
 
 
+def changed(folder: Path, engine: Engine, asks: dict, start: dict) -> tuple[Path, str]:
+    """(the file of the same engine with another size of its context, the hash of it). The yes that
+    was given for the one goes for the other: the same program with the same files. Whoever calls
+    this changes nothing but the size and what depends on it. EngineFileError: there is no yes."""
+    if start["program"] != engine.start["program"] or start["folder"] != engine.start["folder"]:
+        raise EngineFileError("Another program needs a yes of its own.")
+    yes = _yes(folder, engine.digest)
+    if "seen" not in yes:
+        raise EngineFileError(f"There is no yes for this engine on this PC. {AGAIN}")
+    new = _checked({"version": 1, "asks": asks, "start": start, "found": engine.found})
+    path = folder / f"{new.digest}.json"
+    if not (path.is_file() and _yes(folder, new.digest)):
+        path = write(folder, new, yes["seen"], yes.get("key", ""))
+    return path, new.digest
+
+
 def _yes(folder: Path, digest: str) -> dict:
     try:
         yes = json.loads(unprotect((folder / f"{digest}.yes").read_bytes()))

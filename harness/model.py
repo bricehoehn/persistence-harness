@@ -7,6 +7,7 @@ from typing import Callable, Optional, Protocol, Union
 
 THINKING = "thinking"
 TEXT = "text"
+KEPT = "provider_items"
 FOR_MESSAGE = "message"
 
 
@@ -56,6 +57,23 @@ class ModelFatal(Exception):
 
 class ModelUnavailable(Exception):
     """A passing failure (network, overload). The loop waits and tries again."""
+
+    wait_seconds = 0
+    began = False
+
+
+class NeedsOwner(Exception):
+    """Only the owner can change this (a key, credit, a limit), so the loop asks nothing more until
+    he has. `why`: which of them (cloud_failures). The text is for him. `facts`: what tells later
+    that it has changed."""
+
+    def __init__(self, why: str, words: str, facts: dict | None = None):
+        super().__init__(words)
+        self.why, self.facts = why, facts or {}
+
+
+class ModelDeclined(Exception):
+    """The provider ended this reply by its own rules. The same request may still get one."""
 
 
 class ModelClient(Protocol):

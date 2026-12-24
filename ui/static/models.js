@@ -30,10 +30,10 @@ function jobCard(row, act) {
 async function showModels(notice = "") {
   const said = el("div", { id: "models-said", role: "status", class: "answer", text: notice }), jobs = el("ul", { id: "model-jobs", class: "cards" }), list = el("ul", { id: "model-list", class: "cards" });
   const offers = el("section", { class: "part", hidden: true }), page = el("section", { id: "models-page", class: "wide-page" },
-    el("div", { class: "page-head" }, el("p", { class: "muted", text: "The models a new run can use." }), el("button", { id: "model-own", type: "button", text: "Add your own model", onclick: () => showModelFiles() })), said, jobs, list, offers);
+    el("div", { class: "page-head" }, el("p", { class: "muted", text: "The models a new run can use." }), el("span", { class: "card-actions" }, el("button", { id: "model-own", type: "button", text: "Add your own model", onclick: () => showModelFiles() }), el("button", { id: "model-cloud", type: "button", text: "Add a cloud model", onclick: () => showCloudAdd() }))), said, jobs, list, offers);
   let again = 0;
   const act = async (path, body, words = "") => {
-    try { const now = await post(`/api/models/${path}`, body, 60000); show(now); sayAt(said, [words, ...(now.stays || [])].filter(Boolean).join(" ")); }
+    try { const now = await post(path.startsWith("/") ? path : `/api/models/${path}`, body, 60000); show(now); sayAt(said, [words, ...(now.stays || [])].filter(Boolean).join(" ")); }
     catch (e) { sayAt(said, refusal(e), true); read(); }
   };
   async function remove(row) {
@@ -42,7 +42,7 @@ async function showModels(notice = "") {
     if (await askFirst(words, "Delete")) act("remove", { id: row.id, revision: row.revision }, `${row.name} is deleted.`);
   }
   // (the user's own files are not deleted here: the list follows them, and one of theirs that is gone leaves it)
-  const model = (row) => el("li", { class: "card" }, el("div", { class: "card-head" }, el("strong", { class: "card-name", text: row.name }),
+  const model = (row) => row.cloud ? cloudCard(row, act) : el("li", { class: "card" }, el("div", { class: "card-head" }, el("strong", { class: "card-name", text: row.name }),
     row.own.length > 0 && !row.own_away ? null : el("span", { class: "card-actions" }, el("button", { type: "button", text: "Delete", "aria-label": `Delete ${row.name}`, onclick: () => remove(row) }))),
   el("div", { class: "muted", text: [row.engine, row.context_tokens && `context ${thousands(row.context_tokens)}`, row.vision && "sees pictures", (row.bytes || row.own_bytes) && gb((row.bytes || 0) + (row.own_bytes || 0)), row.speed && `${num(Math.round(row.speed))} tok/s`].filter(Boolean).join(" · ") }),
   row.problem && el("div", { class: "problem", text: row.problem }), ...(row.limits || []).map((one) => el("div", { class: "notice", text: one.text })));
@@ -120,12 +120,12 @@ async function showReview(first, back = () => showModels()) {
       if (!now) body.replaceChildren();
     } finally { if (mine === looks) page.removeAttribute("aria-busy"); }
   }
-  const row = (name, control, more) => el("div", { class: "setting run-row" }, control ? el("label", { for: control.id, text: name }) : el("span", { text: name }), control || "", more);
+  const row = (name, control, more) => el("div", { class: "setting run-row" }, control ? el("label", { for: control.id, text: name }) : el("span", { text: name }), control || "", ...[more].flat().filter(Boolean));
   function show(review) {
     now = review;
     const at = document.activeElement?.id, name = el("input", { id: "model-name", type: "text", maxlength: 120, value: review.name, onchange: () => look({ name: name.value.trim() || undefined }) });
-    const size = el("select", { id: "model-context", onchange: () => look({ context: Number(size.value) }) }, ...review.context.choices.map((n) => el("option", { value: n, text: thousands(n) })));
-    size.value = String(review.context.value);
+    const { value, least, most, proposed: standard, memory } = review.context, wrong = el("div", { class: "row-said problem", role: "alert" });
+    const size = contextChoice("model-context", { value, least, most, standard }, (n) => look({ context: n }), (words) => { wrong.textContent = words; });
     const copy = review.copy?.possible && el("input", { id: "model-copy", type: "checkbox", role: "switch", onchange: () => look({ copy: copy.checked }) });
     if (copy) copy.checked = review.copy.on;
     const files = (review.files || []).map((file) => {
@@ -136,7 +136,7 @@ async function showReview(first, back = () => showModels()) {
       return el("tr", {}, el("th", { scope: "row", text: file.title }), el("td", { class: file.state === "lacks" && !file.may_lack ? "problem" : "" }, pick || (file.path ? el("span", { title: file.path, text: file.path.split(/[\\/]/).pop() }) : ""), el("div", { class: "small muted", text: state })));
     });
     const items = (review.items || []).filter((item) => item.bytes_left > 0), start = review.bytes_left ? `Download ${gb(review.bytes_left)} and add` : "Add";
-    body.replaceChildren(...[fitWords(review.fits), review.cannot && el("div", { class: "problem", text: review.cannot }), row("Name", name), row("Context size", size),
+    body.replaceChildren(...[fitWords(review.fits), review.cannot && el("div", { class: "problem", text: review.cannot }), row("Name", name), row("Context size", size, [contextNote(value, memory), wrong]),
       el("div", { class: "setting run-row" }, el("span", { class: "with-info" }, "Engine", infoButton("the engine", review.engine.why)), el("span", { class: "value", text: review.engine.title })),
       copy && row(`Copy the files into the program's folder (${gb(review.copy.bytes)})`, copy),
       files.length > 0 && el("section", { class: "part" }, el("h3", { text: "Files" }), el("table", { class: "facts-table" }, el("tbody", {}, ...files))),
@@ -150,6 +150,9 @@ async function showReview(first, back = () => showModels()) {
   async function add() {
     const button = body.querySelector("#model-add");
     if (!button || button.disabled || !now) return;
+    // (Enter in a field comes before the field is left: what stands in it is looked at first)
+    const typed = [["#model-name", now.name], ["#model-context", now.context.value]].map(([id, was]) => [body.querySelector(id), was]).find(([node, was]) => node && node.value.trim() !== String(was));
+    if (typed) return void typed[0].dispatchEvent(new Event("change", { bubbles: true }));
     button.disabled = true;
     try { await post("/api/models/add", { ...asked, key: now.key }, 60000); if (page.isConnected) await showModels(`${now.name} is being added. It goes on when you close this page.`); }
     catch (e) {

@@ -19,7 +19,7 @@ max_sleep_seconds = 3600
 [words]
 name = "A name for this run. It is only for you."
 opening = "These are the first words the model reads. They are a suggestion: change them, or write your own. They cannot be changed once the run has started."
-pause = "The longest the model may pause by itself before it goes on, from 1 minute to 24 hours."
+pause = "The longest the model may pause by itself before it goes on, from 1 minute to 87,599 hours, which is almost ten years."
 search = "Where the model searches. Wikipedia holds encyclopedia articles only, so searches find less than a general search engine would. The model can still open any web page. Whichever service you choose receives the words searched for."
 
 # The standard opening, whole and in this one place. Setup suggests it, and the library of prompts

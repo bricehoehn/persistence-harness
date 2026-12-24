@@ -66,7 +66,8 @@ class Defused(Counter):
 
 def to_openai_messages(system: list[dict], messages: list[dict], *, keep_thinking: bool = True,
                        defused: Optional[Defused] = None, line_role: str = "user",
-                       circling: Optional[Limits] = None) -> list[dict]:
+                       circling: Optional[Limits] = None,
+                       as_recorded: bool = False) -> list[dict]:
     """Turn the harness's own record of a context into chat messages.
 
     Thinking is passed back as `reasoning_content` (with `circling`, the
@@ -89,11 +90,14 @@ def to_openai_messages(system: list[dict], messages: list[dict], *, keep_thinkin
     A picture, with the line just before it that says what it is, always goes in a
     `user` message, in its place. (A pause's time line is the pause's result, in
     every arm.) Every string has its special tokens made harmless; `defused` counts
-    them."""
+    them. `as_recorded`: no string is changed, for a provider (cloud_forms) that keeps the marks
+    of its model apart from text by itself."""
     tally = defused if defused is not None else Defused()
     program = line_role == "program"
 
     def safe(text: str, role: str) -> str:
+        if as_recorded:
+            return text
         text, n = defuse_special_tokens(text)
         if n:
             tally[role] += n
@@ -312,6 +316,8 @@ def same_template(a: object, b: str) -> bool:
 
 
 class LocalModel:
+    chat_path = "/v1/chat/completions"
+
     def __init__(self, settings: Settings, *, http: Optional[httpx.Client] = None,
                  api_key: Optional[Callable[[], Optional[str]]] = None,
                  lora_facts: Optional[Callable[[], Optional[dict]]] = None):
@@ -702,11 +708,15 @@ class LocalModel:
             if isinstance(e, httpx.ReadTimeout) and not silence.heard:
                 raise ModelUnavailable(f"no part of the reply came within "
                                        f"{self.s.first_chunk_timeout_seconds:g} seconds") from e
-            raise ModelUnavailable(f"{type(e).__name__}: {e}") from e
+            raise ModelUnavailable(self._broke_off(e)) from e
         finally:
             silence.end()
         reply.seconds = round(time.monotonic() - started, 2)
         return reply
+
+    @staticmethod
+    def _broke_off(error: Exception) -> str:
+        return f"{type(error).__name__}: {error}"
 
     def _log_defused(self, defused: Defused) -> None:
         """A context only grows, so the count changes only when a new special token
@@ -737,10 +747,10 @@ class LocalModel:
 
 
         timeout = httpx.Timeout(self.s.first_chunk_timeout_seconds, connect=10.0)
-        with self.http.stream("POST", f"{self.url}/v1/chat/completions", json=body,
+        with self.http.stream("POST", f"{self.url}{self.chat_path}", json=body,
                               headers=self._headers(), timeout=timeout) as r:
             if r.status_code != 200:
-                self._raise_for(r.status_code, r.read().decode("utf-8", "replace"))
+                self._refused(r)
             for chunk in self._reply_events(r, silence.heard_now):
                 silence.watch(r)
                 if chunk.get(DONE):
@@ -905,6 +915,10 @@ class LocalModel:
         except (httpx.HTTPError, ValueError, RecursionError):
             return False
 
+    def _refused(self, response: httpx.Response) -> None:
+        """An answer other than a reply."""
+        self._raise_for(response.status_code, response.read().decode("utf-8", "replace"))
+
     @staticmethod
     def _raise_for(status: int, body: str) -> None:
         detail = body[:500]
@@ -968,10 +982,11 @@ def _cut(response: Optional[httpx.Response]) -> None:
 
 
 def _events(response: httpx.Response,
-            heard: Callable[[], None] = lambda: None) -> Iterator[dict]:
+            heard: Callable[[], None] = lambda: None,
+            adapt: Callable[[dict], dict] = lambda chunk: chunk) -> Iterator[dict]:
     """The streamed chunks, then {DONE: True} if the stream's end mark came.
     Anything that is not a JSON object is a broken stream. `heard` is told of
-    every line that arrives."""
+    every line that arrives. `adapt` makes a provider's own way of writing a chunk the plain one."""
     for line in response.iter_lines():
         heard()
         if not line.startswith("data:"):
@@ -986,6 +1001,7 @@ def _events(response: httpx.Response,
             raise ModelUnavailable(f"the reply stream could not be read: {e}") from e
         if not isinstance(chunk, dict):
             raise ModelUnavailable("the reply stream could not be read: a chunk was not an object")
+        chunk = adapt(chunk)
         if "error" in chunk:
             raise ModelUnavailable(f"the server reported an error mid-reply: {chunk['error']}")
         _check_chunk(chunk)

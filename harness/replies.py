@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 from . import archive as A
-from . import mailbox, wake
+from . import mailbox, model_takeup, wake
 from .actions import END_FIRST, END_FIRST_LAST, NOT_RUN_STOPPED, PAUSE_DEFERRED, PICTURE
 from .control import write_alert
 from .guard import ReplyWatcher, count_clause, stop_note, thinking_note
@@ -19,10 +19,12 @@ from .model import (
     FOR_MESSAGE,
     TEXT,
     THINKING,
+    ModelDeclined,
     ModelFatal,
     ModelReply,
     ModelRetired,
     ModelUnavailable,
+    NeedsOwner,
     Verdict,
 )
 from .naming import UNSAID_LINES, line_of, shorter, unsaid
@@ -132,7 +134,7 @@ class Replies:
         staged = self.s.handover == "staged"
         view = None
         if staged and recap:
-            tools = []
+            tools = self._last_tools(ctx)
         used = self._request_tokens(ctx, system, messages, tools)
         if staged:
             notice = (
@@ -158,18 +160,24 @@ class Replies:
                 ctx, system, messages, None if recount else used
             )
             if self.store.get("turnover_asked") == ctx:
-                recap, tools = True, []
+                recap, tools = True, self._last_tools(ctx)
 
         return messages, tools, used, recap, view
 
     def _prepare_turn(self, ctx):
         if self.stopping.is_set():
             raise StopRequested()
+        if done := model_takeup.before_request(self, ctx):
+            return done
+        if self.s.cloud and (waits := self._cloud_waits()):
+            return waits
         if self.server is not None and not self.server.running():
             failure = self._start_server()
             if failure:
                 if self.control.pc_in_use():
                     return self._stopped_for_pc()
+                if model_takeup.given_up(self, at_once=True):
+                    return "unavailable"
                 return self._unavailable(NOT_STARTED, failure)
         with self.store.tx():
 
@@ -253,6 +261,7 @@ class Replies:
         self.live.reply_begins()
         self._reply_cut_at_once = False
         self._reply_watcher = watcher
+        options = self._cloud_options(ctx, used) if self.s.cloud else {}
         sent = time.monotonic()
         if not self._no_new_reply():
 
@@ -275,6 +284,7 @@ class Replies:
                     max_tokens=room,
                     thinking_tokens=thinking_tokens,
                     watch=watcher,
+                    **options,
                 )
         except StopRequested:
             self.usage.drop(call_id)
@@ -289,6 +299,12 @@ class Replies:
         except ModelFatal as e:
             self.usage.drop(call_id)
             return self._rejected(ctx, str(e))
+        except NeedsOwner as e:
+            self.usage.drop(call_id)
+            return self._owner_needed(e)
+        except ModelDeclined:
+            self.usage.drop(call_id)
+            return self._declined()
         except ModelUnavailable as e:
             self.usage.drop(call_id)
             if self._cut_now:
@@ -298,11 +314,21 @@ class Replies:
 
 
                 return self._stopped_for_pc()
-            return self._unavailable(NO_ANSWER, str(e), ctx=ctx, request=[ctx, len(messages)])
+            if self.s.cloud and (broken := self._passing(e)):
+                return self._owner_needed(broken)
+            return self._unavailable(
+                NO_ANSWER,
+                str(e),
+                ctx=ctx,
+                request=[ctx, len(messages)],
+                least=e.wait_seconds,
+            )
         finally:
             self._reply_done()
 
         self._available_again(asked)
+        if self.s.cloud:
+            self._cloud_answered()
         self._first_reply_after_start(reply, watcher, sent)
         if reply.stopped and reply.stopped.kind == "hold":
             self._cut_reply(ctx, call_id, reply)
@@ -313,7 +339,7 @@ class Replies:
             return "model"
         if lost := self._beginning_lost(ctx, reply):
             self.usage.drop(call_id)
-            self._fatal("the model server is not usable", lost, told=CANNOT_RUN)
+            return self._fatal("the model server is not usable", lost, told=CANNOT_RUN)
         self._record_reply(
             ctx,
             call_id,
@@ -322,6 +348,13 @@ class Replies:
             _ReplyPlan((thinking_tokens, room), view, reach),
         )
         return "model"
+
+    def _cloud_options(self, ctx, used):
+        """What the client of a cloud model takes beside the rest: the size, for the most that the
+        request can cost, whose pictures are kept, and for a context's last reply that no tool may
+        be called."""
+        last = self.s.history_as_sent and self.store.get("turnover_asked") == ctx
+        return {"input_tokens": used, "context": ctx, **({"tool_choice": "none"} if last else {})}
 
     def _call_model(self, ctx: int) -> str:
         waiting = self._prepare_turn(ctx)
@@ -341,6 +374,8 @@ class Replies:
             )
         except ModelFatal as e:
             return self._fatal("the model server is not usable", str(e), told=CANNOT_RUN)
+        except NeedsOwner as e:
+            return self._owner_needed(e)
         except ModelUnavailable as e:
             if self.control.pc_in_use():
                 return self._stopped_for_pc()
@@ -457,14 +492,14 @@ class Replies:
         recap = self.store.get("turnover_asked") == ctx
         if used is None:
             messages = self._messages(ctx)
-            tools = [] if recap else self._request_tools(ctx)
+            tools = self._last_tools(ctx) if recap else self._request_tools(ctx)
             used = self._request_tokens(ctx, system, messages, tools)
 
             if not recap and self._final_by_size(used):
                 self._handover_request(ctx, used, False, self._request_estimated)
                 recap = True
                 messages = self._messages(ctx)
-                used = self._request_tokens(ctx, system, messages, [])
+                used = self._request_tokens(ctx, system, messages, self._last_tools(ctx))
         if not recap:
             return messages, used, None
         view = _FinalView()
@@ -480,7 +515,7 @@ class Replies:
                 if block.get("tool_use_id") in ends and block.get("content") == self._end_first():
                     view.corrected = block["tool_use_id"]
                     block["content"] = self._end_first(last=True)
-                    used = self._request_tokens(ctx, system, messages, [])
+                    used = self._request_tokens(ctx, system, messages, self._last_tools(ctx))
                     break
         messages, used = self._reserve_last_reply(ctx, system, messages, used, view)
         if self.s.alarm_item_fallback and used > self._final_input_limit():
@@ -526,7 +561,7 @@ class Replies:
         if not notices:
             return messages, used
         candidate = messages[:-1] + [{**messages[-1], "content": blocks}]
-        count = self._request_tokens(ctx, system, candidate, [])
+        count = self._request_tokens(ctx, system, candidate, self._last_tools(ctx))
         if self._request_estimated and view.compact and view.compact["omitted"]:
             count = max(count, self._result_estimate(ctx, blocks))
         if count >= used:
@@ -562,7 +597,7 @@ class Replies:
     def _reserve_last_reply(
         self, ctx: int, system: list, messages: list, used: int, view: _FinalView
     ) -> tuple[list, int]:
-        """Check the actual no-tools request including wrappers and supplementary lines.
+        """Check the actual last request including wrappers and supplementary lines.
         Only the pending results can shrink. Keep the recorded exchange and archive intact.
         """
         limit = self._final_input_limit()
@@ -577,8 +612,9 @@ class Replies:
             return messages, used
 
 
+
         best, size = messages, used
-        for pairs in (False, True):
+        for pairs in (False,) if self.s.history_as_sent else (False, True):
             skip = set(reduced) if pairs else set()
             kept = [b for b in reply["content"] if b.get("id") not in skip]
             results = [b for b in compact if b.get("tool_use_id") not in skip]
@@ -595,7 +631,7 @@ class Replies:
             at = sum(b["type"] == "tool_result" for b in results)
             results.insert(at, {"type": "text", "text": line})
             candidate = messages[:-2] + [{**reply, "content": kept}, {**answer, "content": results}]
-            count = self._request_tokens(ctx, system, candidate, [])
+            count = self._request_tokens(ctx, system, candidate, self._last_tools(ctx))
             if self._request_estimated and pairs:
                 count = max(count, self._result_estimate(ctx, results))
             if count < size:
@@ -687,7 +723,8 @@ class Replies:
         since. What the harness changes in what was sent before only makes it smaller. For engines
         whose reports were found to be whole (own_engine.FOUND)."""
         known = self.store.get("context_size")
-        if not known or known["ctx"] != ctx or not known["tokens"] or self._quiet_rollover():
+        joined = self._quiet_rollover() and not getattr(self.s, "history_as_sent", False)
+        if not known or known["ctx"] != ctx or not known["tokens"] or joined:
             return otherwise
         rest = messages[known["messages"] :]
         size = len(json.dumps(rest, ensure_ascii=False).encode())
@@ -698,6 +735,8 @@ class Replies:
         Within a context a request only grows, but for the last one, which offers no tools."""
         known = self.store.get("context_size") or {}
         told = (reply.usage or {}).get("input_tokens")
+        if getattr(self.s, "cloud", False):
+            return ""
         if not getattr(self.model, "reports_size", False) or known.get("ctx") != ctx or not told:
             return ""
         before = known.get("asked") or 0
@@ -953,7 +992,11 @@ class Replies:
             self.store.set("turnover_due", ctx)
         if cut_off and not recap:
 
-            self._system_item("a reply reached the room left in the context and was cut off")
+            self._system_item(
+                "a reply was cut off"
+                if self.s.cloud
+                else "a reply reached the room left in the context and was cut off"
+            )
             self._notice(
                 CUT_AT_SIZE.format(size=size)
                 if reach is not None
@@ -1045,6 +1088,8 @@ class Replies:
         again cannot change. The context is ended without a journal entry, the model is
         told why in the next one, the owner gets an alert, and the life goes on.
         Several contexts in a row ended this way stop the life."""
+        if model_takeup.given_up(self, at_once=True):
+            return "unavailable"
         streak = int(self.store.get("rejected_streak", 0)) + 1
         with self.store.tx():
             self.store.set("rejected", ctx)

@@ -1,8 +1,10 @@
 # Persistence Harness for Windows
 
-A program that runs an AI model on your own PC. The model keeps a memory of what
-it does and goes on by itself. You can write to it, watch it and stop it. If you
-wish, it gets a computer of its own inside your PC, with internet access.
+A program that lets an AI model go on by itself, with a memory of what it does. The
+model runs on your own PC. You can also use a cloud model, with a key of your own,
+with your ChatGPT plan or through your own Claude Code. You can write to it, watch
+it and stop it. If you wish, it gets a computer of its own inside your PC, with
+internet access.
 
 ![Live view: its thoughts, and a message that waits](app/docs/how-to/pictures/live-view.png)
 
@@ -21,10 +23,11 @@ wish, it gets a computer of its own inside your PC, with internet access.
 It depends on the model you choose.
 
 - **The program itself:** about 0.8 GB of memory.
-- **The model:** about as much as its file is big, shared between the graphics card
+- **A cloud model:** none on your PC. It costs money at its provider.
+- **A model on your PC:** about as much as its file is big, shared between the graphics card
   and the memory of the PC, plus some room for its context. A model with 1 billion
   parameters takes 1 to 2 GB. The models of the list take about 26 to 36 GB.
-- **Its own computer, if it has one:** the memory you give it, 1 to 16 GB.
+- **Its own computer, if it has one:** the memory you give it, at least 1 GB.
 
 Measured with a model of 35 billion parameters and a context of 128,000 tokens, on
 a PC with 64 GB of memory and an NVIDIA card with 12 GB: the card was full, and it
@@ -41,6 +44,14 @@ If a model is too big for your PC, the program says so before you add it.
 - Save a checkpoint at any time, and take the run back to it.
 - Switch its internet off and on.
 - Use the models of the list, or a model file of your own.
+- Use a cloud model of Claude, OpenAI, Google, xAI, DeepSeek, Mistral or OpenRouter, or
+  one at another address. With a key, a daily limit is on from the start.
+- Use your Claude plan through the Claude Code that you installed and signed in to.
+  Read [Help](app/docs/HOW-TO.md#how-do-i-use-my-claude-plan) first, also on Anthropic's rules.
+- Choose the model, the context size, and how much of your PC its own computer gets. You
+  can change all of them later, while the run is stopped.
+- See the time, tokens, messages and tools of a run in numbers and graphs, and compare
+  your runs.
 - Use it from your phone or another computer, through Tailscale.
 
 ![The page of a new run](app/docs/how-to/pictures/new-run.png)
@@ -77,13 +88,15 @@ there is not downloaded again. Answers to other questions are in
   That lowers the risk. It does not remove it.
 - There is a Stop button and an emergency stop. The emergency stop ends all runs
   that are working on the PC. Stopping cannot undo what was already done.
-- Your data stays on your PC, unencrypted. The program sends no usage statistics
-  to its author. See [privacy](app/docs/PRIVACY.md).
+- Your runs are kept on your PC, unencrypted. With a model on your PC the program
+  sends your messages and its thoughts to nobody. With a cloud model, all that the
+  model reads, thinks and does goes to its provider, who keeps it by its own rules.
+- The program sends no usage statistics to its author. See [privacy](app/docs/PRIVACY.md).
 
 ## Licence
 
-Apache License 2.0, free of charge. Copyright 2026 Brice Hoehn. Parts made by others keep their own licences:
-[third-party notices](app/docs/THIRD-PARTY.md).
+Apache License 2.0, free of charge. Copyright 2026 Brice Hoehn. Parts made by others
+keep their own licences: [third-party notices](app/docs/THIRD-PARTY.md).
 
 ## Not tried yet
 
@@ -91,16 +104,21 @@ It was tried on one PC, with Windows 11 and a 12 GB NVIDIA card. Among what nobo
 has tried:
 
 - other graphics cards, PCs without one, and smaller PCs
-- version 1.1.0 on a real phone
+- the program on a real phone
+- the cloud models, the ChatGPT plan and Claude Code with a real account. They were
+  tested with stand-ins on the PC only
 - the examples for engines and servers of your own
 
 A model file of your own (.gguf, with llama.cpp) was tried and worked.
 
 ## Updating
 
-The program does not look for new versions by itself. Download the newer installer
-from the [releases page](https://github.com/bricehoehn/persistence-harness/releases)
-and open it. Your runs, models and settings stay.
+The program looks for new versions here, tells you when there is one, and installs it
+when you click "Update now". Your runs, models and settings stay. You can switch the
+looking off under "Settings", "Application".
+
+Versions 1.0.0 and 1.1.0 do not look. For those, download the newer installer from the
+[releases page](https://github.com/bricehoehn/persistence-harness/releases) and open it.
 
 ## Help
 

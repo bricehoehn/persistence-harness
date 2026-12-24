@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from itertools import pairwise
 
 from . import archive as A
+from .model import KEPT
 from .text import fmt_ts_seconds
 from .tools import ToolResult
 
@@ -56,6 +57,7 @@ def _settled(
 ) -> Iterator[_Pause]:
     candidates = []
     for (seq, role, reply), (next_seq, next_role, answer) in pairwise(messages):
+        reply = [block for block in reply if block.get("type") != KEPT]
         if (
             role != "assistant"
             or next_role != "user"

@@ -94,6 +94,7 @@ async function start() {
   Device.around = keepReading;
   if (!Object.hasOwn(Device.saved, "notify") && store.get("notify", false)) Device.set({ notify: true });       // (it was kept for each run before)
   $("tab-screen").hidden = !hasScreen();
+  if (noRun()) { document.body.classList.add("no-run"); $("large").append(...noRunNodes()); }
   if (S.info.bookmarks) loadMarks().catch(() => {});       // (a bookmark's own editor and page say what is wrong)
   showView(place?.view || store.get("view", "stream"));
   setupFilters();
@@ -103,7 +104,7 @@ async function start() {
   setupComposer();
   takeOutgoing();
   showKept();
-  if (S.info.help) { followAsks(); setupDictation(); }
+  if (S.info.help) { followAsks(); setupDictation(); followCost(); }
   keepMessage();
   setupPc();
   const lastSeen = store.get("lastSeen", null);
@@ -217,6 +218,7 @@ async function start() {
   S.early?.();
   if (!hasRuns()) return;
   resumeStart().catch(() => {});                           // (the list of the runs says how it stands too)
+  if (noRun() && !place?.page) openDrawer("runs");
   if (first.status.awaiting_archive && !place?.page) showOpenRun();        // (never started: there is nothing else to see yet)
 }
 

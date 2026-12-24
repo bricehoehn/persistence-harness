@@ -50,10 +50,10 @@ STATE_HEADER = "X-Window-Access"
 
 PAGE_SCRIPTS = (
     "base", "flow", "notices", "navigation", "stream", "steps", "marks", "writing", "state", "screen",
-    "messages", "composer", "files", "dictation", "commands", "power", "history", "health", "storage", "access",
-    "automation", "qr", "remote", "settings", "approval", "checkpoints", "prompts",
-    "runs", "run", "internet", "templates", "models", "microphone",
-    "reload", "app",
+    "messages", "composer", "files", "dictation", "commands", "power", "history", "health", "statistics", "storage", "access",
+    "automation", "qr", "remote", "update", "settings", "approval", "checkpoints", "prompts",
+    "runs", "timefield", "run", "internet", "templates", "models", "cloud", "chatgpt", "claudecode",
+    "microphone", "reload", "app",
 )
 
 _FOR_VIEW = (
@@ -177,6 +177,7 @@ _FOR_OWNER = (
     "/api/run-trash",
     "/api/runs",
     "/api/runs/delete",
+    "/api/runs/model",
     "/api/runs/one",
     "/api/runs/restore",
     "/api/runs/save",
@@ -186,6 +187,8 @@ _FOR_OWNER = (
     "/api/screen",
     "/api/search",
     "/api/send",
+    "/api/statistics",
+    "/api/statistics/runs",
     "/api/stats",
     "/api/stop-work",
     "/api/storage",
@@ -814,7 +817,7 @@ class ViewPage:
         page = {
             "name": life.name,
             "now": status["now"],
-            "state": _STATES.get(status["state"], "Stopped"),
+            "state": "" if life.no_run else _STATES.get(status["state"], "Stopped"),
             "doing": _DOING.get(status["doing"]["what"]) if running else None,
             "context": {
                 "no": context["no"] or context["last"],

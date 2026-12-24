@@ -9,7 +9,8 @@ files and native engine arguments. The browser never supplies any of them.
 The host must verify binaries and model compatibility with the harness template.
 Managed llama.cpp profiles may set cpu_moe_layers and server_args, for the PC they were
 made on. Only the options of _ENGINE_ARGS are taken there. Left out, the program's defaults hold.
-External profiles may set max_output_tokens. engine_file and engine_sha256 name what setup found
+Cloud profiles name by cloud_connection what was set up for them on this PC (cloud), which has all
+the rest. External profiles may set max_output_tokens. engine_file and engine_sha256 name what setup found
 out about an engine of the owner's own (own_engine). Only setup, at this PC, makes such a file: a
 profile can choose a program that was agreed to there, never bring one.
 All capabilities and windows are host declarations. A server may never report the loaded size.
@@ -25,7 +26,7 @@ import re
 import tomllib
 from pathlib import Path
 
-from . import context_limits, endpoint, model_inspection, own_engine
+from . import cloud, context_limits, endpoint, model_inspection, own_engine
 from .config import Settings
 from .life_folder import LifeError, _settings_lock, _strata_digest, _toml
 from .run_library import _identity
@@ -51,6 +52,7 @@ _ENGINE_ARGS = {
     "-ts": r"[0-9.]{1,12}(?:,[0-9.]{1,12}){0,15}",
     "-ot": rf"{_PLACED}(?:,{_PLACED}){{0,511}}",
     "-fit": "off",
+    "-fitt": _NUMBER,
     "-ctk": "q8_0|f16",
     "-ctv": "q8_0|f16",
     "-b": _NUMBER,
@@ -118,11 +120,11 @@ def _engine_args(args, paths, context):
                 _identity(path, directory=flag == "--pack" and path.is_dir())
 
 
-def strata_sized(config: Path, context: int) -> tuple[Path, str]:
+def strata_sized(config: Path, context: int, most: int = STRATA_MOST) -> tuple[Path, str]:
     """(the same Strata settings for a context of another size, their sha256). How a pack was made
     ready has nothing to do with the size, so this is all that a run with another one needs. They
     stand beside the given ones and never change: a run is bound to their content."""
-    if type(context) is not int or not context_limits.MIN_WINDOW <= context <= STRATA_MOST:
+    if type(context) is not int or not context_limits.MIN_WINDOW <= context <= most:
         raise ModelChoiceError("Strata cannot be given a context of this size.")
     try:
         raw = config.read_bytes()
@@ -263,6 +265,17 @@ def _own_engine(row: dict) -> dict:
     return {"engine_file": path, "engine_sha256": digest, **engine.found.get("sampler", {})}
 
 
+def _cloud(row: dict) -> dict:
+    """The connection has everything. What the entry says of it beside has to be the same."""
+    if row.keys() - _COMMON - {"cloud_connection"}:
+        raise ValueError
+    values = cloud.profile(cloud.read(cloud.home(), row["cloud_connection"]))
+    if any(values[name] != row[name] for name in _COMMON - {"id", "name"}):
+        raise ValueError
+    del values["contexts_unsaid"]
+    return values
+
+
 def _settings(row: dict) -> dict:
     if not isinstance(row, dict) or type(row["context_tokens"]) is not int:
         raise ValueError
@@ -275,6 +288,8 @@ def _settings(row: dict) -> dict:
             raise ValueError
     if row["inference"] == "managed":
         return _managed(row)
+    if row["inference"] in ("cloud", "cloud-vision"):
+        return _cloud(row)
     if (
         row["inference"] not in ("openai", "openai-vision")
         or row.keys() - _COMMON - {"max_output_tokens"} - _ENGINE
@@ -317,7 +332,9 @@ def _profile(row: dict) -> tuple[dict, str]:
     values = _settings(row)
     handle, name = _label(row)
     settings = Settings(Path("data"), Path("world"), lock_settings=True, **values)
-    if settings.external_inference:
+    if settings.cloud:
+        cloud.check(settings)
+    elif settings.external_inference:
         endpoint.validate(settings)
     else:
         context_limits.check(settings)
@@ -334,6 +351,7 @@ def _profile(row: dict) -> tuple[dict, str]:
             "managed": not settings.external_inference,
             "vision": settings.supports_images,
             **({"strata": True} if settings.strata_config else {}),
+            **({"cloud": True} if settings.cloud else {}),
         },
         "context_tokens": settings.context_tokens,
         "context_verified": False,
@@ -366,6 +384,8 @@ class ModelChoices:
                     self._profiles[key] = (*_profile(row), row)
                 except FileNotFoundError as error:
                     self._problems[key] = Path(error.filename)
+                except cloud.ConnectionProblem:
+                    self._problems[key] = cloud.home() / f"{row.get('cloud_connection')}.json"
         except (KeyError, TypeError, ValueError, OverflowError, RuntimeError, OSError, LifeError):
             raise ModelChoiceError("Invalid host model catalog.") from None
 
@@ -393,6 +413,8 @@ class ModelChoices:
             if _template(values) != approved:
                 raise ValueError
             settings = Settings(Path("data"), Path("world"), **values)
+            if settings.cloud:
+                return model_inspection.result("model_unconfirmed")
             if settings.external_inference:
                 return model_inspection.external(settings)
             return model_inspection.files(settings)
@@ -416,5 +438,10 @@ class ModelChoices:
                         _own_engine(self._profiles[model_id][2])
                     except (OSError, ValueError):
                         raise ModelChoiceError("The engine's description has changed.") from None
+                if "cloud_connection" in self._profiles[model_id][2]:
+                    try:
+                        _cloud(self._profiles[model_id][2])
+                    except ValueError:
+                        raise ModelChoiceError("The model's connection is not there.") from None
                 return entry[1]
         raise ModelChoiceError("The model choice is missing or has changed.")

@@ -37,6 +37,7 @@ from typing import Callable, Optional
 from . import (
     approval_session,
     checkpoint_load,
+    cloud,
     describe,
     internet_switch,
     machine_start,
@@ -321,7 +322,11 @@ def _on_ctrl_c(h: Harness) -> Callable[[int, object], None]:
 
 def _check_start_settings(s: Settings) -> None:
     """Validate startup without making these checks a condition of stopping."""
-    if s.inference == "managed":
+    if s.cloud:
+        cloud.validate(s)
+    elif s.history_as_sent or s.cloud_connection:
+        raise ValueError("history_as_sent and cloud_connection are for cloud models only.")
+    elif s.inference == "managed":
         from .context_limits import check
 
         check(s)
@@ -371,6 +376,20 @@ def _check_port(server):
 
 
 def _connect_model(s, server, control, lock):
+    if s.cloud:
+        from .claude_code import kind
+        from .cloud_money import Money
+
+        connection = cloud.of(s)
+        model = kind(connection)(
+            s,
+            connection,
+            Money(cloud.home()),
+            key=lambda: cloud.key_of(connection),
+            held=control.pc_in_use,
+        )
+        lock.callback(model.http.close)
+        return model
     if s.external_inference:
         from .endpoint import EndpointModel
 
@@ -385,6 +404,18 @@ def _connect_model(s, server, control, lock):
         lock.callback(model.http.close)
         return model
     return LocalModel(s, api_key=lambda: server.api_key, lora_facts=lambda: server.lora_facts)
+
+
+def _connector(control, lock):
+    """How the loop gets the engine and the client of the model that a run had before (model_takeup)."""
+
+    def connect(s):
+        server = _managed_server(s)
+        if server is not None and s.strata_sha256:
+            server.locked_profile_digest = s.strata_sha256
+        return server, _connect_model(s, server, control, lock)
+
+    return connect
 
 
 def _start_arguments(parser, argv):
@@ -551,6 +582,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 switched=switched,
                 progress=console,
             )
+            h.connect = _connector(control, lock)
             try:
                 h.approvals = approval_session.attach(locator, args.life, s)
                 digest = _prepare_description(h, world)

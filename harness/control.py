@@ -141,6 +141,7 @@ class Control:
     def __init__(self, directory: Path):
         self.dir = Path(directory)
         self._pc_flag = self.dir / "pc-in-use"
+        self._go_on = self.dir / "go-on"
         self._stop_flag = self.dir / "stop"
         self._pending = self.dir / "stop-pending"
 
@@ -154,6 +155,15 @@ class Control:
             self._pc_flag.write_text("", encoding="utf-8")
         else:
             self._pc_flag.unlink(missing_ok=True)
+
+    def ask_go_on(self) -> None:
+        """The owner has seen to what a held run waits for (cloud_hold): it asks its model again."""
+        self.dir.mkdir(parents=True, exist_ok=True)
+        write_held(self._go_on, "")
+
+    def take_go_on(self) -> bool:
+        """Whether the owner said so since this was last looked at."""
+        return self._go_on.exists() and remove_held(self._go_on)
 
     def request_stop(self, at_once: bool = False) -> bool:
         """Ask the running harness to stop, as one Ctrl+C does (`at_once`: as two). The

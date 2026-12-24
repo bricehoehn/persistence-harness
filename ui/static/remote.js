@@ -230,7 +230,7 @@ function askNode(ask, answer) {
 }
 
 // That question stands on every open page of the owner, wherever he is in it. The program is asked while the page is
-// seen, which also tells it that this device needs no notification just then.
+// seen, which also tells it that this device needs no notification just then. The same answer says how a new version stands.
 const ASKS_MS = 3000;
 function followAsks() {
   const box = $("device-wants");
@@ -249,7 +249,7 @@ function followAsks() {
   }
   (async function look() {
     if (S.left) return;
-    if (!document.hidden && !S.shut) try { show((await api("/api/app/now", 10000)).asking); } catch (e) { if (e.status === 404) return; }
+    if (!document.hidden && !S.shut) try { const now = await api("/api/app/now", 10000); show(now.asking); showUpdate(now.update); } catch (e) { if (e.status === 404) return; }
     setTimeout(look, ASKS_MS);
   })();
 }
