@@ -93,7 +93,9 @@ def _of_the_desktop_app(local: Path) -> list[Path]:
         return numbers, path.stat().st_mtime
 
     with suppress(OSError):
-        return sorted(local.glob("Claude-Data/*/claude-code/*/*/claude.exe"), key=version)[::-1]
+        found = local.glob("Claude-Data/*/claude-code/*/*/claude.exe")
+        whole = [path for path in found if path.with_name(".verified").is_file()]
+        return sorted(whole, key=version)[::-1]
     return []
 
 
@@ -112,6 +114,17 @@ def find(named: str = "") -> Path:
             return Path(path)
     where = f" at {named}" if named else " on this PC"
     raise NotFound(f"Claude Code was not found{where}. Install it, or say where it is.")
+
+
+def find_for_a_run(named: str) -> Path:
+    """The one the user named when the model was added. When it is not there any more (some places
+    have a version in their name), the one that is found without."""
+    try:
+        return find(named)
+    except NotFound:
+        if not named:
+            raise
+        return find()
 
 
 def environment() -> dict:
@@ -400,7 +413,7 @@ class ClaudeCode(httpx.BaseTransport):
     def _arguments(self, more: list[str]) -> list[str]:
         ours = {"mcpServers": {SERVER: {"type": "sdk", "name": SERVER}}}
         return [
-            *(str(find(self.named)), "-p", "--verbose", "--include-partial-messages"),
+            *(str(find_for_a_run(self.named)), "-p", "--verbose", "--include-partial-messages"),
             *("--input-format", "stream-json", "--output-format", "stream-json"),
             *("--tools", "", "--strict-mcp-config", "--mcp-config", json.dumps(ours)),
             *("--allowedTools", f"mcp__{SERVER}", "--permission-mode", "default"),

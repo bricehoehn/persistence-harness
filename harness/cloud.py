@@ -208,11 +208,12 @@ def read(folder: Path, digest: str) -> Connection:
 
 
 def of(s: Settings) -> Connection:
-    """The run's connection, only from this PC's own folder."""
+    """The run's connection, only from this PC's own folder. The run may have a smaller context than
+    the model was added with."""
     connection = read(home(), s.cloud_connection)
     asks = connection.asks
-    told = (s.server_url, s.model, s.context_tokens, s.supports_images)
-    if told != (asks["url"], asks["model"], asks["context"], asks["vision"]):
+    told = (s.server_url, s.model, s.supports_images)
+    if told != (asks["url"], asks["model"], asks["vision"]) or s.context_tokens > asks["context"]:
         raise ConnectionProblem("The run's settings are not those its connection was set up with.")
     return connection
 

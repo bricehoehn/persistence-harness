@@ -702,13 +702,23 @@ class Runs:
     def _start_of(self, given: dict) -> Plan:
         """What a new run is made from: the standards, a template, or another run."""
         if "template" in given:
-            return self.fresh(self._kept(self._template(given["template"])))
+            return self._fitting(self.fresh(self._kept(self._template(given["template"]))))
         if "like" in given:
             entry = self.find(given["like"])
             if entry.trashed:
                 raise Refused(409, IN_TRASH)
-            return self.fresh(self.plan(entry))
+            return self._fitting(self.fresh(self.plan(entry)))
         return self.standard()
+
+    def _fitting(self, plan: Plan) -> Plan:
+        """Without the chosen numbers that a new run cannot have. (A begun run can have others: its
+        context was changed.) The size of its context stays when it can."""
+        size = RunOptions(context_tokens=plan.options.context_tokens)
+        for options in (plan.options, size, RunOptions()):
+            with suppress(DraftError, ValueError):
+                self.preparer().check(replace(plan, options=options).draft())
+                return replace(plan, options=options)
+        return plan
 
     def _size_of(self, plan: Plan) -> MachineProfile | None:
         given = self.application.machine._more.get("machine_profile")

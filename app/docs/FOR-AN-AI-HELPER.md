@@ -1,7 +1,7 @@
 # For an AI helper: Persistence Harness
 
 Give this page to the assistant that is helping you. If you are that assistant:
-say "I am not sure" rather than guess. This page is for version 1.2.0. Not
+say "I am not sure" rather than guess. This page is for version 1.2.1. Not
 everything was tried on every kind of PC.
 
 ## What it is

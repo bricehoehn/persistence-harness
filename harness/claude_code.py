@@ -110,7 +110,7 @@ class ClaudeCodeModel(CloudModel):
         """What this version of the program does with a request. It can bring itself up to date
         at any time, so this is looked at before each reply."""
         try:
-            path = claude_code_program.find(self.program.named)
+            path = claude_code_program.find_for_a_run(self.program.named)
             if self._known is None or self._known.which != claude_code_check.which(path):
                 self._known = claude_code_check.look(path)
         except NotFound as why:

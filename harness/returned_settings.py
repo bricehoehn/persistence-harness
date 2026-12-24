@@ -68,12 +68,16 @@ def _get(values: dict, name: str):
 
 
 def _model(values: dict) -> tuple:
-    """The same model has the same name and files of the same names, wherever they lie. One of a
-    provider also has the size of its context, which its connection was set up with."""
+    """The same model has the same name and files of the same names, wherever they lie."""
     files = (PureWindowsPath(_get(values, name)).name for name in _FILES)
     kind = bool(_get(values, "strata_config"))
-    size = _get(values, "context_tokens") if _get(values, "cloud_connection") else ""
-    return (*files, kind, _get(values, "inference"), _get(values, "model"), size)
+    return (*files, kind, _get(values, "inference"), _get(values, "model"))
+
+
+def _has_room(entry: dict, values: dict) -> bool:
+    """A model of a provider has no larger context than its connection was set up with."""
+    most, size = _get(entry, "context_tokens"), _get(values, "context_tokens")
+    return not _get(entry, "cloud_connection") or size <= most
 
 
 def _engine_of(values: dict) -> str:
@@ -92,6 +96,7 @@ def taken(text: str, profiles: list[dict], own: dict | None = None) -> tuple[str
     as they are there. NotUsed says why no run is made."""
     values = tomllib.loads(text)
     fits = [one for one in (*profiles, _of_place()) if _model(one) == _model(values)]
+    fits = [one for one in fits if _has_room(one, values)]
     if not fits:
         name = PureWindowsPath(str(values.get("model_file") or _get(values, "model"))).name
         raise NotUsed(

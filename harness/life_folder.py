@@ -125,6 +125,10 @@ def _settings_file(path: Path, *, direct: bool, for_start: bool = False) -> dict
     return values
 
 
+class OpeningTooLong(LifeError):
+    """The words are for the owner."""
+
+
 def _opening_digest(values: dict, for_start: bool) -> str:
     if "opening_sha256" not in values:
         return ""
@@ -392,7 +396,9 @@ def _load_opening(s: Settings) -> None:
 
     budget = start_ceiling(s, 0, 0)
     if budget["all"] + s.min_reply_tokens + len(raw) >= budget["usable"]:
-        raise LifeError("The saved opening exceeds the available context budget.")
+        raise OpeningTooLong(
+            "This prompt is too long for this context size. Shorten it, or choose a larger context."
+        )
 
 
 SETTINGS_LOCK = "settings_lock"
@@ -905,6 +911,8 @@ def _toml(value: Any) -> str:
         return repr(value)
     if isinstance(value, (list, tuple)):
         return "[" + ", ".join(_toml(v) for v in value) + "]"
+    if isinstance(value, dict):
+        return "{" + ", ".join(f"{key} = {_toml(one)}" for key, one in value.items()) + "}"
     text = str(value)
     if "'" not in text and "\n" not in text:
         return f"'{text}'"

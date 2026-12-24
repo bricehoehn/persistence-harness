@@ -1,8 +1,9 @@
 """When a cloud model may not be asked: until the time its provider named, or until the owner has
-changed what only the owner can. Nothing is sent meanwhile, the context stays as it is, and the
-model is told afterwards how long it was stopped, as after any stop. The owner ends either wait with
-"Try again" (Control.ask_go_on), another key or a start by hand. `waiting` is what a page shows of
-it. Part of `loop.Harness`, whose state it uses."""
+changed what only the owner can. What may also end by itself is asked again after a while (AGAIN).
+Nothing is sent meanwhile, the context stays as it is, and the model is told afterwards how long it
+was stopped, as after any stop. The owner ends either wait with "Try again" (Control.ask_go_on),
+another key or a start by hand. `waiting` is what a page shows of it. Part of `loop.Harness`, whose
+state it uses."""
 
 from __future__ import annotations
 
@@ -19,6 +20,9 @@ BROKEN = "cloud_broken"
 DECLINES = "cloud_declined"
 MOST_BROKEN, MOST_DECLINED = 3, 2
 STEP_SECONDS = 900
+ASKED_AGAIN = "cloud_asked_again"
+
+AGAIN = {cloud_failures.PLAN: 3600, cloud_failures.CLAUDE_CODE: 900}
 TELL_AFTER = 300
 TOLD = "The provider asks to wait until {until}. The run waits and asks its model nothing."
 
@@ -50,7 +54,10 @@ class CloudHold:
         self.control.take_go_on()
         self._model_checked = False
         self.live.state("model_down")
+        before = self.store.get(ASKED_AGAIN) or {}
+        same = before.get("why") == problem.why and before.get("words") == str(problem)
         with self.store.tx():
+            self.store.set(ASKED_AGAIN, None)
             self.store.set(BROKEN, 0)
             self.store.set(DECLINES, 0)
             self.store.set(
@@ -58,13 +65,16 @@ class CloudHold:
                 {
                     "why": problem.why,
                     "words": str(problem),
-                    "since": self.clock(),
+                    "since": before["since"] if same else self.clock(),
+                    "asked": self.clock(),
                     "key": cloud.key_mark(self.model.connection),
                     "facts": problem.facts,
                 },
             )
             self._outage_begins()
         self._log(f"held for the owner ({problem.why}): {problem}")
+        if same:
+            return "unavailable"
         write_alert(self.s.data_dir, f"The run waits and asks its model nothing. {problem}")
         self.report(f"the run waits: {problem}")
         return "unavailable"
@@ -124,7 +134,7 @@ class CloudHold:
 
     def _waits_forgotten(self) -> None:
         """Another model is at work now (model_takeup). Call inside a transaction."""
-        for name in (HOLD, NOT_BEFORE, WAIT, BROKEN, DECLINES):
+        for name in (HOLD, NOT_BEFORE, WAIT, BROKEN, DECLINES, ASKED_AGAIN):
             if self.store.get(name):
                 self.store.set(name, None)
 
@@ -139,6 +149,11 @@ class CloudHold:
     def _goes_on(self, hold: dict) -> bool:
         connection = self.model.connection
         if self.control.take_go_on() or cloud.key_mark(connection) != hold["key"]:
+            return True
+        if wait := AGAIN.get(hold["why"]):
+            if self.clock() < hold.get("asked", hold["since"]) + wait:
+                return False
+            self.store.set(ASKED_AGAIN, hold)
             return True
         if hold["why"] not in (cloud_money.LIMIT, cloud_money.PRICE):
             return False
@@ -169,5 +184,6 @@ class CloudHold:
         return "unavailable"
 
     def _cloud_answered(self) -> None:
+        self.store.set(ASKED_AGAIN, None)
         self.store.set(BROKEN, 0)
         self.store.set(DECLINES, 0)

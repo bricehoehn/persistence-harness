@@ -18,7 +18,14 @@ from . import context_limits, context_size, internet_switch
 from .config import MAIL_DELIVERIES, OLD_DOOR_KEYS, Settings, door_of_old
 from .draft_opening import saved_opening
 from .fixture_targets import direct
-from .life_folder import LIFE_FILE, OPENING_FILE, LifeError, _toml, target_settings
+from .life_folder import (
+    LIFE_FILE,
+    OPENING_FILE,
+    LifeError,
+    OpeningTooLong,
+    _toml,
+    target_settings,
+)
 from .model_choices import ModelChoiceError, ModelChoices, _template
 from .power import settled_stop
 from .run_disks import RUN_ID, DiskError, id_of, name_run
@@ -635,6 +642,8 @@ class RunPreparer:
             if published:
                 raise PublishedRunError(key) from None
             raise MachineRefused(str(error)) from None
+        except OpeningTooLong as error:
+            raise PreparationError(str(error)) from None
         except (
             OSError,
             RuntimeError,

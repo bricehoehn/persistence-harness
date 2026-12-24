@@ -57,7 +57,7 @@ HOST = "Host.exe"
 PE64 = 0x20B
 GUID = 16
 BESIDE = re.compile(r'__file__\)(?:\.resolve\(\))?\.with_name\("([^"]+)"\)')
-UNSIGNED = ("1.0.0", "1.1.0", "1.2.0")
+UNSIGNED = ("1.0.0", "1.1.0", "1.2.0", "1.2.1")
 
 
 class BuildError(Exception):

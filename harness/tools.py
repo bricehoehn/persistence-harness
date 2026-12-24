@@ -1071,7 +1071,8 @@ class ToolBox:
                 text,
                 ctx,
                 original=original,
-                require_count=second(self.s) and not bounded,
+
+                require_count=second(self.s) and not bounded and not self.s.cloud,
                 passages=passages,
             )
         except NoTokenCount:

@@ -2,7 +2,7 @@
   "name": "Persistence Harness",
   "short": "Harness",
   "id": "PersistenceHarness",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "publisher": "Brice Hoehn",
   "address": "https://github.com/bricehoehn/persistence-harness",
   "update_address": "https://github.com/bricehoehn/persistence-harness/releases/latest/download/update.json",
