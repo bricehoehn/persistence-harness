@@ -27,7 +27,7 @@ function claudePart({ said, box = false, changed = () => {} }) {
   function step(now) {
     const open = (text, more) => now.here ? button("claude-open", text, () => ask("open"), more) : lineBelow("Sign in at the PC itself. The window that opens is there.");
     if (!now.found) return [el("p", { text: now.place ? "Claude Code is not at this place." : "Claude Code was not found on this PC." }),
-      el("p", { class: "muted" }, "It is a free program of Anthropic. Using it needs a paid Claude plan or an account for the Claude API. The desktop application of Claude alone is not enough. ", linkOut("Get Claude Code from Anthropic", now.get)),
+      el("p", { class: "muted" }, "It is a free program of Anthropic. Using it needs a paid Claude plan or an account for the Claude API. The one in the desktop application of Claude is found too, once you have used Claude Code there. ", linkOut("Get Claude Code from Anthropic", now.get)),
       el("div", { class: "row" }, button("claude-look", "Look again", box ? null : look, { type: box ? "submit" : "button", class: "primary" })),
       box && now.here && el("details", { open: other || !!now.place, ontoggle: (e) => { other = e.currentTarget.open; } }, el("summary", { text: "It is at another place" }), cloudRow("Whole path of claude.exe", place, { id: place.id }))];
     if (!now.agreed) return [el("h4", { text: "Before the first use" }), ...now.notice.map((text) => el("p", { text })),

@@ -84,15 +84,29 @@ class NotFound(Exception):
     """There is no Claude Code on this PC, or it cannot be started. The words are for the owner."""
 
 
+def _of_the_desktop_app(local: Path) -> list[Path]:
+    """The copies that the desktop application of Claude keeps for itself, the newest first. Their
+    place changes with each update of it, so it is looked for anew each time."""
+
+    def version(path: Path) -> tuple:
+        numbers = tuple(int(n) for n in path.parts[-3].split(".") if n.isdecimal())
+        return numbers, path.stat().st_mtime
+
+    with suppress(OSError):
+        return sorted(local.glob("Claude-Data/*/claude-code/*/*/claude.exe"), key=version)[::-1]
+    return []
+
+
 def find(named: str = "") -> Path:
-    """The one the user named, else the one of Claude Code's own installer, of WinGet, of npm, or
-    on the path (which a program that was already open has as it was before). NotFound."""
+    """The one the user named, else the one of Claude Code's own installer, of WinGet, of npm, on
+    the path (which a program that was already open has as it was before), or of the desktop
+    application of Claude. NotFound."""
     home = Path.home()
     npm = Path(os.environ.get("APPDATA", home)) / "npm/node_modules/@anthropic-ai/claude-code"
     on_path = shutil.which("claude.exe" if os.name == "nt" else "claude")
     local = Path(os.environ.get("LOCALAPPDATA", home))
     places = [home / ".local/bin/claude.exe", local / "Microsoft/WinGet/Links/claude.exe"]
-    places += [npm / "bin/claude.exe", *([on_path] * bool(on_path))]
+    places += [npm / "bin/claude.exe", *([on_path] * bool(on_path)), *_of_the_desktop_app(local)]
     for path in [named] if named else places:
         if Path(path).name.lower() in ("claude.exe", "claude") and Path(path).is_file():
             return Path(path)

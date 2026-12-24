@@ -293,8 +293,8 @@ You can also disconnect the program in the settings of ChatGPT.
 
 With Claude Code. That is a program of Anthropic, the maker of Claude. You install it and
 sign in to it yourself. This program then starts it for the replies, unchanged as Anthropic
-made it. You need a paid Claude plan. The desktop application of Claude alone is not
-enough.
+made it. You need a paid Claude plan. If you have used Claude Code in the desktop
+application of Claude, that one is found too. The one that you install yourself comes first.
 
 **Read this first.** Anthropic's page says that you may sign in to its unchanged Claude
 Code with your own plan. It also says that makers of other programs should use API keys,
