@@ -278,7 +278,7 @@ function Working: String;
 var
   Locator, Service, List, One, Value: Variant;
   Folders: TStringList;
-  Windows, Name, Path, Line: String;
+  Windows, Name, Plain, Path, Line: String;
   Session, Its, Process: DWORD;
   I: Integer;
   Ours, Whole, Strict: Boolean;
@@ -312,8 +312,11 @@ begin
         if VarIsNull(Value) then Line := '' else Line := Value;
         { This program itself must be in the list, or the list is not whole. }
         if Process = OwnProcess then Whole := True;
-        { The uninstaller lies in the program folder; an update's setup file may lie in the data folder. }
-        if (Process = OwnProcess) or (Pos('unins', Name) = 1) or (Pos('{#SetupName}', Name) = 1) then Continue;
+        { The uninstaller lies in the program folder; an update's setup file lies in the data folder, and has
+          "-" for each blank of its name there, as on the page that it was downloaded from. }
+        Plain := Name;
+        StringChangeEx(Plain, '-', ' ', True);
+        if (Process = OwnProcess) or (Pos('unins', Name) = 1) or (Pos('{#StringChange(SetupName, "-", " ")}', Plain) = 1) then Continue;
         Name := Lowercase(Name);
         Ours := Within(Path, Folders);
         { Programs of Windows that work for us are known by what they were started with. }
