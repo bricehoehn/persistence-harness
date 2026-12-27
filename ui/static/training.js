@@ -45,11 +45,14 @@ async function trainingNodes() {
     shown.replaceChildren();
     sayAt(said, "");
   }
-  async function begin() {
+  function chosen() {
     const ends = which.value === "range" ? [first, last].map((n) => n.value === "" ? null : Number(n.value)) : [null, null];
+    return { first: ends[0], last: ends[1], every_model: model.value === "all", messages: mine.checked };
+  }
+  async function begin() {
     make.disabled = true;
     sayAt(said, "");
-    try { show((await post(`${TRAINING}/make`, { first: ends[0], last: ends[1], every_model: model.value === "all", messages: mine.checked }, 20000)).made); }
+    try { show((await post(`${TRAINING}/make`, chosen(), 20000)).made); }
     catch (e) { make.disabled = false; sayAt(said, e.refused ? e.message : "Not confirmed. Open this page again to see how it stands.", true); }
   }
   async function cancel() {
@@ -90,7 +93,8 @@ async function trainingNodes() {
     el("ul", {}, el("li", {}, el("strong", { text: "conversations.jsonl" }), ": each context as a conversation, with thinking, tool calls and results. These are far too long to train on directly. They are for review. Pictures are replaced by a short text."),
       el("li", {}, el("strong", { text: "fixes.jsonl" }), ": each step that failed and that a later step fixed, with the error, the thinking in between and the step that ran successfully."),
       el("li", {}, el("strong", { text: "README.txt" }), ": what each file is, the model, the date, your choices and the counts.")),
-    el("p", { text: "Private: it holds the text of this run. For you only, not for sharing." })];
+    el("p", { text: "Private: it holds the text of this run. For you only, not for sharing." }),
+    part("Lessons", () => lessonNodes(chosen))];
 }
 
 Object.assign(PANELS, { training: () => trainingNodes() });

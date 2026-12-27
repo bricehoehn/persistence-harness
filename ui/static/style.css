@@ -652,6 +652,10 @@ input[role="switch"]:disabled { opacity: .5; cursor: not-allowed; }
 summary { cursor: pointer; }
 a.button { color: inherit; text-decoration: none; }
 a.button.primary { color: var(--accent-text); }
+.lesson { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 8px 20px; }
+.lesson > div { display: grid; align-content: start; gap: 4px; min-width: 0; }
+.lesson pre { max-height: 180px; overflow: auto; padding: 8px; font-family: var(--mono); font-size: calc(13px * var(--read, 1)); border: 1px solid var(--line); border-radius: var(--round); }
+.lesson textarea { width: 100%; resize: vertical; }
 .refused { color: var(--danger); }
 .chart { display: block; width: 100%; height: 90px; margin-bottom: 4px; }
 .chart-title { font-size: calc(12px * var(--read, 1)); color: var(--muted); }
