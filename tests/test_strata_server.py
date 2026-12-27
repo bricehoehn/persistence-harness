@@ -1,12 +1,15 @@
 """Adding the model a server on this PC holds, and what cancelling a model leaves. No server, no
 graphics card and no model is needed: the server's answers are stand-ins."""
+import json
 import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import tomllib
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -40,8 +43,8 @@ class FromAServer(unittest.TestCase):
         self.data = Path(folder.name)
         (self.data / "storage").mkdir()
 
-    def models(self, strata, at_work=str):
-        out = servers.Outside(ask=strata.ask, holds=lambda *_: 131072, stop=lambda: None)
+    def models(self, strata, at_work=str, told=131072):
+        out = servers.Outside(ask=strata.ask, holds=lambda *_: told, stop=lambda: None)
         return models.Models(self.data, outside=models.Outside(at_work=at_work, servers=out))
 
     def add(self, of, **given):
@@ -105,6 +108,60 @@ class FromAServer(unittest.TestCase):
         now = self.add(self.models(Strata("a")), url="http://192.168.1.20:8080/v1", key="right")[2]
         self.assertEqual(now["state"], "done", now)
         self.assertEqual([row["server_url"] for row in self.listed()], ["http://192.168.1.20:8080/v1"])
+
+    def test_the_size_is_what_the_server_says_or_what_is_typed(self):
+        for told, typed, used in ((262144, None, 262144), (1000000, None, 262144), (100000, None, 100000), (None, None, 32768),
+                                  (1000000, 400000, 400000), (262144, 65536, 65536), (None, 200000, 200000)):
+            with self.subTest(told=told, typed=typed):
+                strata = Strata("a")
+                now = self.add(self.models(strata, told=told), key="right", context=typed)[2]
+                self.assertEqual((now["state"], strata.asked[-1][2]), ("done", used), now)
+                self.assertIn(f"{used:,}", now["text"])
+                self.assertEqual(self.listed()[-1]["context_tokens"], used)
+
+    def test_a_size_the_server_does_not_give_is_refused_before_the_test(self):
+        now = self.add(self.models(strata := Strata("a"), told=65536), key="right", context=131072)[2]
+        self.assertEqual(now["state"], "failed")
+        self.assertIn("65,536", now["text"])
+        self.assertEqual([one[1] for one in strata.asked], [""])
+        for wrong in (1000, 2**31, True, "65536", 65536.5):
+            with self.subTest(wrong):
+                self.assertEqual(self.add(self.models(strata), key="right", context=wrong)[0], 409)
+        self.assertEqual(self.listed(), [])
+
+
+class WhatAServerSays(unittest.TestCase):
+    """The size in /v1/models, under the names that servers give it."""
+
+    def said(self, **row):
+        class Answers(BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = json.dumps({"data": [{"id": "other", "context_length": 5}, {"id": "a", **row}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_):
+                pass
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), Answers) as server:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            try:
+                return servers.holds(f"http://127.0.0.1:{server.server_port}/v1", "a", "")
+            finally:
+                server.shutdown()
+
+    def test_each_name_is_read_and_what_is_loaded_goes_first(self):
+        self.assertEqual(self.said(max_model_len=262144, owned_by="omlx"), 262144)
+        self.assertEqual(self.said(context_length=100000), 100000)
+        self.assertEqual(self.said(max_model_len=262144, loaded_context_length=40000), 40000)
+        self.assertEqual(self.said(context_length=None, max_model_len=70000), 70000)
+
+    def test_nothing_usable_is_none(self):
+        for row in ({}, {"max_model_len": None}, {"max_model_len": "262144"}, {"max_model_len": 0}):
+            with self.subTest(row):
+                self.assertIsNone(self.said(**row))
 
 
 class WhatStays(unittest.TestCase):

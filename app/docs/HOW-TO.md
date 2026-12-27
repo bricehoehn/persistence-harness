@@ -225,7 +225,7 @@ match.
 
 ## How do I use a server on another PC, or another program than Strata?
 
-Any server that speaks the OpenAI chat form works, such as Basalt, LM Studio or vLLM.
+Any server that speaks the OpenAI chat form works, such as Basalt, LM Studio, oMLX or vLLM.
 The program only talks to it and never starts or ends it.
 
 1. Click "Run Management", "Models", then "Add by address".
@@ -233,7 +233,12 @@ The program only talks to it and never starts or ends it.
    On this PC: `http://127.0.0.1:8080/v1`. On another PC in your network:
    `http://192.168.1.20:8080/v1`, with that PC's number. The numbers of Tailscale work
    too. Names and addresses on the internet have to begin with `https://`.
-3. Click "Test and add". If the server has more than one model, choose one.
+3. Leave "Context size" empty to use what the server reports, up to 262,144. You can
+   type another size. The test fills the whole of it once, so a smaller one is faster.
+4. Click "Test and add". If the server has more than one model, choose one.
+
+A model that is in the list keeps its context size. To have another one, delete it there
+and add it again.
 
 The other PC has to let this one in: its server must listen on the network, not only on
 127.0.0.1, and its firewall must allow the port.
