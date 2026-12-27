@@ -227,6 +227,53 @@ class Fixes(Case):
                 self.export(first=self.run_.no)
                 self.assertEqual(len(self.fixes), 1)
 
+    WRITE = "cat > app.py <<'EOF'\nimport json\nprint({0})\nEOF\npython3 app.py"
+    PATCH = "python3 - <<'EOF'\ns = open('app.py').read()\nopen('app.py', 'w').write(s.replace('{0}', '1'))\nEOF\npython3 app.py"
+
+    def test_a_script_written_and_run_and_then_patched(self):
+        self.run_.context()
+        self.run_.step(self.WRITE.format("x"), 1, "NameError: name 'x' is not defined")
+        self.run_.step(self.PATCH.format("x"), 0, "1")
+        self.found()
+
+    def test_only_the_last_of_several_failures_is_paired(self):
+        self.run_.context()
+        self.run_.step(self.WRITE.format("x"), 1, "NameError: name 'x' is not defined")
+        self.run_.step(self.PATCH.format("x"), 1, "KeyError: 'y'")
+        self.run_.step(self.PATCH.format("y"), 0, "1")
+        self.assertIn("KeyError", self.found()["error"])
+
+    def test_another_script_with_the_same_input_is_no_fix(self):
+        self.run_.context()
+        self.run_.step("python3 one.py words.txt", 1, "TypeError")
+        self.run_.step("python3 game.py words.txt", 0, "ok")
+        self.found(0)
+
+    def test_the_repair_in_between_is_in_the_evidence(self):
+        self.run_.context()
+        self.run_.step("python3 app.py", 1, "NameError")
+        self.run_.step("ls /srv", 0, "a")
+        self.run_.step("sed -i s/a/b/ app.py", 0)
+        self.run_.step("python3 app.py 2>&1", 0, "ok")
+        self.assertEqual([c["arguments"]["command"] for c in self.found()["calls_between"]], ["sed -i s/a/b/ app.py"])
+
+    def test_an_exit_code_written_into_the_output(self):
+        self.run_.context()
+        self.run_.step('timeout 5 python3 app.py; echo "exit=$?"', 0, "working\nexit=124")
+        self.run_.step('timeout 50 python3 app.py; echo "exit=$?"', 0, "done\nexit=0")
+        self.assertEqual(self.found()["why_failed"], "exit code 124 (timed out)")
+
+    def test_a_passage_of_the_notes_that_was_not_there(self):
+        for error, many in (("that text is not in the file", 1), ("not saved: the token count was unavailable.", 0)):
+            with self.subTest(error):
+                self.run_.context()
+                (use,) = self.run_.reply(("notes_replace", {"old": "the ship leaves on monday morning", "new": "a"}))
+                self.run_.results((use, error, True))
+                (use,) = self.run_.reply(("notes_replace", {"old": "the ship leaves on Monday, morning", "new": "b, wholly another text"}))
+                self.run_.results((use, "saved: 1 line changed"))
+                self.export(first=self.run_.no)
+                self.assertEqual(len(self.fixes), many)
+
     def test_what_the_harness_or_an_outage_did_is_no_mistake(self):
         for text in ("[not run: permission not granted]", "shell failed: your machine could not be reached", training.INTERRUPTED):
             (use,) = self.run_.reply(("shell", {"command": "python a.py"}))
