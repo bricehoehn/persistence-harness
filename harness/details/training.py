@@ -304,7 +304,14 @@ _PARTED |= {"cargo", "go", "uv", "conda", "kubectl", "make", "poetry", "dotnet",
 _CHANGES = re.compile(
     r"(?<![0-9&])>{1,2}(?!&|\s*/dev/null)|\bsed\s+(?:-\w+\s+)*-\w*i|\b(?:tee|patch|mv|cp|rm|ln|chmod|chown|mkdir|"
     r"touch|unzip|tar|wget|install|add|apply|checkout|write|truncate|kill|pkill|systemctl)\b"
+    r"|\.write(?:_text|_bytes|lines)?\(|\bopen\([^()\n]*,\s*['\"][wax]"
 )
+_INTERPRETERS = {"python", "node", "bash", "sh", "perl", "ruby", "php", "deno", "bun", "Rscript"}
+# (a command that shows an exit code itself ends with 0)
+_SAYS_CODE = re.compile(r"""\becho\s+(?:-\w+\s+)?["']?([^"'\n;|&$]*)\$(?:\?|\{PIPESTATUS\[\d+\]\})""")
+_HARNESS = "not saved: "
+_NO_MISTAKE = ("the token count was unavailable", "the file changed before the edit", "could not be read. the file",
+               "stopped answering", "could not be reached", "could not be written")
 _TROUBLE = re.compile(
     r"Traceback \(most|\bError\b|\berror:|\bfatal:|\bFAILED\b|No such file|not found|[Pp]ermission denied|"
     r"[Cc]annot |Segmentation fault|panicked"
@@ -322,6 +329,7 @@ class _Command:
 
     programs: set[tuple[str, str]] = field(default_factory=set)
     files: set[str] = field(default_factory=set)
+    scripts: set[str] = field(default_factory=set)  # those it runs
     operands: list[str] = field(default_factory=list)
     last: str = ""
     masked: bool = False
@@ -365,12 +373,20 @@ def _read_command(text: str) -> _Command:
             continue
         main = at
         rest = [w.strip("'\"") for w in words[1:]]
+        if program == "cat" and any(w.startswith(">") for w in rest):
+            continue  # (it writes a file: what runs that file says what the command is about)
         part = ""
         if program == "python" and "-m" in rest[:3] and len(rest) > rest.index("-m") + 1:
             part = rest[rest.index("-m") + 1]
         elif program in _PARTED:
             part = next((w for w in rest if re.fullmatch(r"[a-z][\w:\-]*", w)), "")
         out.programs.add((program, part))
+        if program in _INTERPRETERS and not part:
+            first = next((w for w in rest if w == "-c" or not w.startswith("-") or w == "-"), "")
+            if _looks_like_a_file(first):
+                out.scripts.add(first)
+        elif "/" in words[0] and _looks_like_a_file(words[0]) and "." in program:
+            out.scripts.add(words[0])
         for word in rest:
             word = re.sub(r"^[0-9&]*[<>]+&?", "", word)
             out.help |= word in ("--help", "-h", "--version")
@@ -391,6 +407,11 @@ def _alike(a: str, b: str, missing: bool = False) -> bool:
     differ in their numbers alone are two things."""
     if a == b:
         return True
+    if a.count("\n") >= 4 and b.count("\n") >= 4:  # (scripts, by their lines)
+        if SequenceMatcher(None, a.splitlines(), b.splitlines(), autojunk=False).ratio() >= 0.6:
+            return True
+    if missing:
+        a, b = a.casefold(), b.casefold()
     least = 0.6
     if min(len(a), len(b)) <= 40 or (_looks_like_a_file(a) and _looks_like_a_file(b)):
         if _looks_like_a_file(a) and _looks_like_a_file(b):
@@ -410,16 +431,33 @@ def _why_failed(call: _Call, result: _Result) -> str | None:
     text = result.text
     if text.startswith(_NOT_ITS_OWN) or (result.is_error and _OUTAGE in text):
         return None
+    if text.startswith(_HARNESS) and any(words in text for words in _NO_MISTAKE):
+        return None
     if canonical(call.name) == "shell" and result.source == A.MACHINE and (head := _HEAD.match(text)):
         if head[2]:
             return f"stopped after {head[2]} seconds"
         code = int(head[1])
         if code == 0:
-            return "error" if result.is_error else None
+            if result.is_error:
+                return "error"
+            code = _shown_code(call, text)
+            programs = {name for name, _ in _read_command(_command_of(call)).programs}
+            if code == 0 or (code == 1 and programs & _ANSWERS):
+                return None
+            return f"exit code {code}" + (f" ({_KILLED[code]})" if code in _KILLED else "")
         if code == 1 and _read_command(str(call.input.get("command", ""))).last in _ANSWERS:
             return None
         return f"exit code {code}" + (f" ({_KILLED[code]})" if code in _KILLED else "")
     return "error" if result.is_error else None
+
+
+def _shown_code(call: _Call, text: str) -> int:
+    """The exit code other than 0 that the command wrote into its own output, or 0."""
+    for before in _SAYS_CODE.findall(_command_of(call)):
+        for code in re.findall(rf"(?:^|(?<=\n)|(?<=\s)){re.escape(before)}(\d{{1,3}})\b" if before else r"(?m)^(\d{1,3})$", text):
+            if int(code):
+                return int(code)
+    return 0
 
 
 def _ran(call: _Call, result: _Result) -> bool:
@@ -432,7 +470,9 @@ def _ran(call: _Call, result: _Result) -> bool:
     found = _HEAD.match(head) if result.source == A.MACHINE else None
     if not found or found[1] != "0" or any(words in head for words in _UNSURE):
         return False
-    command = _read_command(str(call.input.get("command", "")))
+    if _shown_code(call, result.text):
+        return False
+    command = _read_command(_command_of(call))
     return not command.behind and not (command.masked and _TROUBLE.search(result.text))
 
 
@@ -443,24 +483,50 @@ def _same_work(failed: _Call, error: str, later: _Call, between: list[tuple[_Cal
         return False
     if failed.input == later.input:
         # The same call again: only what was changed in between can have fixed it.
-        return tool == "shell" and any(
-            ran and canonical(c.name) == "shell" and _CHANGES.search(str(c.input.get("command", "")))
-            for c, ran in between
-        )
+        return tool == "shell" and any(ran and _changes(c) for c, ran in between)
     if tool in ("notes_add", "notes_replace"):
-        old, new = (json.dumps(c.input, ensure_ascii=False, sort_keys=True) for c in (failed, later))
-        return _alike(old, new)  # (each works on the one notes file)
+        # (each works on the one notes file: the same passage, or the same words for it)
+        return any(
+            type(old) is str and type(new := later.input.get(field)) is str and old and _alike(old, new, True)
+            for field, old in failed.input.items()
+        )
     if tool != "shell":
         return False
-    a, b = (_read_command(str(c.input.get("command", ""))) for c in (failed, later))
-    if not a.programs or not a.programs <= b.programs or (b.help and not a.help):
+    a, b = (_read_command(_command_of(c)) for c in (failed, later))
+    if b.help and not a.help:
         return False
-    if a.files & b.files:
+    if any(_same_script(x, y) for x in a.scripts for y in b.scripts):
+        return True
+    if not a.programs or not a.programs <= b.programs:
+        return False
+    # (two scripts that read the same file are not the same work)
+    if a.files & b.files and not a.programs & {(name, "") for name in _INTERPRETERS}:
         return True
     missing = bool(_MISSING.search(error))
     return all(any(_alike(x, y, missing) for y in b.operands) for x in a.operands) and all(
         any(_alike(x, y, missing) for x in a.operands) for y in b.operands
     )
+
+
+def _command_of(call: _Call) -> str:
+    return str(call.input.get("command", ""))
+
+
+def _changes(call: _Call) -> bool:
+    return canonical(call.name) == "shell" and bool(_CHANGES.search(_command_of(call)))
+
+
+def _same_script(a: str, b: str) -> bool:
+    """By name, unless both say where they are."""
+    a, b = PurePosixPath(a), PurePosixPath(b)
+    return a == b or (a.name == b.name and not (a.is_absolute() and b.is_absolute()))
+
+
+def _repairs(failed: _Call, between: list[tuple[_Call, bool]]) -> list[_Call]:
+    """The calls in between that changed what the failed one works on."""
+    command = _read_command(_command_of(failed))
+    names = {PurePosixPath(file).name for file in command.files | command.scripts}
+    return [c for c, ran in between if ran and _changes(c) and any(n in _command_of(c) for n in names)]
 
 
 def _fitted(text: str, most: int = LONGEST) -> str:
@@ -663,6 +729,13 @@ class _Export:
                     break
                 if works and later.input == failed.input:
                     break  # (it went well again by itself: nothing later fixed it)
+                # Another try that failed: it may have fixed this error and met the next one, and
+                # what works in the end is the answer to that last failure.
+                tried = None if works else found.results.get(later.id)
+                if tried and _why_failed(later, tried) and (
+                    later.input == failed.input or _same_work(failed, result.text, later, between)
+                ):
+                    break
                 between.append((later, works))
 
     def _fix(self, no, why, failure, later, found, between) -> dict:
@@ -673,7 +746,9 @@ class _Export:
             for item, text, stamp in found.thoughts
             if error.item < item < later.item and self.keeps(stamp)
         ]
-        same = failed.input == later.input
+        before = _repairs(failed, between)
+        if failed.input == later.input:
+            before = before or [c for c, _ in between]
         return {
             "context": no,
             "items": {
@@ -687,7 +762,7 @@ class _Export:
             "failed_call": _shown_call(failed),
             "error": self._result(failed, error),
             "thinking_between": "\n\n".join(thinking),
-            **({"calls_between": [_shown_call(c) for c, _ in between]} if same else {}),
+            **({"calls_between": [_shown_call(c) for c in before]} if before else {}),
             "working_call": _shown_call(later),
             "result": self._result(later, result),
             "outcome": RAN,
@@ -799,10 +874,10 @@ Counts
 {FIXES}
   One failed step on each line that a later step of the same context fixed: the numbers of the
   context and the archive items, the failed call, its error, the thinking in between, the working
-  call and its result. Where the working call is the same as the failed one, "calls_between" has
-  what was done in between. A result of more than {LONGEST:,} characters has its middle left out.
+  call and its result. "calls_between" has what was changed in between, where the working call
+  needed that. Of several failures in a row on the same thing only the last one is given. A result of more than {LONGEST:,} characters has its middle left out.
   A step counts as failed when its result was an error, its command ended with an exit code other than
-  0, or it was stopped after its time. It counts as fixed only if one of the next {WITHIN} calls clearly
+  0 or wrote such a code into its output, or it was stopped after its time. It counts as fixed only if one of the next {WITHIN} calls clearly
   works on the same file or command. Where that was not sure, it was left out.
   "{RAN}" means only that: the program ended without an error. It does not say that the answer was right.
 
