@@ -52,7 +52,7 @@ PAGE_SCRIPTS = (
     "base", "flow", "notices", "navigation", "stream", "steps", "marks", "writing", "state", "screen",
     "messages", "composer", "files", "dictation", "commands", "power", "history", "health", "statistics", "storage", "access",
     "automation", "qr", "remote", "update", "settings", "approval", "checkpoints", "prompts",
-    "runs", "timefield", "run", "internet", "templates", "models", "cloud", "chatgpt", "claudecode",
+    "runs", "timefield", "run", "internet", "training", "templates", "models", "cloud", "chatgpt", "claudecode",
     "microphone", "reload", "app",
 )
 
@@ -198,6 +198,10 @@ _FOR_OWNER = (
     "/api/templates/save",
     "/api/timeline",
     "/api/timeline/since",
+    "/api/training",
+    "/api/training/cancel",
+    "/api/training/download",
+    "/api/training/make",
 )
 ROUTES = {**dict.fromkeys(_FOR_VIEW, VIEW), **dict.fromkeys(_FOR_OWNER, OWNER)}
 
@@ -249,6 +253,8 @@ ACTIONS = {
     "/api/runs/trash": "Move run to the trash",
     "/api/send": "Send message",
     "/api/templates/delete": "Delete template",
+    "/api/training/download": "Download training data",
+    "/api/training/make": "Make training data",
 }
 
 SESSIONS = 40

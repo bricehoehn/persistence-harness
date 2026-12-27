@@ -25,6 +25,10 @@ Questions: https://github.com/bricehoehn/persistence-harness/issues
 - A record of the places the model's computer connected to: names, addresses,
   times and amounts of data, not the contents.
 - Checkpoints of a run, and daily backup copies.
+- Training data, if you make it: a file with the text of a run. It is kept as a temporary
+  file until you download it, at most 30 minutes, and then only where you saved it. Your
+  own messages are left out unless you include them, but the model's replies may quote
+  them. It is made at the PC only and is sent nowhere.
 - Settings, fault logs, and the data of the program window's browser part,
   including its crash files.
 - If you use remote access: which devices have access, the name and browser of
@@ -194,8 +198,9 @@ and privacy statement. You install it and sign in yourself.
   allowed by you, or give a code from you. The name of that other account is kept
   on this PC only.
 - A device you added can do everything you can do at the PC, also add and remove
-  other devices. If you lose one, remove it at the PC or on another device: it is
-  shut out at once. Remove it in Tailscale too.
+  other devices. Only training data cannot be made or downloaded from there. If you
+  lose one, remove it at the PC or on another device: it is shut out at once. Remove
+  it in Tailscale too.
 - If something else on your PC is already served at the ordinary address, the
   program uses a second one, and your browser sends the key of your device to
   that other thing too. The program says so before you switch on.
