@@ -52,6 +52,11 @@ def _direct(request, site: str) -> bool:
     )
 
 
+def at_this_pc(request) -> bool:
+    """Asked by the page itself in a browser of this PC, or by a click on its link."""
+    return _direct(request, "same-origin")
+
+
 def _switch_target(body: dict) -> str | DiscardTo:
     fields = {"current_id", "version", "target_id", "confirm"}
     if (

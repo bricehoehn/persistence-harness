@@ -94,6 +94,7 @@ from . import (
     runs,
     statistics,
     storage,
+    training,
 )
 from .life import Life, WindowError
 from .screen import ScreenUnavailable
@@ -200,6 +201,7 @@ OWNER_POST_LIMITS = {
     application.OFF: 256,
     application.OFF_PROGRESS: 256,
     ALLOW_ROUTE: 256,
+    **dict.fromkeys(training.WRITES, training.BODY_LIMIT),
     **dict.fromkeys(copies.WRITES, copies.BODY_LIMIT),
 }
 def _product() -> tuple[str, str]:
@@ -361,6 +363,7 @@ class WindowServer(ThreadingHTTPServer):
             raise ValueError("A managed viewer needs its own life object.")
         self._life = life
         self.backup_check = storage.BackupCheck(life)
+        self.training = training.Training(life)
         self._begun = False
         self.preparing: set[Handler] = set()
         self._faults: dict[str, float] = {}
@@ -743,6 +746,7 @@ class WindowServer(ThreadingHTTPServer):
         self.closing = True
         super().server_close()
         self._close_checkpoints()
+        self.training.close()
         self.access.close()
         if self.automation:
             self.automation.close()
@@ -1077,6 +1081,7 @@ class Handler(BaseHTTPRequestHandler):
             **dict.fromkeys(runs.READS, self._runs_request),
             **dict.fromkeys(statistics.READS, self._statistics),
             machine.ROUTE: self._machine_request,
+            **dict.fromkeys(training.READS, self._training_request),
         }
         return reads.get(path, self._get_api)(path, query)
 
@@ -1843,6 +1848,52 @@ class Handler(BaseHTTPRequestHandler):
             except OSError:
                 return
 
+    def _at_this_pc(self) -> bool:
+        """Whether the owner asks from the page at this PC. An added device may do nearly all that the
+        page at the PC may, so what is for the PC only is refused here."""
+        return (
+            self._known
+            and not self._view
+            and application.DEVICE_HEADER not in self.headers
+            and run_choices.at_this_pc(self)
+        )
+
+    def _training_request(self, path: str, given: dict) -> None:
+        """The run's own text as training data: only for the owner at this PC."""
+        if not self._at_this_pc():
+            return self._refuse(403, "Training data can only be made and downloaded at the PC.")
+        if not self.server.owner_run(self):
+            return self._refuse(404, "there is nothing here")
+        made = self.server.training
+        try:
+            if path == training.DOWNLOAD_ROUTE:
+                self._training_download(_Query(given).int("number", 0))
+                return self._note_action(path)
+            if path == training.ROUTE:
+                return self._json(made.look())
+            return self._json((made.make if path == training.MAKE_ROUTE else made.cancel)(given))
+        except WindowError as error:
+            return self._refuse(409, str(error))
+
+    def _training_download(self, number: int) -> None:
+        """A piece at a time. It is removed once all of it was handed on. One cut short stays for
+        another try."""
+        made, at = self.server.training, 0
+        size = made.size(number)
+        name = time.strftime("training-data-%Y-%m-%d-%H%M.zip")
+        self.close_connection = True
+        try:
+            self._head(
+                200, size, "application/zip", {"Content-Disposition": f'attachment; filename="{name}"'}
+            )
+            while self._serving() and (piece := made.piece(number, at, EXPORT_PIECE)):
+                self.wfile.write(piece)
+                at += len(piece)
+        except OSError:
+            return
+        if at == size:
+            made.downloaded(number)
+
     def _screen(self) -> None:
         life = self.server.life
         if life.screen is None:
@@ -1989,6 +2040,7 @@ class Handler(BaseHTTPRequestHandler):
                 ((application.OFF, application.OFF_PROGRESS), self._application_request),
                 (copies.WRITES, self._copies_request),
                 (runs.WRITES, self._runs_request),
+                (training.WRITES, self._training_request),
             ):
                 if url.path in writes:
                     return change(url.path, body)

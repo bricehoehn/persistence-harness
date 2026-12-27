@@ -187,6 +187,32 @@ counted on your PC from what was recorded. Replies that were cut off are not cou
 long run is counted for the first time when you open the page. That does not hold up the
 run.
 
+## How do I train the model on what it did?
+
+The program does not train. It makes files from a run, for training a LoRA of the same
+model in another program, such as Unsloth. This works at the PC only, not from another
+device. The run can go on meanwhile.
+
+1. Open "History", "Training data".
+2. Choose the contexts, and whether you want only replies of the model that answers now.
+3. Leave "Include my messages to the model" off, unless you want them in the files. The
+   AI's own replies may still quote them.
+4. Click "Count". You see how many contexts, replies, tool calls and fixed mistakes there
+   are.
+5. Click "Download training data".
+
+You get one .zip with three files:
+
+- **conversations.jsonl** has each context as a conversation. These are far too long to
+  train on directly. They are for review.
+- **fixes.jsonl** has each step that failed and that a later step fixed. "Ran successfully"
+  does not mean that the answer was right.
+- **README.txt** says what is in them.
+
+The files hold the text of the run, so keep them private. Nothing is uploaded. "Private
+export" in "Health", "Technical details", "Diagnostics" is something else: it holds times,
+counts and settings, and no text.
+
 ## How do I use another model?
 
 Click "Run Management", "Models".

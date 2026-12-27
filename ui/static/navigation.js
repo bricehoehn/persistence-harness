@@ -197,7 +197,7 @@ function setupSidebar() {
 const PLACES = {
   live: { title: "Live view", pages: {} },
   runs: { title: "Run Management", pages: { runs: "Runs", prompts: "Prompts", templates: "Templates", models: "Models" } },
-  history: { title: "History", pages: { timeline: "Timeline", notes: "Notes", journal: "Journal", bookmarks: "Bookmarks", egress: "Websites", alarms: "Alarms" } },
+  history: { title: "History", pages: { timeline: "Timeline", notes: "Notes", journal: "Journal", bookmarks: "Bookmarks", egress: "Websites", alarms: "Alarms", training: "Training data" } },
   health: { title: "Health", pages: { health: "Overview", alerts: "Alerts", load: "PC load", storage: "Storage", details: "Technical details" } },
   statistics: { title: "Statistics", pages: { statistics: "This run", compare: "All runs" } },
   settings: { title: "Settings", pages: { look: "Appearance", notices: "Notifications", devices: "Devices", dictation: "Dictation", folder: "Storage folder", program: "Application" } },
@@ -209,6 +209,8 @@ const OFFERED = {
   models: () => hasRuns(),
   bookmarks: () => !!S.info.bookmarks,
   egress: () => S.info.live && S.info.world === "vm",
+  // (only at the PC: the PC gives it to no other device)
+  training: () => !S.info.afar,
   compare: () => hasRuns(),
   folder: () => !!S.info.app,
   help: () => !!S.info.help,
@@ -357,6 +359,7 @@ const PAGE_INFO = {
   statistics: "Counted from what was recorded of the open run, in the time zone of this device. A run made from a copy counts what it took over too. Replies that were cut off are not counted.",
   compare: "Every run that was started and is not in the trash.",
   storage: "Sizes are the ones measured last while the run worked. Nothing is measured when this page is opened.",
+  training: "The text of this run as files. It is made and downloaded at this PC only, and the model is never told of it. It works while the run goes on.",
   egress: "Every connection made from the model's computer, and every refused attempt that names where it was going, newest first.",
   look: "For this device only. It is kept in this browser.",
   notices: "For this device only.",

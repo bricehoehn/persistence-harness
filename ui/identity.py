@@ -26,6 +26,8 @@ READS = frozenset(
         "/api/live",
         "/api/screen",
         "/api/private-export",
+        "/api/training",
+        "/api/training/download",
         "/api/automation",
         "/api/automation/checks",
         "/api/machine",

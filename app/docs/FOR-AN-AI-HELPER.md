@@ -40,7 +40,7 @@ model takes no memory of the PC.
 |---|---|
 | Live view | Messages and thoughts in one stream, "Screen", filter, search, "Save checkpoint", the box to write in |
 | Run Management | Runs, Prompts, Templates, Models |
-| History | Timeline, Notes, Journal, Bookmarks, Websites, Alarms |
+| History | Timeline, Notes, Journal, Bookmarks, Websites, Alarms, Training data (at the PC only) |
 | Health | Overview, Alerts, PC load, Storage, Technical details |
 | Statistics | This run, All runs |
 | Settings | Appearance, Notifications, Devices, Dictation, Storage folder, Application |
