@@ -57,7 +57,7 @@ function lessonCard(one, decided) {
 const judging = (counts) => el("details", { id: "lessons-help", open: !counts.approved && !counts.rejected }, el("summary", { text: "How do I judge a draft?" }),
   el("p", { text: "A draft is one practice question with its answer. What you approve, the model learns to answer that way. You need not read every line of the code:" }),
   el("ul", {}, el("li", {}, el("strong", { text: "Does the task make sense by itself?" }), " It should name what it is about, without \"the script from before\"."),
-    el("li", {}, el("strong", { text: "Does the answer match \"What worked\"?" }), " The commands or lines in it should be there as well. If something in it is not there, the model made it up."),
+    el("li", {}, el("strong", { text: "Does the answer match \"What worked\"?" }), " The commands or lines in it should be there as well. If something in it is not there, the model made it up. Cut what only reports a result, such as \"it prints 12\": the model cannot know that from the task."),
     el("li", {}, el("strong", { text: "Would it help in other work too?" }), " A general habit is worth more than a detail of one file.")),
   el("p", { text: "Not sure? Reject it. A wrong lesson does harm, a missing one does not. You can take back every decision here until you train." }));
 
