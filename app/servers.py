@@ -17,7 +17,8 @@ from app import first_run, setup_engine, system
 from harness import context_limits, endpoint, own_engine
 
 STRATA = "http://127.0.0.1:47831/v1"
-MOST_CONTEXT = 131_072  # more is not tested: the whole of it is filled once
+MOST_CONTEXT = 262_144  # more only when it is typed: the test fills the whole of it once
+SIZES = ("loaded_context_length", "context_length", "max_model_len")  # the last: vLLM and oMLX
 IDLE, WORKING, CHOOSE, FAILED, DONE = "idle", "working", "choose", "failed", "done"
 BUSY = "A test is still going on."
 NONE_LOADED = "The server holds no model now. Load one there, then press the button again."
@@ -27,17 +28,15 @@ class Refused(Exception):
     """The words are for the user."""
 
 
-def holds(url: str, model: str, key: str) -> int:
-    """The context the server says it gives this model, as far as it is used; the least without."""
-    said = None
+def holds(url: str, model: str, key: str) -> int | None:
+    """The context the server says it gives this model, or None."""
     with suppress(httpx.HTTPError, ValueError, AttributeError, TypeError, KeyError):
         heads = {"Authorization": f"Bearer {key}"} if key else {}
         with httpx.Client(trust_env=False, headers=heads, timeout=20) as client:
             rows = client.get(f"{endpoint.origin(url)}/v1/models").json()["data"]
         row = next(one for one in rows if one["id"] == model)
-        said = row.get("loaded_context_length") or row.get("context_length")
-    least = context_limits.MIN_WINDOW
-    return max(least, min(said, MOST_CONTEXT)) if type(said) is int else least
+        return next((row[name] for name in SIZES if type(row.get(name)) is int and row[name] > 0), None)
+    return None
 
 
 @dataclass
@@ -87,7 +86,8 @@ class Server:
         url = self._url or (known[0].asks["url"] if known else STRATA)
         return {**self._now, "url": url, "key": bool(self._key(url))}
 
-    def add(self, url: str, key: str = "", model: str = "") -> None:
+    def add(self, url: str, key: str = "", model: str = "", context: int | None = None) -> None:
+        """`context`: the size to test and use. None: what the server says, up to MOST_CONTEXT."""
         if not all(type(one) is str for one in (url, key, model)):
             raise ValueError
         try:
@@ -96,24 +96,27 @@ class Server:
             raise Refused(str(error)) from None
         if not re.fullmatch("[!-~]{0,500}", key):
             raise Refused("The key may hold only letters, digits and signs, without spaces.")
+        least, most = context_limits.MIN_WINDOW, context_limits.MAX_WINDOW
+        if context is not None and (type(context) is not int or not least <= context <= most):
+            raise Refused(f"The context size has to be a whole number, {least:,} or more.")
         with self._turn:
             if self.working():
                 raise Refused(BUSY)
             self._url, self._ends = url, False
             self._say(WORKING, "Asking the server for its model")
         key = key or self._key(url)
-        threading.Thread(target=self._work, args=(url, key, model), daemon=True).start()
+        threading.Thread(target=self._work, args=(url, key, model, context), daemon=True).start()
 
     def _say(self, state: str, text: str, models: list[str] | None = None) -> None:
         self._now = {"state": state, "text": text, "models": models or []}
 
-    def _work(self, url: str, key: str, model: str) -> None:
+    def _work(self, url: str, key: str, model: str, wanted: int | None) -> None:
         try:
-            self._try(url, key, model)
+            self._try(url, key, model, wanted)
         except Exception as error:
             self._say(FAILED, f"That did not work. ({type(error).__name__}: {error})")
 
-    def _try(self, url: str, key: str, model: str) -> None:
+    def _try(self, url: str, key: str, model: str, wanted: int | None) -> None:
         secret = (key,) if key else ()
         good, said, *_ = self._out.ask(url, "", None, False, *secret)
         models = said.splitlines() if good else []
@@ -124,7 +127,12 @@ class Server:
                 return self._say(CHOOSE, "Choose the model, then press the button again.", models)
             model = models[0]
         self._say(WORKING, f"Trying {model}: tools, thinking, pictures, context")
-        context = self._out.holds(url, model, key)
+        told = self._out.holds(url, model, key)
+        if wanted and told and wanted > told:
+            text = f"The server gives {model} a context of {told:,}, less than the {wanted:,} you typed."
+            return self._say(FAILED, f"{text} Type a smaller size, or raise it in the server.")
+        least = context_limits.MIN_WINDOW
+        context = wanted or max(least, min(told or least, MOST_CONTEXT))
         good, said, answer = self._out.ask(url, model, context, True, *secret)
         if self._ends:
             return self._say(FAILED, "The test was broken off.")
@@ -132,7 +140,12 @@ class Server:
             return self._say(FAILED, said)
         entry, name = self._list(answer, key)
         self._added(entry, [row for row in answer.get("rows", []) if row["state"] != "works"])
-        return self._say(DONE, f"{name} is in the list. Choose it on the page of a run.")
+        text = f"{name} is in the list, with a context of {answer['asks']['context']:,}."
+        if not wanted and told is None:
+            text += " The server does not say how much it holds. To use more, add it again and type the size."
+        elif not wanted and told > MOST_CONTEXT:
+            text += f" The server allows {told:,}. To use more, add it again and type the size."
+        return self._say(DONE, f"{text} Choose it on the page of a run.")
 
     def _list(self, answer: dict, key: str) -> tuple[str, str]:
         asks = answer["asks"]

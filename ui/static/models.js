@@ -85,10 +85,12 @@ async function showServerAdd() {
   const said = el("div", { id: "models-said", role: "status", class: "answer" });
   const url = el("input", { id: "server-url", type: "text", autocomplete: "off", spellcheck: "false" }), key = el("input", { id: "server-key", type: "password", autocomplete: "new-password", spellcheck: "false" });
   const model = el("select", { id: "server-model" }), models = cloudRow("Model", model, { under: lineBelow("The server names more than one.") });
+  const context = el("input", { id: "server-context", type: "number", class: "cloud-number", min: 32768, step: 1, placeholder: "Automatic" });
   const go = el("button", { id: "server-add", type: "submit", class: "primary", text: "Test and add" });
   const form = el("form", { id: "server-form", autocomplete: "off", onsubmit: (e) => { e.preventDefault(); add(); } },
     cloudRow("Address", url, { about: "Where the server answers: http://127.0.0.1:8080/v1 for one on this PC, http://192.168.1.20:8080/v1 for one on another PC in your network, https:// for one on the internet. The Strata app answers at http://127.0.0.1:47831/v1." }),
     cloudRow("Key", key, { about: "Only if the server asks for one. Windows keeps it for your account on this PC. It is not shown again." }), models,
+    cloudRow("Context size", context, { about: "How much the model has in view at once, in tokens. Left empty, it is what the server reports, up to 262,144. You can type another size, at most what the server allows. The test fills the whole of it once, so a smaller size is tested faster." }),
     el("div", { class: "row" }, go));
   const page = el("section", { id: "server-page", class: "wide-page" }, backButton("Models", () => showModels()), el("h3", { text: "Add a model by its address" }),
     el("p", { class: "muted", text: "For the Strata app and any other server that speaks the OpenAI chat form, on this PC, on another PC or online. Load the model there first. It is tested once, which can take some minutes, and then stands in the list. The harness only talks to the server: have the same model loaded there before you start its run. For a service that costs money use \"Add a cloud model\", which has a daily limit." }), form, said);
@@ -111,7 +113,7 @@ async function showServerAdd() {
   async function add() {
     if (go.disabled) return;
     go.disabled = true;
-    try { show(await post("/api/models/server", { url: url.value.trim(), key: key.value.trim(), model: models.hidden ? "" : model.value }, 20000)); key.value = ""; }
+    try { show(await post("/api/models/server", { url: url.value.trim(), key: key.value.trim(), model: models.hidden ? "" : model.value, context: context.value === "" ? null : Number(context.value) }, 20000)); key.value = ""; }
     catch (e) { sayAt(said, refusal(e), true); go.disabled = false; }
   }
   models.hidden = true;
