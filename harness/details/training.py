@@ -835,6 +835,28 @@ def write(
     return {**export.counts, "left_out": export.left_out}
 
 
+def fixes(
+    db: sqlite3.Connection,
+    options: Options,
+    *,
+    step: Callable[[int, int], None] = lambda _done, _of: None,
+) -> Iterator[dict]:
+    """Only the fixes, as `write` gives them, from one snapshot. `step` as there."""
+    with snapshot(db):
+        missing = missing_tables(db, (*_NEEDED, "stamps", "calls"))
+        if {*_NEEDED} & {*missing}:
+            raise LookupError(missing)
+        export = _Export(db, options, missing)
+        numbers = export.numbers()
+        for done, no in enumerate(numbers, 1):
+            step(done, len(numbers))
+            try:
+                found = list(export._fixes(no, _context(db, no)))
+            except _DAMAGED:
+                continue
+            yield from found
+
+
 def _line(value: dict) -> bytes:
     return json.dumps(value, ensure_ascii=False).encode("utf-8", "replace") + b"\n"
 

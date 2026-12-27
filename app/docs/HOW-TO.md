@@ -213,6 +213,24 @@ The files hold the text of the run, so keep them private. Nothing is uploaded. "
 export" in "Health", "Technical details", "Diagnostics" is something else: it holds times,
 counts and settings, and no text.
 
+### Lessons to approve
+
+On the same page, "Find lessons" asks the run's own model server to write a draft lesson
+from each fixed mistake: a task that stands by itself, and an answer. This works only
+while no run is live, and only with a server on this PC or in your own network that runs
+by itself. Starting a run stops it, and "Find lessons" goes on later where it was.
+
+1. Read each draft beside what it was made from: the failed call, its error, the call that
+   worked and its result.
+2. Change the task or the answer if you want, then approve or reject it. Nothing is
+   approved by itself.
+3. Click "Download approved lessons".
+
+You get one .zip with **messages.jsonl** for training and **held-out.jsonl**, about one
+lesson in ten, for testing afterwards. A lesson never changes from one file to the other.
+Drafts and your decisions are kept with the run, in a file of their own. The model is never
+shown them, and the daily backup does not hold them.
+
 ## How do I use another model?
 
 Click "Run Management", "Models".

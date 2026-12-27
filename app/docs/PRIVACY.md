@@ -29,6 +29,9 @@ Questions: https://github.com/bricehoehn/persistence-harness/issues
   file until you download it, at most 30 minutes, and then only where you saved it. Your
   own messages are left out unless you include them, but the model's replies may quote
   them. It is made at the PC only and is sent nowhere.
+- Lessons, if you let the model draft them: the drafts, what each was made from and your
+  decisions, in a file of the run. Each fixed mistake is sent to the model server of that
+  run, only on this PC or in your own network, and never to an online model.
 - Settings, fault logs, and the data of the program window's browser part,
   including its crash files.
 - If you use remote access: which devices have access, the name and browser of

@@ -52,6 +52,7 @@ from harness.owner_checkpoints import (
     CheckpointNeeded,
     CheckpointUnavailable,
 )
+from harness.lessons import LessonError, LessonsUnavailable
 from harness.owner_marks import MarkConflict, MarkError, MarksUnavailable
 from harness.prompt_library import PromptConflict, PromptError, PromptLibrary, PromptUnavailable
 from harness.run_draft import (
@@ -86,6 +87,7 @@ from . import (
     copies,
     identity,
     internet,
+    lessons,
     machine,
     message_files,
     prompts,
@@ -202,6 +204,7 @@ OWNER_POST_LIMITS = {
     application.OFF_PROGRESS: 256,
     ALLOW_ROUTE: 256,
     **dict.fromkeys(training.WRITES, training.BODY_LIMIT),
+    **dict.fromkeys(lessons.WRITES, lessons.BODY_LIMIT),
     **dict.fromkeys(copies.WRITES, copies.BODY_LIMIT),
 }
 def _product() -> tuple[str, str]:
@@ -364,6 +367,7 @@ class WindowServer(ThreadingHTTPServer):
         self._life = life
         self.backup_check = storage.BackupCheck(life)
         self.training = training.Training(life)
+        self.lessons = lessons.LessonFinding(life, self._run_locks, self._being_started)
         self._begun = False
         self.preparing: set[Handler] = set()
         self._faults: dict[str, float] = {}
@@ -714,6 +718,14 @@ class WindowServer(ThreadingHTTPServer):
             return binding[0]
         return None
 
+    def _run_locks(self) -> list[Path]:
+        """Of every run in the list, also of one that is not shown."""
+        found = self.runs.registry.listed() if self.runs else []
+        return [one.folder / "data" / "harness.lock" for one in found]
+
+    def _being_started(self) -> bool:
+        return bool(self.runs and self.runs.starting and self.runs.starting.working)
+
     def owner_run(self, request: Handler) -> bool:
         """For what the owner may write beside a run (bookmarks, the last backup check): only a
         run of the owner's, never a finished test life or a stand-in. No host set up is needed."""
@@ -747,6 +759,7 @@ class WindowServer(ThreadingHTTPServer):
         super().server_close()
         self._close_checkpoints()
         self.training.close()
+        self.lessons.close()
         self.access.close()
         if self.automation:
             self.automation.close()
@@ -1082,6 +1095,7 @@ class Handler(BaseHTTPRequestHandler):
             **dict.fromkeys(statistics.READS, self._statistics),
             machine.ROUTE: self._machine_request,
             **dict.fromkeys(training.READS, self._training_request),
+            **dict.fromkeys(lessons.READS, self._lessons_request),
         }
         return reads.get(path, self._get_api)(path, query)
 
@@ -1273,6 +1287,8 @@ class Handler(BaseHTTPRequestHandler):
                     raise runs.Refused(400, "Choose one run.")
                 given = {name: values[0] for name, values in body.items()}
                 return self._json(found.read(path, given))
+            if path == runs.START:
+                self.server.lessons.interrupt(lessons.STOPPED)
             return self._json(found.write(path, body), 202 if path == runs.START else 200)
         except runs.Refused as refused:
             return self._json(refused.answer, refused.status)
@@ -1875,6 +1891,34 @@ class Handler(BaseHTTPRequestHandler):
         except WindowError as error:
             return self._refuse(409, str(error))
 
+    def _lessons_request(self, path: str, given: dict) -> None:
+        """Drafting lessons from the run, and the owner's decisions: only for the owner at this PC."""
+        if not self._at_this_pc():
+            return self._refuse(403, "Lessons can only be made and downloaded at the PC.")
+        if not self.server.owner_run(self):
+            return self._refuse(404, "there is nothing here")
+        found = self.server.lessons
+        try:
+            if path == lessons.DOWNLOAD_ROUTE:
+                data, name = found.download(), time.strftime("lessons-%Y-%m-%d-%H%M.zip")
+                self._note_action(path)
+                named = {"Content-Disposition": f'attachment; filename="{name}"'}
+                return self._send(200, data, "application/zip", named)
+            if path == lessons.ROUTE:
+                return self._json(found.look())
+            if path == lessons.LIST_ROUTE:
+                return self._json(found.page(given))
+            does = {
+                lessons.FIND_ROUTE: found.find,
+                lessons.STOP_ROUTE: found.stop,
+                lessons.DECIDE_ROUTE: found.decide,
+            }
+            return self._json(does[path](given))
+        except LessonsUnavailable as error:
+            return self._refuse(503, str(error))
+        except (WindowError, LessonError) as error:
+            return self._refuse(409, str(error))
+
     def _training_download(self, number: int) -> None:
         """A piece at a time. It is removed once all of it was handed on. One cut short stays for
         another try."""
@@ -2041,6 +2085,7 @@ class Handler(BaseHTTPRequestHandler):
                 (copies.WRITES, self._copies_request),
                 (runs.WRITES, self._runs_request),
                 (training.WRITES, self._training_request),
+                (lessons.WRITES, self._lessons_request),
             ):
                 if url.path in writes:
                     return change(url.path, body)
@@ -2125,6 +2170,9 @@ class Handler(BaseHTTPRequestHandler):
             life = self.server.life
             if path == "/api/power/start":
                 runs.startable(self.server)
+            if path in ENDS_LESSONS:
+                wait = lessons.END_SECONDS if path == "/api/power/start" else 0
+                self.server.lessons.interrupt(lessons.STOPPED, wait)
             result = route(life, body)
             if path in identity.ALWAYS:
                 run_id = self.server.identity.known()
@@ -2343,6 +2391,10 @@ def _pc(life: Life, body: dict) -> dict:
     if not isinstance(body.get("on"), bool):
         raise WindowError("The PC switch needs an explicit on or off choice.")
     return life.set_pc(body["on"])
+
+
+# What starts or stops the model first ends the drafting of lessons, which uses the same server.
+ENDS_LESSONS = ("/api/power/start", "/api/power/stop", "/api/power/emergency", STOP_MODEL, "/api/pc")
 
 
 def _start(life: Life, _body: dict) -> dict:

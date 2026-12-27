@@ -18,13 +18,13 @@ def output(code, text=""):
 
 
 class Run:
-    def __init__(self, case):
+    def __init__(self, case, settings=""):
         folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         case.addCleanup(folder.cleanup)
         self.folder = Path(folder.name).resolve() / "run"
         (self.folder / "data").mkdir(parents=True)
         (self.folder / "world").mkdir()
-        (self.folder / "life.toml").write_text('lock_settings = true\ndoor = "none"\n', "utf-8")
+        (self.folder / "life.toml").write_text('lock_settings = true\ndoor = "none"\n' + settings, "utf-8")
         self.path = self.folder / "data" / "life.db"
         self.ts = 1_800_000_000.0
         self.store = Store(self.path, clock=self.clock)
