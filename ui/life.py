@@ -200,7 +200,7 @@ def start_output(output) -> list[str]:
     return harmless(text.replace("\r\n", "\n")).splitlines()[-START_LINES:]
 
 
-def start_command(script: Path, folder: Path, generation: str | None = None) -> str:
+def start_command(script: Path, folder: Path, generation: str | None = None):
     """The command line that runs `Start the model.cmd` for a life, as Explorer runs a .cmd file:
     cmd /s strips only the outer pair of quotes, so the script's path and the life's folder
     stay quoted whatever they hold (spaces, brackets, &)."""
@@ -210,6 +210,15 @@ def start_command(script: Path, folder: Path, generation: str | None = None) -> 
         if not re.fullmatch(rf"{count}\+(?:-|{count})", generation):
             raise WindowError("The stop counts could not be read, so the model was not started.")
         check = f' --window-generation "{generation}"'
+    if sys.platform != "win32":
+        command = [sys.executable, "-m", "harness.supervise", "--life", str(folder)]
+        if sys.platform == "darwin":
+            from harness import place
+            command = [sys.executable, "-m", "harness.startwindow", "--life", str(folder), "run",
+                       "--machine-folder-read", str(place.HERE.machine or "")]
+        if generation is not None:
+            command += ["--began-generation", generation]
+        return command
     return f'cmd.exe /d /s /c ""{script}" "{folder}"{check}"'
 
 
@@ -280,6 +289,11 @@ class _Emergency:
         return self.code
 
     def _recover(self):
+        if sys.platform != "win32":
+            command = [sys.executable, "-m", "harness.power", "--life", str(self.folder), "emergency"]
+            with suppress(OSError, ValueError):
+                self.fallback = launch(command)
+            return
         command = [
             "powershell",
             "-NoProfile",
@@ -1140,14 +1154,16 @@ class Life:
 
     def facts_now(self, running: bool, held: bool) -> dict:
         """The three facts, looked at now. QEMU's state is asked through the window's own
-        screen connection (view.sock), never the harness's or the scripts' socket; the model's internet
-        by the quick look (the proxy recorded for the model's machine, then anything of the model's machine's
-        Python listening)."""
+        screen connection (view.sock), never the harness's or the scripts' socket.
+        Windows has a dedicated proxy Python, so its quick listener check suffices.
+        On macOS the viewer shares Python with the proxy. Use the full process
+        and tunnel check to distinguish the viewer's listeners from the proxy."""
         def ask(vm):
             if self.screen is None:
                 return None, "the window has no connection to the model's machine"
             return self.screen.machine_status()
-        facts = stopfacts.gather(self.s, thorough=False, lock=running, held=held, ask=ask)
+        facts = stopfacts.gather(self.s, thorough=(sys.platform == "darwin"),
+                                 lock=running, held=held, ask=ask)
         return {**facts.as_dict(), "all_stopped": facts.all_stopped}
 
     def _power(self) -> dict:

@@ -159,6 +159,8 @@ LIFE_MARK_GIVE_UP_SECONDS = 10.0
 PENDING_MARK = "life-mark-pending.json"
 MACHINE_STOP_SECONDS = 240
 PYTHON_PROGRAMS = ("python.exe", "pythonw.exe", "python", "python3")
+if sys.platform == "darwin":
+    PYTHON_PROGRAMS = (os.path.realpath(sys.executable),)
 TUNNEL_MARK = "127.0.0.1:3128:127.0.0.1:"
 
 
@@ -208,8 +210,12 @@ def _who(k32, handle) -> Optional[tuple[int, str]]:
 def identity(pid: int) -> Optional[tuple[int, str]]:
     """A running process's creation time (a number) and program file, or None
     (not running, not to be looked at, or not on Windows)."""
-    if sys.platform != "win32" or not pid:
+    if not pid:
         return None
+    if sys.platform != "win32":
+        from .unix_runtime import identity as unix_identity
+
+        return unix_identity(pid)
     k32 = _kernel32()
     handle = k32.OpenProcess(_QUERY_LIMITED, False, int(pid))
     if not handle:
@@ -248,8 +254,12 @@ def end_process(pid: int, created: Optional[int], programs: Sequence[object],
     both the check and the end, so an id taken over by another process in between
     can never be ended. Returns "ended", "gone" (not running), "not ours", or a
     plain line saying why it could not be ended."""
-    if sys.platform != "win32" or not created:
+    if not created:
         return "not ours"
+    if sys.platform != "win32":
+        from .unix_runtime import end_process as unix_end
+
+        return unix_end(pid, created, programs, wait)
     k32 = _kernel32()
     handle = k32.OpenProcess(_TERMINATE | _QUERY_LIMITED | _SYNCHRONIZE, False, int(pid))
     if not handle:
@@ -716,6 +726,9 @@ class VmPaths:
         root = Path(root)
         mine = os.path.normcase(os.path.abspath(root)) == os.path.normcase(
             os.path.abspath(MACHINE_ROOT))
+        if sys.platform == "darwin":
+            return cls(root, Path(sys.executable).resolve(), root / "qemu/bin/qemu-system-aarch64",
+                       PROJECT / "vm" if mine else None, SSH_PORT)
         found = sorted(root.glob(QEMU_GLOB)) if root.is_dir() else []
         return cls(
             root,
@@ -957,6 +970,8 @@ def stops_gently(vm: VmPaths) -> bool:
     unknown switch without a word, and can then force the machine off."""
     if vm.scripts is None:
         return False
+    if sys.platform == "darwin":
+        return True
     try:
         text = (vm.scripts / "stop.ps1").read_text(encoding="utf-8-sig")
     except (OSError, ValueError):
@@ -984,6 +999,9 @@ def shut_down_machine(
         )
     if gentle_only and not stops_gently(vm):
         return False, "This machine's stop script has no gentle-only shutdown. Nothing was asked."
+    if sys.platform == "darwin":
+        from macos.machine import shutdown
+        return shutdown(vm, resumed_first, for_start, gentle_only)
     code, out = run_vm_script(
         vm.scripts / "stop.ps1",
         MACHINE_STOP_SECONDS,
@@ -1014,6 +1032,12 @@ def _process_rows(names: Sequence[str], where: str = "") -> Optional[list[dict]]
     CommandLine); None when they could not be listed (a timeout, an error, output that
     cannot be read): not known, never "none"."""
 
+
+    if sys.platform == "darwin":
+        from .unix_runtime import darwin_rows
+
+        result = darwin_rows(names, where)
+        return _observed_rows(*result) if result is not None else None
 
     script = (
         "[Console]::OutputEncoding = [Text.Encoding]::UTF8; ConvertTo-Json -Compress -InputObject "
@@ -1232,7 +1256,11 @@ def _machines_own(vm: VmPaths, line: str, *, tunnel: bool = False) -> bool | Non
     except (OSError, ValueError):
         return None
     program = WINDOWS_SSH if tunnel else vm.python_exe
-    if not argv or argv[0].lower() != str(program).lower() or subprocess.list2cmdline(argv) != line:
+    if sys.platform == "darwin":
+        import shlex
+        if not argv or os.path.realpath(argv[0]) != str(program) or shlex.join(argv) != line:
+            return None
+    elif not argv or argv[0].lower() != str(program).lower() or subprocess.list2cmdline(argv) != line:
         return None
 
 
@@ -1887,7 +1915,9 @@ def tcp_listeners() -> dict[int, set[int]]:
 def tcp_sockets() -> list[tuple[str, int, int]]:
     """The same with the address each listens at: (address, port, process)."""
     if sys.platform != "win32":
-        raise OSError("the table of listening ports is read only on Windows")
+        from .unix_runtime import tcp_sockets as unix_sockets
+
+        return unix_sockets()
     import struct
     from ctypes import wintypes
     iphlp = ctypes.WinDLL("iphlpapi")
@@ -1923,7 +1953,9 @@ def processes_named(program: str, parents: bool = False) -> list:
     """The ids of the processes running a program of this file name (as Windows lists
     them); with `parents`, (id, parent's id) pairs. OSError when the list cannot be read."""
     if sys.platform != "win32":
-        raise OSError("processes are listed only on Windows")
+        from .unix_runtime import processes_named as unix_named
+
+        return unix_named(program, parents)
     from ctypes import wintypes
 
     class Entry(ctypes.Structure):
@@ -2046,7 +2078,10 @@ def _looked_at(pid: int) -> tuple[Optional[tuple[int, str]], bool]:
     if not pid:
         return None, True
     if sys.platform != "win32":
-        return None, False
+        who = identity(pid)
+        if who is not None:
+            return who, True
+        return None, _unix_ended(int(pid))
     from ctypes import wintypes
     k32 = _kernel32()
     handle = k32.OpenProcess(_QUERY_LIMITED, False, int(pid))
@@ -2061,6 +2096,28 @@ def _looked_at(pid: int) -> tuple[Optional[tuple[int, str]], bool]:
             code.value != _STILL_ACTIVE
     finally:
         k32.CloseHandle(handle)
+
+
+def _unix_ended(pid: int) -> bool:
+    """Whether process pid is known to have ended, off Windows. A process that has ended
+    but is not yet waited for by its parent (a zombie) counts as ended."""
+    if sys.platform == "darwin":
+        try:
+            libproc = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
+            buf = ctypes.create_string_buffer(4096)
+            ctypes.set_errno(0)
+            if libproc.proc_pidpath(pid, buf, len(buf)) > 0:
+                return False
+            return ctypes.get_errno() == 3
+        except (OSError, AttributeError):
+            return False
+    try:
+        state = Path("/proc/" + str(pid) + "/stat").read_text().rsplit(")", 1)[1].split()[0]
+        return state == "Z"
+    except FileNotFoundError:
+        return True
+    except (OSError, IndexError):
+        return False
 
 
 def _named_once(program: str) -> Callable[[], Optional[set[int]]]:
@@ -4303,6 +4360,8 @@ def _supervised(row: dict, known: Sequence[VmPaths | None]) -> VmPaths | None:
     )
     program = os.path.normcase(vm.python_exe)
     ran = {os.path.normcase(argv[0]), os.path.normcase(str(row.get("ExecutablePath") or ""))}
+    if sys.platform == "darwin":
+        ran = {os.path.realpath(name) for name in ran}
     if ran != {program} or len(ports) != 1:
         raise ValueError
     return replace(vm, ssh_port=int(ports[0]))

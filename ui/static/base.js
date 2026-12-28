@@ -146,6 +146,7 @@ async function postOf(path, body, signal, renewed = false) {
   if (!r.ok) {
     const error = new Error(out?.error || `the window answered ${r.status}`);
     error.status = r.status;
+    error.access = r.headers?.get("X-Window-Access");
     if (typeof out?.error === "string" && out.error) error.answer = out;           // (words of the PC's own, with what goes with them)
     error.refused = !!error.answer && r.status < 500;
     throw error;
@@ -388,19 +389,27 @@ async function expandText(item) {
 function folded(item, lines, extraClass) {
   const box = el("div", { class: "body" + (extraClass ? " " + extraClass : "") });
   const pre = el("pre");
-  let short = item.text.split("\n").slice(0, lines).join("\n").slice(0, lines * 220);
-  // The button is there for a real rest: a few last words are shown with the others, and of a text
-  // that came in part only (4,000 characters) not nearly all of it stands there already.
-  if (item.cut && short.length > item.length / 3) short = short.slice(0, 1200);
-  else if (!item.cut && lines > 3 && item.text.length - short.length < 300) short = item.text;
-  const long = short.length < item.text.length;
-  if (long) short = short.trimEnd();
-  pre.textContent = short + (long ? " …" : "");
+  // Count Unicode code points, as Python does for item.length. Never include
+  // the decorative ellipsis or split an emoji's surrogate pair at the cutoff.
+  const total = item.cut ? item.length : Array.from(item.text).length;
+  let short = Array.from(item.text.split("\n", lines).join("\n")).slice(0, lines * 220);
+  if (item.cut && short.length > total / 3) short = short.slice(0, 1200);
+  const prefix = short.join("").trimEnd();
+  const long = item.cut || (total - short.length >= (lines > 3 ? 300 : 1) && prefix !== item.text.trimEnd());
+  const preview = long ? prefix : item.text;
+  const collapsed = long ? preview + " …" : preview;
+  pre.textContent = collapsed;
   box.append(pre);
-  if (long || item.cut) {
+  if (long) {
     let open = false;
     const btn = el("button", { class: "more", type: "button" });
-    const label = () => { btn.textContent = open ? "show less" : `show all (${num(item.length)} characters)`; };
+    const shown = Array.from(preview).length;
+    const label = () => {
+      const remaining = total - shown;
+      btn.textContent = open ? "show less" : remaining > 0
+        ? `show ${num(remaining)} more character${remaining === 1 ? "" : "s"}` : "show more";
+      btn.setAttribute("aria-expanded", String(open));
+    };
     label();
     btn.addEventListener("click", async () => {
       open = !open;
@@ -410,7 +419,7 @@ function folded(item, lines, extraClass) {
         catch (e) { open = false; btn.textContent = `${e.message}. Retry`; return; }
         finally { btn.disabled = false; }
       }
-      pre.textContent = open ? item.text : short + " …";
+      pre.textContent = open ? item.text : collapsed;
       label();
     });
     box.append(btn);

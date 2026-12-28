@@ -710,7 +710,8 @@ def _host_note(s):
         return ""
     return (
         f"Once the computer of this run has its memory, {max(0, left) / 1024:.1f} GB stay free for "
-        "Windows, your other programs and the model. The PC may become slow."
+        + ("macOS, your other programs and the model. The Mac may become slow."
+           if sys.platform == "darwin" else "Windows, your other programs and the model. The PC may become slow.")
     )
 
 
@@ -922,6 +923,8 @@ def _start_fresh(s, vm, began, say):
         command.extend(
             ["-ProfileCpus", str(profile.cpus), "-ProfileMemoryMB", str(profile.memory_mb)]
         )
+    if sys.platform == "darwin":
+        command = [sys.executable, "-m", "macos.machine", str(s.data_dir.parent), began]
     code = _launch_machine(s, vm, began, command, say)
     if code is None:
         return False

@@ -1,0 +1,61 @@
+# One repository, two installers
+
+Build both platforms from the same reviewed Git commit. Set the version in `app/product.json`, `macos/Info.plist` and the helper guide. Increment the numeric Mac bundle version on each public release. Preserve both platforms' existing update keys. Keep private keys and the personal-information scan list outside Git.
+
+## Before packaging
+
+Use a clean publisher checkout and the project's normal approved Git identity. Check the complete repository with the publisher's own scan list. Run the following from the source root with Python 3.13, the project dependencies and Node installed. The Mac tests run on Apple Silicon.
+
+```sh
+python -B app/release/check_personal.py --terms "$PRIVATE_LIST" --repository .
+python -B tests/release_tree.py
+PYTHONPATH=. python -B tests/macos_vm.py
+PYTHONPATH=. python -B tests/mac_update.py
+node tests/folded.mjs
+node tests/mac_connection.mjs
+swiftc -parse-as-library macos/Onboarding.swift tests/mac_setup.swift -o "$TMPDIR/harness-setup-check"
+"$TMPDIR/harness-setup-check"
+```
+
+The repository scan includes old public commits. Review every finding before pushing. The original public commit `513a71b` contains a dated observation in a comment in `harness/local_client.py` on lines 833–834. It can trigger the dated-note rule even when the current tree is clean. Record the disposition of that historical finding separately. The installer checks operate on the files being distributed.
+
+## Mac
+
+Use Apple Command Line Tools. Keep the download cache and output outside the checkout. Each output path must be new.
+
+```sh
+python -B -m macos.release --cache "$CACHE" --out "$TEST_OUT"
+```
+
+Mount the LOCAL-TEST image, then run `python -B tests/mac_package.py "/Volumes/Persistence Harness Preview/Persistence Harness Preview.app"`. The test uses a temporary profile and an offline model entry. It checks consent refusal, assembly, the stopped run, all four management tabs and reopening. It does not exercise real model calls or an installed guest.
+
+For an approved local upgrade rehearsal, `--local-install` builds a LOCAL-UPGRADE-TEST image under the regular app name. It shares the regular profile and has no public update feed. Preserve a verified rollback copy first. Never publish either local image. Test the mounted regular app with the same package check.
+
+For a public build use the publisher's Developer ID Application identity, a stored [Apple notarization profile](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution) and the public key paired with the publisher's [Sparkle signing key](https://sparkle-project.org/documentation/publishing/). The builder checks the public key against the signing account. Test release builds on a separate account or clean Mac.
+
+```sh
+python -B -m macos.release --public --out "$MAC_OUT" --cache "$CACHE" \
+  --identity "$DEVELOPER_ID" --notary-profile "$NOTARY_PROFILE" \
+  --update-public-key "$SPARKLE_PUBLIC_KEY" --terms "$PRIVATE_LIST"
+```
+
+Verify Gatekeeper, the stapled image, the mounted app, the update feed and a real upgrade. Review all component notices and redistribution obligations before distribution. Keep local test builds off the release page.
+
+## Windows
+
+Use the existing Windows build machine with its pinned runtime downloads, WebView2, Inno Setup and signing tools. Its code-signing command must include the literal placeholder `$f`. The existing unsigned exception ends at 1.2.1. The Windows update key is distinct from code signing.
+
+```powershell
+python -B app/release/build.py --public --terms $PrivateList --out $BuildOut --downloads $Downloads --webview2 $WebView --inno $Inno --sign $SignCommand
+.\app\release\sign.ps1 -Setup $Installer -Key $UpdateKey -Out $UpdateOut
+Copy-Item -LiteralPath $Installer -Destination $UpdateOut
+python -B app/release/check_update.py $UpdateOut
+```
+
+Test the signed installer, upgrading from the previous version and preserving the existing run selection, prompts, history, model choice and disk. Confirm that the Windows launcher still accepts the signed update.
+
+## Final checks and release
+
+On both systems validate a fresh installation, the original Run Management tabs, a checkpoint and a switch. With the operator's approval use disposable runs to verify Start, one message, normal stop, VM boot and Screen, the network switch in both positions and confirmed shutdown. Exercise emergency stop only on a dedicated test system with explicit consent. Verify that idle updates preserve data and a busy service keeps its run.
+
+After approval, publish one GitHub release tagged `v<version>`. Include the final Windows installer, `update.json`, `update.json.sig`, the signed and notarized arm64 DMG, its checksum and `appcast.xml`. Keep filenames as generated. Make the release latest only when both update channels are complete. Recheck the live Windows assets with `python -B app/release/check_update.py --page` and check the Mac menu against the live feed. Editing GitHub source alone changes no installed app.

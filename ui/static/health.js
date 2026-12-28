@@ -173,7 +173,8 @@ async function wellNodes() {
   const st = S.status, { words, more, dot, why } = headline(st), wrong = [];
   const say = (text, button = null) => wrong.push(el("li", {}, el("div", {}, text), button));
   const go = (page, text = "Details") => el("button", { type: "button", class: "small-button", text, onclick: () => (typeof page === "function" ? page() : openDrawer(page)) });
-  if (S.failures) say(`No answer from the PC${S.heard ? ` since ${clock(S.heard)}` : ""}. What stands below may be old.`);
+  if (S.failures && macHarnessWindow()) say(`The app lost its connection to the local service. The status below may be out of date.${S.heard ? ` Last update ${clock(S.heard)}.` : ""}`);
+  else if (S.failures) say(`No answer from the PC${S.heard ? ` since ${clock(S.heard)}` : ""}. What stands below may be old.`);
   if (dot === "wrong" && !wrongFacts(st).length) say([words, more].filter(Boolean).join(", ") + "." + (why ? ` ${why}` : ""), st.state === "stopped_by_harness" ? go("alerts") : null);
   for (const text of wrongFacts(st)) say(text);
   if (S.unread) say(`${counted(S.unread, "unread alert")}.`, go("alerts", "Show"));

@@ -14,7 +14,8 @@ from contextlib import closing, suppress
 from pathlib import Path
 
 from app import system
-from vm import winproc
+if sys.platform == "win32":
+    from vm import winproc
 
 QEMU = "qemu-11.1.0"
 PROGRAM = "qemu-system-x86_64.exe"

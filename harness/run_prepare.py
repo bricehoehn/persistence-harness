@@ -98,6 +98,17 @@ def _publish(staged: Path, target: Path) -> None:
     try:
         if os.name == "nt":
             staged.rename(target)
+        elif sys.platform == "darwin":
+            import ctypes
+
+            # sys/stdio.h, RENAME_EXCL. Check and move in one filesystem operation.
+            rename = getattr(ctypes.CDLL(None, use_errno=True), "renamex_np", None)
+            if rename is None:
+                raise PreparationError("Atomic run preparation is unavailable on this system.")
+            rename.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint)
+            rename.restype = ctypes.c_int
+            if rename(os.fsencode(staged), os.fsencode(target), 0x00000004):
+                raise OSError(ctypes.get_errno(), "Cannot publish the prepared run.")
         elif sys.platform == "linux":
             import ctypes
 

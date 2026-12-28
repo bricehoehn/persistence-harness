@@ -633,7 +633,9 @@ class LlamaServer:
 def _listening_pid(port: int) -> Optional[int]:
     """The process listening on 127.0.0.1:port (Windows: read from netstat)."""
     if sys.platform != "win32":
-        return None
+        from .unix_runtime import listening_pid
+
+        return listening_pid(port)
     try:
         result = subprocess.run(
             ["netstat", "-ano", "-p", "TCP"],

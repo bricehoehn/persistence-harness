@@ -63,7 +63,10 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import stopcount
-import winproc
+if sys.platform == "darwin":
+    import macproc as winproc
+else:
+    import winproc
 from egress_proxy import Caps, caps_in_force
 from qmp import Qmp
 
@@ -447,7 +450,8 @@ def run_once(vm: Path, internet: bool, low: bool, job: int, qemu_args: list[str]
     try:
         qemu = winproc.spawn(
             [
-                str(vm / "qemu-11.1.0" / "qemu-system-x86_64.exe"),
+                str(vm / "qemu/bin/qemu-system-aarch64" if sys.platform == "darwin"
+                    else vm / "qemu-11.1.0" / "qemu-system-x86_64.exe"),
                 *qemu_args,
                 "-qmp",
                 f"unix:{events_socket},server=on,wait=off",

@@ -419,7 +419,7 @@ def _system32() -> str:
     return found.value if size and found.value.casefold() != usual.casefold() else usual
 
 
-WINDOWS_SSH = Path(_system32(), "OpenSSH", "ssh.exe")
+WINDOWS_SSH = Path("/usr/bin/ssh") if sys.platform == "darwin" else Path(_system32(), "OpenSSH", "ssh.exe")
 
 
 

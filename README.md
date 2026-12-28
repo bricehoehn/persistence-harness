@@ -1,4 +1,4 @@
-# Persistence Harness for Windows
+# Persistence Harness
 
 A program that lets an AI model go on by itself, with a memory of what it does. The
 model runs on your own PC. You can also use a cloud model, with a key of your own,
@@ -11,7 +11,15 @@ internet access.
 **Download:** the installer is on the
 [releases page](https://github.com/bricehoehn/persistence-harness/releases).
 
-## What the PC needs
+## Choose your platform
+
+The Windows 11 installer is an `.exe`. The [Apple Silicon build](MACOS.md)
+uses a `.dmg` and a separately supplied local model server. Both builds use
+the same run manager, messages, prompts and context handling. Use the assets
+attached to a release for your operating system. The source archive contains
+both platforms. A disk image marked LOCAL-TEST is for local validation only.
+
+## What the Windows PC needs
 
 - Windows 11.
 - **You do not have to download a model.** Use one that you have already, or a server that
