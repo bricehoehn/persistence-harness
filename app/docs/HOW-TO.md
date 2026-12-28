@@ -220,11 +220,14 @@ from each fixed mistake: a task that stands by itself, and an answer. This works
 while no run is live, and only with a server on this PC or in your own network that runs
 by itself. Starting a run stops it, and "Find lessons" goes on later where it was.
 
-1. Read each draft beside what it was made from: the failed call, its error, the call that
-   worked and its result.
-2. Change the task or the answer if you want, then approve or reject it. Nothing is
-   approved by itself.
+1. Read each draft beside what really happened: what the model tried, what went wrong and
+   what worked. The task should make sense by itself, and the answer should match what
+   worked. If you are not sure, reject it.
+2. To change the task or the answer, click into its box. Then approve or reject it.
+   Nothing is approved by itself, and you can change your mind.
 3. Click "Download approved lessons".
+
+"Longer than 1,024 tokens" is no fault. Such a lesson only needs more memory in training.
 
 You get one .zip with **messages.jsonl** for training and **held-out.jsonl**, about one
 lesson in ten, for testing afterwards. A lesson never changes from one file to the other.

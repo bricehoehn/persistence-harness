@@ -11,7 +11,7 @@ const evidencePart = (title, text) => text ? [el("strong", { class: "small", tex
 function lessonFlags(one) {
   const about = (one.counted ? "" : "about ") + counted(one.tokens, "token") + (one.counted ? "" : " (an estimate)");
   return [el("div", { class: "small muted", text: `${about}${one.edited ? ", changed by you" : ""}${one.decision === "approved" ? `, goes into ${LESSON_FILES[one.side]}` : ""}` }),
-    one.long && el("div", { class: "problem small", text: "Long: over 1,024 tokens." }),
+    one.long && el("div", { class: "small muted", text: "Longer than 1,024 tokens. That is no fault: it only needs more memory in training. Cut what the task does not ask for, or leave it." }),
     one.like.length > 0 && el("div", { class: "problem small", text: `Nearly the same as ${one.like.length > 1 ? "lessons" : "lesson"} ${one.like.join(", ")}.` }),
     one.mistake_in_answer && el("div", { class: "problem small", text: `The answer still holds ${one.mistake_in_answer}. Take it out before you approve.` })].filter(Boolean);
 }
@@ -19,8 +19,10 @@ function lessonFlags(one) {
 // `decided`: is told of each saved decision.
 function lessonCard(one, decided) {
   const said = el("div", { role: "status" }), flags = el("div"), buttons = el("div", { class: "row" });
-  const field = (name, title, rows) => el("textarea", { id: `lesson-${one.id}-${name}`, rows, maxlength: 40000, "aria-label": `${title} of lesson ${one.id}`, onchange: () => save(one.decision === "approved" ? "open" : one.decision) });
+  const field = (name, title, rows) => el("textarea", { id: `lesson-${one.id}-${name}`, rows, maxlength: 40000, "aria-label": `${title} of lesson ${one.id}`, oninput: typed, onchange: () => save(one.decision === "approved" ? "open" : one.decision) });
   const task = field("task", "Task", 5), answer = field("answer", "Answer", 9), seen = one.evidence;
+  const keep = el("button", { type: "button", text: "Save my change", "aria-label": `Save my change of lesson ${one.id}`, hidden: true, onclick: () => save(one.decision === "approved" ? "open" : one.decision) });
+  function typed() { keep.hidden = task.value === one.task && answer.value === one.answer; }
   let turn = Promise.resolve();
   // One after the other: leaving a field saves it, and the click that left it may be a decision.
   const save = (decision) => (turn = turn.then(() => send(decision)));
@@ -30,6 +32,7 @@ function lessonCard(one, decided) {
     try { one = (await post(`${LESSONS}/decide`, { id: one.id, revision: one.revision, decision, task: task.value, answer: answer.value }, 20000)).lesson; }
     catch (e) { return sayAt(said, e.refused ? e.message : "Not confirmed. Open this page again to see how it stands.", true); }
     sayAt(said, one.decision !== before ? { open: "To be decided again.", approved: "Approved.", rejected: "Rejected." }[one.decision] : "Your change is saved.");
+    typed();
     draw();
     decided();
   }
@@ -37,18 +40,26 @@ function lessonCard(one, decided) {
     flags.replaceChildren(...lessonFlags(one));
     const button = (decision, text, primary) => el("button", { type: "button", class: primary ? "primary" : null, text, "aria-label": `${text} lesson ${one.id}`, onclick: () => save(decision) });
     buttons.replaceChildren(...[one.decision !== "approved" && button("approved", "Approve", true), one.decision !== "rejected" && button("rejected", "Reject"),
-      one.decision !== "open" && button("open", "Decide later")].filter(Boolean));
+      one.decision !== "open" && button("open", "Decide later"), keep].filter(Boolean));
   }
   task.value = one.task;
   answer.value = one.answer;
   draw();
   return el("li", { class: "card" }, el("div", { class: "card-head" }, el("strong", { class: "card-name", text: `Lesson ${one.id}` }), el("span", { class: "small muted", text: `Context ${num(seen.context)}, items ${seen.items.failed_call} to ${seen.items.result}` })),
     el("div", { class: "lesson" },
-      el("div", {}, el("strong", { text: "What it was made from" }), el("div", { class: "small", text: `The mistake: ${one.mistake}` }),
-        ...evidencePart("Failed call", seen.failed_call), ...evidencePart(`Error (${seen.why_failed})`, seen.error), ...evidencePart("Done in between", seen.calls_between.join("\n\n")),
-        ...evidencePart("Working call", seen.working_call), ...evidencePart(`Result (${seen.outcome})`, seen.result)),
-      el("div", {}, el("strong", { text: "The lesson" }), el("label", { class: "small", for: task.id, text: "Task" }), task, el("label", { class: "small", for: answer.id, text: "Answer" }), answer, flags, buttons, said)));
+      el("div", {}, el("strong", { text: "What really happened" }), el("div", { class: "small", text: `The mistake, as the model puts it: ${one.mistake}` }),
+        ...evidencePart("1. What it tried", seen.failed_call), ...evidencePart(`2. What went wrong (${seen.why_failed})`, seen.error), ...evidencePart("What it changed in between", seen.calls_between.join("\n\n")),
+        ...evidencePart("3. What worked", seen.working_call), ...evidencePart(`4. What came out (${seen.outcome})`, seen.result)),
+      el("div", {}, el("strong", { text: "The lesson made from it" }), el("div", { class: "small muted", text: "Click into a box to change its text." }), el("label", { class: "small", for: task.id, text: "Task: what the model would be asked" }), task, el("label", { class: "small", for: answer.id, text: "Answer: what it would learn to say" }), answer, flags, buttons, said)));
 }
+
+// Open until the first decision was made.
+const judging = (counts) => el("details", { id: "lessons-help", open: !counts.approved && !counts.rejected }, el("summary", { text: "How do I judge a draft?" }),
+  el("p", { text: "A draft is one practice question with its answer. What you approve, the model learns to answer that way. You need not read every line of the code:" }),
+  el("ul", {}, el("li", {}, el("strong", { text: "Does the task make sense by itself?" }), " It should name what it is about, without \"the script from before\"."),
+    el("li", {}, el("strong", { text: "Does the answer match \"What worked\"?" }), " The commands or lines in it should be there as well. If something in it is not there, the model made it up. Cut what only reports a result, such as \"it prints 12\": the model cannot know that from the task."),
+    el("li", {}, el("strong", { text: "Would it help in other work too?" }), " A general habit is worth more than a detail of one file.")),
+  el("p", { text: "Not sure? Reject it. A wrong lesson does harm, a missing one does not. You can take back every decision here until you train." }));
 
 // `chosen`: the choices at the top of the page.
 async function lessonNodes(chosen) {
@@ -113,5 +124,5 @@ async function lessonNodes(chosen) {
   setTimeout(() => show(first));                                         // (once it stands on the page)
   return [el("p", { text: "The run's own model server drafts a lesson from each fixed mistake of the contexts chosen above: a task, and a correct answer. You read each one beside what it was made from, and approve, change or reject it. Nothing is approved by itself." }),
     el("p", { class: "small muted", text: "Only while no run is live. Starting a run stops it, and it can go on later. The model of the run is never told of it, and nothing is uploaded." }),
-    el("div", { class: "row" }, find), job, said, files, under];
+    el("div", { class: "row" }, find), job, said, files, judging(first.counts), under];
 }
