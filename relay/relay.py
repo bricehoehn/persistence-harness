@@ -30,6 +30,7 @@ import os
 import re
 import secrets
 import signal
+import socket
 import sqlite3
 import sys
 import threading
@@ -52,6 +53,7 @@ WRONG_TRIES, WRONG_WINDOW = 30, 60.0
 SWEEP_SECONDS = 60.0
 SOCKET_SECONDS = 20
 SHORTEST_KEY = 16
+REST_BYTES, REST_SECONDS = 128 * 1024, 2.0
 
 _HASH = re.compile(r"[0-9a-f]{64}")
 _ROOM = re.compile(r"[0-9a-f]{32}")
@@ -405,6 +407,7 @@ class Handler(BaseHTTPRequestHandler):
         if int(said) > most:
             self.close_connection = True
             raise Refused(413, "The message is too large for this relay.")
+        self._unread = False
         body = self.rfile.read(int(said))
         if len(body) != int(said):
             self.close_connection = True
@@ -460,7 +463,22 @@ class Handler(BaseHTTPRequestHandler):
         self.close_connection = self.close_connection or method == "POST"
         raise Refused(404, "Not found.")
 
+    def _take_the_rest(self) -> None:
+        """A connection that is closed while something of the request is still unread is broken off, and
+        on Windows the answer is then often lost with it. So what still comes is read and thrown away,
+        for a short time and up to a size."""
+        end, left = time.monotonic() + REST_SECONDS, REST_BYTES
+        with contextlib.suppress(OSError, ValueError):
+            self.connection.shutdown(socket.SHUT_WR)
+            while left > 0 and (seconds := end - time.monotonic()) > 0:
+                self.connection.settimeout(seconds)
+                part = self.rfile.read1(min(left, 16 * 1024))
+                if not part:
+                    return
+                left -= len(part)
+
     def _serve(self, method: str) -> None:
+        self._unread = method == "POST"
         try:
             try:
                 status, said = 200, self._work(method)
@@ -473,6 +491,8 @@ class Handler(BaseHTTPRequestHandler):
                 print(f"the store failed: {type(e).__name__}", file=sys.stderr, flush=True)
                 status, said = 503, {"error": "The relay could not keep this now."}
             self._answer(status, said)
+            if self._unread and self.close_connection:
+                self._take_the_rest()
         except (ConnectionError, TimeoutError):
             self.close_connection = True
 
