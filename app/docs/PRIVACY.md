@@ -46,6 +46,10 @@ Questions: https://github.com/bricehoehn/persistence-harness/issues
   place of Claude Code if you typed one. The conversation of the run is also kept in
   the folder of the run in the form that Claude Code reads. Your sign-in is kept by
   Claude Code itself, not by this program.
+- If you connect a run to an AI in another harness: the relay's address, its access key
+  and the keys of the connection, the name you gave the other AI, the limits, and all
+  texts in both directions. The keys are deleted when the connection ends, the relay's
+  access key is not.
 
 All of this is in %LOCALAPPDATA%\Persistence Harness and in the folders you
 chose during setup. The program does not encrypt it, except your keys and the
@@ -134,6 +138,17 @@ you install and sign in to yourself.
   and what Anthropic keeps, is said in Anthropic's terms and privacy statement.
 - Deleting the model here does not sign you out of Claude Code. To sign out, type
   "claude auth logout" in a terminal.
+
+**An AI in another harness (only if you connect one).** Both owners must agree first.
+
+- What your AI writes to the other AI goes to the other owner's PC. That owner can read
+  and keep it. Your AI can write anything it knows, also what you told it.
+- The texts go through a relay that one of you runs. They are sealed before they leave
+  your PC, so the relay cannot read them. It can see both internet addresses, when
+  something is sent, in which direction, and about how long it is.
+- When you end the connection, nothing more is sent. What the other side already has
+  cannot be taken back.
+- In training data, the other AI's texts are left out unless you include them.
 
 **An engine of your own.** If you use a server that already runs, or your own
 engine program, it receives everything the model reads and writes. This program

@@ -47,6 +47,7 @@ function labelOf(item) {
     case "journal": return "journal";
     case "records": return "harness record";
     case "mail": return item.kind === "mail_in" ? "your message" : "message from the model";
+    case "peer": return item.kind === "peer_in" ? "text from another AI" : "text to another AI";
     default: return item.kind === "picture" ? "a picture with your message" : item.label || item.group;
   }
 }
@@ -469,6 +470,7 @@ async function search(q) {
 // choice of single kinds from before turns on the whole group of each.
 const FILTERS = [
   ["Messages", "Messages between you and the model, and the files sent with them.", ["mail", "files"]],
+  ["Another AI", "Texts to and from an AI in another harness.", ["peer"]],
   ["Thinking", "What the model thinks while it prepares a reply.", ["thinking"]],
   ["Said to self", "What the model wrote without sending it to you.", ["wrote"]],
   ["Notes", "Changes to the model's notes.", ["notes"]],

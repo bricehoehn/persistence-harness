@@ -10,7 +10,7 @@ from dataclasses import replace
 from typing import Optional
 
 from . import archive as A
-from . import carry, context_takeup
+from . import carry, context_takeup, peer
 from . import wake
 from .config import CONTEXT_SETTINGS, LONGEST_PAUSE, MAKER_TEMPLATE, TAKEN_UP
 from .guard import reset_note
@@ -61,7 +61,7 @@ REJECTED_NOTE = "[your last context was ended because it could not be run any fu
 
 
 GATE_CALLS = ("notes_add", "notes_replace", "send_mail", "read_mail", "pause", "set_alarm",
-              "set_watch", END_CONTEXT)
+              "set_watch", END_CONTEXT, "link_send", "link_read")
 TOOLS_AS_SENT = "tools_as_sent"
 HANDOVER = "handover"
 FIRST, SECOND, GATE = 1, 2, 3
@@ -389,6 +389,7 @@ class Turnover:
 
     def _open_context(self) -> int:
         context_takeup.end(self)
+        peer.opening(self)
 
         switched = self._apply_next_context()
         first = self.db.execute("SELECT 1 FROM contexts LIMIT 1").fetchone() is None

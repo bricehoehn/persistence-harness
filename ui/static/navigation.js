@@ -196,7 +196,7 @@ function setupSidebar() {
 // program does not have is not offered.
 const PLACES = {
   live: { title: "Live view", pages: {} },
-  runs: { title: "Run Management", pages: { runs: "Runs", prompts: "Prompts", templates: "Templates", models: "Models" } },
+  runs: { title: "Run Management", pages: { runs: "Runs", prompts: "Prompts", templates: "Templates", models: "Models", peer: "Other AI" } },
   history: { title: "History", pages: { timeline: "Timeline", notes: "Notes", journal: "Journal", bookmarks: "Bookmarks", egress: "Websites", alarms: "Alarms", training: "Training data" } },
   health: { title: "Health", pages: { health: "Overview", alerts: "Alerts", load: "PC load", storage: "Storage", details: "Technical details" } },
   statistics: { title: "Statistics", pages: { statistics: "This run", compare: "All runs" } },
@@ -212,12 +212,13 @@ const OFFERED = {
   // (only at the PC: the PC gives it to no other device)
   training: () => !S.info.afar,
   compare: () => hasRuns(),
+  peer: () => S.info.live,
   folder: () => !!S.info.app,
   help: () => !!S.info.help,
   dictation: () => !!S.dictation,
 };
 // These tell of the open run only.
-const OF_THE_RUN = new Set(["history", "health"].flatMap((place) => Object.keys(PLACES[place].pages)));
+const OF_THE_RUN = new Set(["peer", ...["history", "health"].flatMap((place) => Object.keys(PLACES[place].pages))]);
 // (the question about a tool call has a page of its own and no tab: it is there only while one waits)
 const placeOf = (page) => Object.keys(PLACES).find((place) => Object.hasOwn(PLACES[place].pages, page)) || "runs";
 const offered = (page) => !OFFERED[page] || OFFERED[page]();
@@ -360,6 +361,7 @@ const PAGE_INFO = {
   compare: "Every run that was started and is not in the trash.",
   storage: "Sizes are the ones measured last while the run worked. Nothing is measured when this page is opened.",
   training: "The text of this run as files. It is made and downloaded at this PC only, and the model is never told of it. It works while the run goes on.",
+  peer: "Lets the AI of the open run write to an AI in another harness, and shows all that both wrote. It is off until both owners have said yes.",
   egress: "Every connection made from the model's computer, and every refused attempt that names where it was going, newest first.",
   look: "For this device only. It is kept in this browser.",
   notices: "For this device only.",

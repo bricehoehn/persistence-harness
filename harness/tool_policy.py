@@ -23,6 +23,8 @@ TOOLS = (
     "notes_replace",
     "read_mail",
     "send_mail",
+    "link_send",
+    "link_read",
 )
 _FIXED = ("pause", "set_alarm", "end_context", "terminate_execution_permanently")
 

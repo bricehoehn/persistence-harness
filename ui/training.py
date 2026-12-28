@@ -23,14 +23,14 @@ NOTHING_YET = "Nothing is recorded yet."
 
 
 def options_of(body: dict) -> training.Options:
-    if body.keys() != {"first", "last", "every_model", "messages"}:
+    if body.keys() - {"peer"} != {"first", "last", "every_model", "messages"}:
         raise WindowError("Unexpected fields.")
     for name in ("first", "last"):
         if body[name] is not None and (type(body[name]) is not int or not 0 < body[name] < 2**53):
             raise WindowError("Give the contexts as whole numbers.")
     if None not in (body["first"], body["last"]) and body["first"] > body["last"]:
         raise WindowError("The first context comes after the last one.")
-    if type(body["every_model"]) is not bool or type(body["messages"]) is not bool:
+    if any(type(body.get(k, False)) is not bool for k in ("every_model", "messages", "peer")):
         raise WindowError("Unexpected fields.")
     return training.Options(**body)
 

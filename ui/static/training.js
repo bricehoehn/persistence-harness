@@ -13,7 +13,8 @@ const trainingCounts = (c) => factsTable([["Contexts", num(c.contexts)], ["Repli
 function trainingLeftOut(left) {
   const parts = [left.other_model && counted(left.other_model, "reply of another model", "replies of another model"),
     left.unknown_model && counted(left.unknown_model, "reply whose model is not recorded", "replies whose model is not recorded"),
-    left.damaged && counted(left.damaged, "damaged record")].filter(Boolean);
+    left.damaged && counted(left.damaged, "damaged record"),
+    left.other_ai && counted(left.other_ai, "part of a reply that repeats another AI's words", "parts of replies that repeat another AI's words")].filter(Boolean);
   return parts.length ? el("p", { class: "small muted", text: `Left out: ${parts.join(", ")}.` }) : null;
 }
 
@@ -29,6 +30,7 @@ async function trainingNodes() {
   const model = el("select", { id: "training-model", onchange: changed }, el("option", { value: "now", text: now.model ? `Only ${now.model}` : "Only the model answering now" }), el("option", { value: "all", text: "All models" }));
   if (!now.model) { model.value = "all"; model.disabled = true; }
   const mine = switchField("training-messages", false, changed);
+  const other = switchField("training-peer", false, changed);
   const make = el("button", { id: "training-count", type: "submit", class: "primary", text: "Count" });
   const form = el("form", { id: "training-form", onsubmit: (e) => { e.preventDefault(); return begin(); } },
     cloudRow("Contexts", which, { under: range }),
@@ -36,6 +38,7 @@ async function trainingNodes() {
       under: now.model ? null : lineBelow("This archive does not say which model answers now.") }),
     cloudRow("Include my messages to the model", mine, { about: "Off: your messages are left out wherever the model was shown them, also inside the results of tools and in text carried over from an earlier context.",
       under: lineBelow("The model's own replies may still quote your messages, also when this is off.") }),
+    now.peer && cloudRow("Include the other AI's texts", other, { about: "Texts that an AI in another harness sent to this one. Off: they are left out wherever the model was shown them. On: they are given only as what a tool gave back, never as this model's own words." }),
     el("div", { class: "row" }, make));
 
   // What was counted belongs to the choices it was made with.
@@ -47,7 +50,7 @@ async function trainingNodes() {
   }
   function chosen() {
     const ends = which.value === "range" ? [first, last].map((n) => n.value === "" ? null : Number(n.value)) : [null, null];
-    return { first: ends[0], last: ends[1], every_model: model.value === "all", messages: mine.checked };
+    return { first: ends[0], last: ends[1], every_model: model.value === "all", messages: mine.checked, peer: other.checked };
   }
   async function begin() {
     make.disabled = true;

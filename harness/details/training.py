@@ -53,12 +53,14 @@ class NoSpace(Exception):
 @dataclass(frozen=True)
 class Options:
     """`first`, `last`: a range of contexts, None for no limit. `every_model`: also replies of
-    another model than the one that wrote the newest reply. `messages`: with the owner's own."""
+    another model than the one that wrote the newest reply. `messages`: with the owner's own.
+    `peer`: with the texts another AI sent, as what a tool gave back (peer_words.py)."""
 
     first: int | None = None
     last: int | None = None
     every_model: bool = False
     messages: bool = False
+    peer: bool = False
 
 
 # ---- which model answered
@@ -114,11 +116,13 @@ def overview(db: sqlite3.Connection) -> dict[str, Any]:
     with snapshot(db):
         missing = missing_tables(db, (*_NEEDED, "stamps", "calls"))
         if "contexts" in missing:
-            return {"contexts": 0, "first": None, "last": None, "model": None, "models": []}
+            return {"contexts": 0, "first": None, "last": None, "model": None, "models": [], "peer": False}
         count, first, last = db.execute("SELECT COUNT(*), MIN(no), MAX(no) FROM contexts").fetchone()
         models = Models(db, missing)
+        peer = db.execute("SELECT 1 FROM items WHERE kind=? LIMIT 1", (A.PEER_IN,)).fetchone()
     names = sorted({_name(stamp) for stamp in models.stamps.values() if stamp})
-    return {"contexts": count, "first": first, "last": last, "model": models.now_name, "models": names}
+    return {"contexts": count, "first": first, "last": last, "model": models.now_name, "models": names,
+            "peer": peer is not None}
 
 
 # ---- the owner's messages, wherever the model was shown them
@@ -142,6 +146,9 @@ def _words(text: str) -> list[tuple[str, int, int]]:
 class OwnMessages:
     """Finds the owner's messages in what the model was shown: whole, cut, quoted on one line, or
     with a mark in front of each line. Never looks at the model's own replies."""
+
+    MARK = NO_MESSAGE
+    PREFIXES = ("| ",)
 
     def __init__(self, messages: Iterable[tuple[int, str]]):
         self._rows: set[int] = set()
@@ -181,19 +188,19 @@ class OwnMessages:
                 spans.append([at, at])
         out, done = [], 0
         for first, last in spans:
-            out += [text[done : words[first][1]], NO_MESSAGE]
+            out += [text[done : words[first][1]], self.MARK]
             done = words[last][2]
         return "".join(out) + text[done:]
 
     def _beside_item(self, text: str, known: set) -> str:
         out = []
         for line in text.split("\n"):
-            bare = line.removeprefix("| ")
+            bare = next((line.removeprefix(p) for p in self.PREFIXES if line.startswith(p)), line)
             if bare.strip() and self._line(bare) in known:
-                line = line[: len(line) - len(bare)] + NO_MESSAGE
+                line = line[: len(line) - len(bare)] + self.MARK
             else:
                 line = _QUOTED.sub(
-                    lambda m: f'"{NO_MESSAGE}"' if self._line(m.group(1)) in known else m.group(), line
+                    lambda m: f'"{self.MARK}"' if self._line(m.group(1)) in known else m.group(), line
                 )
             out.append(line)
         return "\n".join(out)
@@ -554,8 +561,13 @@ class _Export:
                 for row in db.execute("SELECT id, text FROM items WHERE kind=?", (A.MAIL_IN,))
                 if type(row[1]) is str
             )
+        from . import peer_words
+
+        self.theirs = peer_words.of(db)
+        if self.theirs and not options.peer:
+            self.own = peer_words.Both(*filter(None, (self.own, self.theirs)))
         self.counts = dict.fromkeys(("contexts", "replies", "calls", "fixes"), 0)
-        self.left_out = dict.fromkeys(("other_model", "unknown_model", "damaged"), 0)
+        self.left_out = dict.fromkeys(("other_model", "unknown_model", "damaged", "other_ai"), 0)
         self.answered: set[str] = set()
 
     def keeps(self, stamp: Any) -> bool:
@@ -598,6 +610,12 @@ class _Export:
                     known = self.models.name(stamp) is not None
                     self.left_out["other_model" if known else "unknown_model"] += 1
                     continue
+                if self.theirs:
+                    whole = len(blocks)
+                    blocks = [b for b in blocks if not self.theirs.repeated_in(b)]
+                    self.left_out["other_ai"] += whole - len(blocks)
+                    if not blocks:
+                        continue
                 if name := self.models.name(stamp):
                     self.answered.add(name)
                 settings = self.models.stamps.get(stamp, {}).get("settings")
@@ -725,7 +743,9 @@ class _Export:
             for later in after:
                 works = ran.get(later.id, False)
                 if works and self.keeps(later.stamp) and _same_work(failed, result.text, later, between):
-                    yield self._fix(no, why, (failed, result), later, found, between)
+                    fix = self._fix(no, why, (failed, result), later, found, between)
+                    if not (self.theirs and self.theirs.repeated_in_fix(fix)):
+                        yield fix
                     break
                 if works and later.input == failed.input:
                     break  # (it went well again by itself: nothing later fixed it)
@@ -861,6 +881,18 @@ def _line(value: dict) -> bytes:
     return json.dumps(value, ensure_ascii=False).encode("utf-8", "replace") + b"\n"
 
 
+def _readme_peer(export: _Export) -> str:
+    """Only for a run that another AI wrote to."""
+    if export.theirs is None:
+        return ""
+    shown = "included, only as what a tool gave back" if export.options.peer else "left out"
+    return (
+        f"  Texts from another AI: {shown}\n"
+        "  Parts of replies that repeat another AI's words, always left out: "
+        f"{export.left_out['other_ai']:,}\n"
+    )
+
+
 def _readme(export: _Export, now: float) -> str:
     options, counts, left = export.options, export.counts, export.left_out
     contexts = "all"
@@ -878,7 +910,7 @@ Options
   Contexts: {contexts}
   Replies: {which}
   Your messages to the model: {mine}
-
+{_readme_peer(export)}
 Counts
   Contexts: {counts["contexts"]:,}
   Replies: {counts["replies"]:,}

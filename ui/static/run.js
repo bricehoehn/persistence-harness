@@ -42,7 +42,7 @@ const budgetLabels = {
 const optionLabels = { context_tokens: "Context size", temperature: "Temperature", top_p: "Top P", top_k: "Top K", thinking_level: "Thinking level", keep_thinking: "Send previous thinking", ...budgetLabels };
 const CONTEXT_ABOUT = "How much the model has in view at once, in tokens (small pieces of words). A larger one needs more memory.";
 const optionText = (value) => (typeof value === "boolean" ? (value ? "Yes" : "No") : typeof value === "number" ? num(value) : String(value));
-const toolLabels = { search: "Search memory", read: "Read memory", notes_add: "Add notes", notes_replace: "Replace notes", read_mail: "Read messages", send_mail: "Send messages" };
+const toolLabels = { search: "Search memory", read: "Read memory", notes_add: "Add notes", notes_replace: "Replace notes", read_mail: "Read messages", send_mail: "Send messages", link_send: "Write to the other AI", link_read: "Read texts from the other AI" };
 // What each of them does, behind its "i".
 const optionAbout = {
   temperature: "How freely it picks its words. Low: steady and predictable. High: more varied, and more often wrong.",
@@ -67,6 +67,8 @@ const toolAbout = {
   notes_replace: "Changes or removes text in its notes.",
   read_mail: "Opens the messages you sent it.",
   send_mail: "Sends you a message.",
+  link_send: "Writes to the AI in another harness that this run is connected to.",
+  link_read: "Opens a text that this AI sent.",
 };
 const permissionLabels = { allow: "Allow", ask: "Ask", disabled: "Off" };
 const wholeGb = (mb) => `${num(Math.round(mb / 1024 * 10) / 10)} GB`;

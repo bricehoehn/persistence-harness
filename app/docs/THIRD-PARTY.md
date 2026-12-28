@@ -29,6 +29,7 @@ tokenizers and py_rust_stemmers: licences/rust-crates.txt.
 |---|---|---|
 | anyio | 4.16.0 | MIT |
 | certifi | 2026.11.20 | MPL-2.0 |
+| cffi | 2.1.1 | MIT-0 |
 | charset-normalizer | 3.5.3 | MIT |
 | click | 8.5.1 | BSD-3-Clause |
 | colorama | 0.4.6 | BSD-3-Clause |
@@ -49,6 +50,8 @@ tokenizers and py_rust_stemmers: licences/rust-crates.txt.
 | packaging | 26.4 | Apache-2.0 OR BSD-2-Clause |
 | pillow | 13.0.0 | MIT-CMU |
 | py_rust_stemmers | 0.1.8 | MIT |
+| pycparser | 3.12 | BSD-3-Clause |
+| PyNaCl | 1.6.2 | Apache-2.0; includes libsodium, ISC |
 | PyYAML | 6.0.4 | MIT |
 | requests | 2.34.2 | Apache-2.0 |
 | tokenizers | 0.23.3 | Apache-2.0 |

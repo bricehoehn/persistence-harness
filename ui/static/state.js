@@ -9,7 +9,7 @@ const its = () => S.info.name;
 
 // What it does now, in the few words under the name. (`tool`: the name of the tool under way.)
 const TOOL_NOW = { shell: "Running a command", read_page: "Reading a page", web_search: "Searching the web", desktop: "Using its computer", search: "Searching its memory",
-  read: "Reading in its memory", notes_add: "Writing a note", send_mail: "Writing to you", read_mail: "Reading a message", set_alarm: "Setting an alarm" };
+  read: "Reading in its memory", notes_add: "Writing a note", send_mail: "Writing to you", read_mail: "Reading a message", link_send: "Writing to the other AI", link_read: "Reading a text from the other AI", set_alarm: "Setting an alarm" };
 const DOING = { thinking: "Thinking", writing: "Writing", processing: "Reading the context", waiting: "Waiting", paused: "Pausing", between: "Thinking", starting: "Starting",
   model_down: "Waiting for the model", machine_down: "Waiting for its computer", pc_in_use: "Thinking is stopped", ended: "Ended by the model" };
 const doingNow = (d) => (d.what === "tool" ? TOOL_NOW[SAME_STEP[d.tool] || d.tool] || "Using a tool"

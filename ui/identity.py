@@ -34,6 +34,8 @@ READS = frozenset(
         "/api/automation",
         "/api/automation/checks",
         "/api/machine",
+        "/api/peer",
+        "/api/peer/talk",
     )
 )
 PICTURES = "/api/picture/"

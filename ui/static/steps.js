@@ -16,6 +16,8 @@ const STEP_WORDS = {
   set_watch: ["Set a watch", (n) => `Set ${n} watches`],
   read_mail: ["Opened a message", (n) => `Opened ${n} messages`],
   send_mail: ["Wrote to you", (n) => `Wrote to you ${n} times`],
+  link_send: ["Wrote to the other AI", (n) => `Wrote to the other AI ${n} times`],
+  link_read: ["Read a text from the other AI", (n) => `Read ${n} texts from the other AI`],
   end_context: ["Ended the context", (n) => `Ended the context ${n} times`],
 };
 const SAME_STEP = { web_fetch: "read_page", archive_search: "search", archive_read: "read", computer: "desktop", memory_append: "notes_add",
@@ -43,7 +45,7 @@ function stepWords(items) {
 const STEP_SAID = {
   shell: ["Ran", "command"], read_page: ["Read", "url"], web_search: ["Searched the web for", "query"], search: ["Searched its memory for", "query"],
   read: ["Read in its memory", "item"], notes_add: ["Wrote a note", "text"], notes_replace: ["Changed a note", "new"], memory_replace: ["Changed a note", "new"],
-  pause: ["Paused, minutes", "minutes"], set_alarm: ["Set an alarm", "note"], send_mail: ["Wrote to you", "text"], read_mail: ["Opened a message", ""], end_context: ["Ended the context", ""],
+  pause: ["Paused, minutes", "minutes"], set_alarm: ["Set an alarm", "note"], send_mail: ["Wrote to you", "text"], read_mail: ["Opened a message", ""], link_send: ["Wrote to the other AI", "text"], link_read: ["Read a text from the other AI", ""], end_context: ["Ended the context", ""],
 };
 const HANDS = { screenshot: "Looked at the screen", left_click: "Clicked", double_click: "Double-clicked", right_click: "Right-clicked", type: "Typed", key: "Pressed", scroll: "Scrolled", mouse_move: "Moved the mouse", wait: "Waited" };
 function stepSaid(item) {
