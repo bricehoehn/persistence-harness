@@ -13,7 +13,7 @@ Use an Apple Silicon Mac running macOS 14 or later. This is a local build. There
 (
   set -e
   source_dir=$(mktemp -d)
-  git clone --depth 1 --branch main https://github.com/bricehoehn/persistence-harness.git "$source_dir"
+  git clone --depth 1 --branch main https://github.com/bricehoehn/persistence-harness "$source_dir"
   cd "$source_dir"
   bash macos/build-local.sh
 )
