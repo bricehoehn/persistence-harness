@@ -23,6 +23,7 @@ def main():
         assert product.version in (tree / "app/docs/FOR-AN-AI-HELPER.md").read_text(encoding="utf-8")
         assert info["CFBundleVersion"].isdecimal()
         assert not any(p.startswith("macos/") or p == "mac_window.py" for p in names)
+        assert 'vm/whpx.py' in names
         assert not build.missing_modules(tree)
         problems = build.open_points(tree, product, None)
         if problems != ["nothing is signed: no --sign command"]:

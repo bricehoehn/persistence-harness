@@ -40,6 +40,7 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent)]
 private = importlib.import_module("private")
 winproc = importlib.import_module("winproc")
+whpx = importlib.import_module("whpx")
 write_initrd = importlib.import_module("make_initrd").write_initrd
 
 SYSTEM32 = Path(os.environ.get("SYSTEMROOT", r"C:\Windows")) / "System32"
@@ -192,7 +193,7 @@ def installer_command(build: Build) -> list[str]:
     disk = f"file={work}/clean.qcow2,if=virtio,format=qcow2,cache=writeback,discard=unmap"
     say = "auto=true priority=critical language=en country=US locale=en_US.UTF-8 keymap=us"
     machine = (
-        "-name guest-build -nodefaults -no-user-config -machine q35 -accel whpx -cpu max"
+        f"-name guest-build -nodefaults -no-user-config -machine q35 -accel whpx -cpu {whpx.CPU}"
         f" -smp {CPUS} -m {MEMORY_MB} -rtc base=utc -no-reboot"
         " -nic none -device VGA,xres=1280,yres=800 -display none"
     )
@@ -219,8 +220,8 @@ def _run_installer(build: Build, cancelled: Callable[[], bool]) -> None:
                 size = (build.work / "clean.qcow2").stat().st_size
                 if size != seen:
                     seen, moved = size, time.monotonic()
-                why = "Cancelled." if cancelled() else ""
-                if time.monotonic() - moved > STALL_SECONDS:
+                why = "Cancelled." if cancelled() else whpx.pause_reason(log)
+                if not why and time.monotonic() - moved > STALL_SECONDS:
                     why = "The installer stood still; see logs\\install-serial.log"
                 if why:
                     process.abort()

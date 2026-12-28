@@ -14,6 +14,8 @@ from contextlib import closing, suppress
 from pathlib import Path
 
 from app import system
+from vm import whpx
+
 if sys.platform == "win32":
     from vm import winproc
 
@@ -113,15 +115,18 @@ class _Started:
 
 def trial(machine: Path, seconds: float = TRIAL_SECONDS) -> str:
     """Whether Windows' hypervisor runs a machine here, by trying: an empty one, a few seconds.
-    Nothing, or QEMU's own words."""
+    Return a setup prerequisite error or an empty string. A processor fault
+    is a machine failure, so do not ask to enable the hypervisor again."""
     line = [
         str(machine / QEMU / PROGRAM),
         *("-name", "trial", "-nodefaults", "-no-user-config", "-machine", "q35"),
-        *("-accel", "whpx", "-cpu", "max", "-m", "256", "-nic", "none", "-display", "none"),
+        *("-accel", "whpx", "-cpu", whpx.CPU, "-m", "256", "-nic", "none", "-display", "none"),
     ]
     try:
         with _Started(line, machine / "logs" / "trial.log") as started:
             code = started.process.wait(seconds)
+            if reason := whpx.pause_reason(started.log):
+                raise MachineError(reason)
             return "" if code is None else started.words() or f"it ended with {code}"
     except OSError as error:
         return f"it could not be started ({error.strerror})"
@@ -133,7 +138,7 @@ def _command(machine: Path, disk: Path, port: int) -> list[str]:
         str(machine / QEMU / PROGRAM),
         *("-name", "first-start", "-nodefaults", "-no-user-config"),
         *("-machine", "q35,sata=off,smbus=off,vmport=off,hpet=off", "-accel", "whpx"),
-        *("-cpu", "max", "-smp", "4", "-m", "4096", "-rtc", "base=utc", "-no-reboot"),
+        *("-cpu", whpx.CPU, "-smp", "4", "-m", "4096", "-rtc", "base=utc", "-no-reboot"),
         *("-drive", f"file={disk.as_posix()},if=virtio,format=qcow2,cache=writeback"),
         "-netdev",
         f"user,id=net0,restrict=on,ipv6=off,hostfwd=tcp:127.0.0.1:{port}-:22",
@@ -190,6 +195,8 @@ def first_start(
                     raise MachineError("Stopped on request.")
                 if started.process.wait(1) is not None:
                     raise MachineError(f"The machine ended by itself: {started.words()}")
+                if reason := whpx.pause_reason(started.log):
+                    raise MachineError(reason)
                 code, said = guest(machine, port, "echo ready")
                 if code == 0 and said == "ready":
                     break

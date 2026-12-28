@@ -9,6 +9,7 @@ Use a clean publisher checkout and the project's normal approved Git identity. C
 ```sh
 python -B app/release/check_personal.py --terms "$PRIVATE_LIST" --repository .
 python -B tests/release_tree.py
+python -B -m unittest discover -s tests -p windows_vm.py
 PYTHONPATH=. python -B tests/macos_vm.py
 PYTHONPATH=. python -B tests/mac_host.py
 PYTHONPATH=. python -B tests/mac_update.py
@@ -43,6 +44,8 @@ python -B -m macos.release --public --out "$MAC_OUT" --cache "$CACHE" \
 Verify Gatekeeper, the stapled image, the mounted app, the update feed and a real upgrade. Review all component notices and redistribution obligations before distribution. Keep local test builds off the release page.
 
 ## Windows
+
+The Windows VM checks use simulated processes. Before publishing a Windows installer, test the optional computer on Windows 11 using an affected Intel PC and an AMD PC. Check the trial, Debian installation, first boot, normal start and shutdown. Use disposable profiles and keep existing runs separate.
 
 Use the existing Windows build machine with its pinned runtime downloads, WebView2, Inno Setup and signing tools. Its code-signing command must include the literal placeholder `$f`. The existing unsigned exception ends at 1.2.1. The Windows update key is distinct from code signing.
 

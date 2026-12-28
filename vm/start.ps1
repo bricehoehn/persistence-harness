@@ -146,9 +146,8 @@ Set-VmLabel "$LogDir\egress" low
 Set-VmLabel $RunDir $qemuLabel
 Set-VmLabel "$VmRoot\disk" $qemuLabel
 
-# -cpu max: with WHPX the guest sees this PC's own CPU features (the plain qemu64
-# model does not even get through the BIOS under WHPX here).
-if ($Accel -eq 'whpx') { $accelArgs = @('-accel', 'whpx', '-cpu', 'max') }
+# Match setup (whpx.py). Keep WHPX acceleration without nested Intel VMX.
+if ($Accel -eq 'whpx') { $accelArgs = @('-accel', 'whpx', '-cpu', 'max,-vmx') }
 else                   { $accelArgs = @('-accel', 'tcg,thread=multi', '-cpu', 'max') }
 
 $qemuArgs = @(
