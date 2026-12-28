@@ -10,9 +10,10 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import threading
 import tomllib
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
 from pathlib import Path
 
 from app import strata, system
@@ -24,8 +25,9 @@ from harness.life_folder import LIFE_FILE
 from harness.model_choices import ModelChoices, label
 from harness.prompt_library import PromptError, PromptLibrary, import_text
 from harness.run_draft import MINUTE, DraftStore, DraftValues
+from harness.run_library import check_store
 from harness.run_prepare import RunPreparer, as_made, untouched
-from harness.run_selection import _binding
+from harness.run_selection import _PREFIX, _binding
 
 FOLDER = "first-run"
 NEW_RUN = tomllib.loads(Path(__file__).with_name("new_run.toml").read_text("utf-8"))
@@ -139,22 +141,63 @@ def needed(data: Path, *, besides: str = "", sure: bool = False) -> set[Path]:
     """Every engine and model file that the list of models or a run here names. `besides`: the id
     of an entry that does not count. `sure`, before anything is deleted: NotKnown when a run or the
     list is there and cannot be read. Only one that is not there needs nothing."""
-    storage, found = data / "storage", set()
-    files = {storage / CATALOG: "profiles"}
+    return {path for path, _ in _references(data, besides=besides, sure=sure)}
+
+
+def _run_names(data: Path) -> dict[Path, str | None]:
+    """Read names without opening a run or changing the registry. None means in Trash."""
+    storage = data / "storage"
+    registry = storage / "registry" / "run-selection.db"
+    parents = {"prepared": storage / "prepared", "branch": storage / "branches"}
+    names = {}
+    try:
+        check_store(registry)
+        with closing(sqlite3.connect(registry.as_uri() + "?mode=ro", uri=True, timeout=0.2)) as db:
+            db.execute("PRAGMA trusted_schema=OFF")
+            for key, name, kind, trashed in db.execute("SELECT run_key, name, kind, trashed FROM runs"):
+                if kind == "initial":
+                    folder = data / FOLDER
+                elif kind in parents and isinstance(key, str) and re.fullmatch("[0-9a-f]{32}", key):
+                    folder = parents[kind] / (_PREFIX[kind] + key)
+                else:
+                    continue
+                names[folder] = None if trashed == 1 else name or folder.name
+    except (OSError, RuntimeError, ValueError, sqlite3.Error):
+        # Older or unavailable registry: keep checking every folder.
+        return {}
+    return names
+
+
+def repair_files(data: Path) -> dict[Path, set[str]]:
+    """Only routine repair may omit Trash. Removal still protects every reference."""
+    found = {}
+    for path, source in _references(data, names=_run_names(data)):
+        found.setdefault(path, set()).add(source)
+    return found
+
+
+def _references(data: Path, *, besides: str = "", sure: bool = False, names=None):
+    names = names or {}
+    files = {data / "storage" / CATALOG: "profiles"}
     files |= {run / LIFE_FILE: "" for run in _runs(data, sure)}
     for file, rows in files.items():
+        run = names.get(file.parent, file.parent.name)
+        if not rows and run is None:
+            continue
         try:
             values = tomllib.loads(held_retry(lambda file=file: file.read_text("utf-8-sig")))
             named = values[rows] if rows else [values]
-            found |= files_of(
-                [one for one in named if one.get("id", "") != (besides or None)], sure
-            )
+            for one in named:
+                if one.get("id", "") == (besides or None):
+                    continue
+                source = f'model “{one.get("name") or "unnamed"}”' if rows else f"run “{run}”"
+                for path in files_of([one], sure):
+                    yield path, source
         except (FileNotFoundError, NotADirectoryError):
             continue
         except (OSError, ValueError, LookupError, TypeError, AttributeError) as error:
             if sure:
                 raise NotKnown(str(file)) from error
-    return found
 
 
 def _runs(data: Path, sure: bool) -> list[Path]:

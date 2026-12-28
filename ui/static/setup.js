@@ -468,6 +468,11 @@ async function begin() {
 }
 function choices() {
   const { adding, review, lacks = [], known: chosen } = S.state, blocked = step("welcome").blocked;
+  if (adding && step("model").none && !lacks.length && !S.state.missing?.length &&
+      !review.problems.length && !review.items.some((item) => item.id === "vc-runtime") &&
+      !S.state.opening_error && !step("machine").values.wanted) {
+    return { parts: [title("Repair"), say("Nothing is missing."), computer(), fault("main")], buttons: [leave()] };
+  }
   if (adding) return { parts: [title("Repair"), say("Your runs wait meanwhile. They keep what they have."),
     S.state.opening_error ? el("div", { class: "fault", role: "alert" }, say(S.state.opening_error), say("Press Back to your runs to try again.")) : null,
     lacks.length ? [say("This is missing:"), list(lacks)] : chosen ? say("Nothing is missing.") : null, missing(),

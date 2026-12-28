@@ -235,6 +235,7 @@ class Plan:
     named: str = ""
     alone: bool = False
     agreed: frozenset | None = None
+    keep_model: place.Place | None = None
 
     @property
     def strata(self) -> bool:
@@ -1118,6 +1119,9 @@ class Work:
         values = {"embedding": plan.models / "search", "backups": plan.backups}
 
         values["machine name"] = place.NEUTRAL_NAME
+        if plan.keep_model:
+            for key in ("engine", "model", "vision", "lora", "backups"):
+                values[key] = getattr(plan.keep_model, key)
         if plan.engine:
             home = plan.engine_folder(self.tools.parts)
             program = strata.PYTHON if plan.strata else engine.PROGRAM
@@ -1171,6 +1175,8 @@ class Work:
 
     def _place(self) -> None:
         write_place(self.plan.data, self.place(), self.tools)
+        if self.plan.keep_model:
+            return
         system.private_folder(self.plan.data / "storage")
         file = self.plan.data / "storage" / first_run.CATALOG
         with first_run.LIST:

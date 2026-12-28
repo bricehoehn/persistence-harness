@@ -110,10 +110,15 @@ def big_folder(here: place.Place) -> Path | None:
     return search.parents[1] if good else None
 
 
-def lacking(data: Path, here: place.Place, parts: dict) -> list[str]:
+def lacking(data: Path, here: place.Place, parts: dict, *, files=None) -> list[str]:
     """What is missing of all that was installed, in plain words. A quick look at whether the files
     are there; empty when nothing has to be repaired."""
-    found = [f"{file.name}, for a model" for file in first_run.needed(data) if not file.is_file()]
+    if files is None:
+        files = first_run.repair_files(data)
+    found = [
+        f"{file.name} for {', '.join(sorted(sources))}"
+        for file, sources in files.items() if not file.is_file()
+    ]
     if here.embedding is not None:
         home = here.embedding / EMBEDDING_FOLDER / "snapshots" / parts["embed"]["version"]
         if not all((home / file["name"]).is_file() for file in parts["embed"]["files"]):
@@ -246,6 +251,7 @@ class Setup:
         self.work: Work | None = None
         self.kept = self._read()
         self.add, self.steps = add, STEPS
+        self._keep_model = None
         if add:
             self._open_again()
         self._files_of_before()
@@ -278,6 +284,17 @@ class Setup:
             self.steps = tuple(name for name in ADDED if name != "machine")
             firewall = values.get("machine", {}).get("firewall", True)
             values["machine"] = {"wanted": True, "firewall": firewall}
+        # A bundled model saved during setup may since have been removed. Repair
+        # shared components without downloading that model or adding it back.
+        tuning = self.kept.get("tuning", {})
+        chosen = self._value("model", "part")
+        if (
+            chosen and not self._server() and not here.problem
+            and tuning.get("for", [])[1:2] == [chosen]
+            and tuning.get("file") and Path(tuning["file"]) not in first_run.repair_files(self.data)
+        ):
+            self._keep_model = here
+            self.steps = tuple(name for name in self.steps if name in ("machine", "review"))
         new = {} if self.kept.get("adding") else dict.fromkeys(AFRESH)
         if new and not self.out.tools.walls(self.product["name"]):
             new["firewall"] = None
@@ -398,6 +415,7 @@ class Setup:
         looks = self.looks()
         with self._changed:
             steps = [self._step(name, looks) for name in self.steps]
+            files = first_run.repair_files(self.data) if self.add else None
             return {
                 "seq": self._seq,
                 "product": {name: self.product[name] for name in ("name", "version")},
@@ -407,15 +425,14 @@ class Setup:
                 "work": self._work(),
                 "adding": self.add,
                 "known": self._chosen(),
-                "missing": self._missing() if self.add else [],
-                "lacks": self._lacks(),
+                "missing": self._missing(files) if self.add else [],
+                "lacks": (
+                    lacking(self.data, self.out.place(), self.out.tools.parts, files=files)
+                    if self.add else []
+                ),
                 "opening": self._opening,
                 "opening_error": self.kept.get("first_error", ""),
             }
-
-    def _lacks(self) -> list[str]:
-        """What a repair is for."""
-        return lacking(self.data, self.out.place(), self.out.tools.parts) if self.add else []
 
     def _chosen(self) -> bool:
         """Whether the model is known that this PC was set up with. A repair then asks nothing."""
@@ -878,14 +895,16 @@ class Setup:
         test = self.kept.get("test", {})
         if server and test.get("for") == server and "engine" in test:
             server = {**server, **test["engine"]}
-        model = {} if server else self._model(looks)
-        fitting = self._see_resources(None, looks)[0]["proposed"]
+        model = {} if server or self._keep_model else self._model(looks)
+        fitting = ({"threads": 0, "context": 0} if self._keep_model
+                   else self._see_resources(None, looks)[0]["proposed"])
         computer, _why = self._computer(looks)
         return Plan(
             data=self.data,
             folder=folder or Path(value("places", "folder") or self._proposed_folder()),
             product=self.product,
-            engine=None if server else self._engine_part(looks),
+            engine=None if server or self._keep_model else self._engine_part(looks),
+            keep_model=self._keep_model,
             server=server,
             model=model.get("part"),
             file=Path(model["file"]) if "file" in model else None,
@@ -983,7 +1002,7 @@ class Setup:
             " the model reads and writes."
         )
 
-    def _missing(self) -> list[str]:
+    def _missing(self, references: dict[Path, set[str]]) -> list[str]:
         """What runs or models still need and this repair does not put back, and what helps."""
         plan, tools, said = self._plan(), self.out.tools, []
         if plan.machine and (file := machine.lost(plan.vm)):
@@ -1012,7 +1031,7 @@ class Setup:
         if plan.engine:
             programs = strata.PROGRAMS if plan.strata else (engine.PROGRAM,)
             coming |= {plan.engine_folder(tools.parts) / program for program in programs}
-        needed = first_run.needed(self.data)
+        needed = set(references)
         if plan.strata and plan.model:
             made = plan.model.replace("model-", "strata-")
             results = ("dense.gguf", "pictures.gguf", "ranks.bin")
@@ -1020,13 +1039,13 @@ class Setup:
             coming |= {f for f in folders if f.parent.parent == plan.models and f.name in results}
         for file in sorted(needed - coming):
             if not file.is_file():
-                said.append(
-                    f"The file {file} is missing. To load it again, add “{known[file]}” once more"
-                    " with “Add a model”."
+                source = ", ".join(sorted(references[file]))
+                action = (
+                    f"Add “{known[file]}” again with “Add a model”."
                     if file in known
-                    else f"The file {file} is missing, and a run or a model of yours needs it."
-                    " Put it back there."
+                    else "Restore the file at that location."
                 )
+                said.append(f"The file {file} is missing for {source}. {action}")
         return said
 
     @staticmethod
@@ -1298,7 +1317,7 @@ class Setup:
         card that is busy, changes none of it any more."""
         plan, kept = self._plan(), self.kept["values"]
         taken = {"places": {"folder": str(plan.folder)}, "machine": self._computer(looks)[0]}
-        if not self._server():
+        if not self._server() and not self._keep_model:
             taken |= {"engine": {"part": plan.engine}, "model": self._model(looks)}
             taken["resources"] = {"threads": plan.threads, "context": plan.context}
         return taken | kept
