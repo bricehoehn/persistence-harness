@@ -98,6 +98,14 @@ final class Desktop: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNaviga
         }
     }
 
+    #if canImport(Sparkle)
+    @objc private func toggleUpdateChecks(_ sender: NSMenuItem) {
+        guard let service = updater?.updater else { return }
+        service.automaticallyChecksForUpdates.toggle()
+        sender.state = service.automaticallyChecksForUpdates ? .on : .off
+    }
+    #endif
+
     private func setMenus() {
         let bar = NSMenu()
         func menu(_ title: String) -> NSMenu {
@@ -110,8 +118,12 @@ final class Desktop: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNaviga
         app.addItem(withTitle: "About " + appName, action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         #if canImport(Sparkle)
         if !preview && Bundle.main.object(forInfoDictionaryKey: "SUPublicEDKey") != nil {
-            updater = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
-            app.addItem(withTitle: "Check for Updates…", action: #selector(SPUStandardUpdaterController.checkForUpdates(_:)), keyEquivalent: "").target = updater
+            let controller = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
+            updater = controller
+            app.addItem(withTitle: "Check for Updates…", action: #selector(SPUStandardUpdaterController.checkForUpdates(_:)), keyEquivalent: "").target = controller
+            let checks = app.addItem(withTitle: "Automatically Check for Updates", action: #selector(toggleUpdateChecks(_:)), keyEquivalent: "")
+            checks.target = self
+            checks.state = controller.updater.automaticallyChecksForUpdates ? .on : .off
         }
         #endif
         app.addItem(.separator())

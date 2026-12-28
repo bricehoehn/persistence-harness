@@ -133,7 +133,7 @@ engine program, it receives everything the model reads and writes. This program
 does not control what that engine keeps or sends on; its maker's terms apply. A
 key you give for it is protected by Windows for your account.
 
-**New versions.** "Settings", "Application" has the switch "Look for new
+**New versions on Windows.** "Settings", "Application" has the switch "Look for new
 versions". While it is on, the program asks its page at GitHub which version is
 the newest: when you open its window, at most once an hour, and once a day while
 it stays open. "Check now" asks at once. If you press "Update now", the new
@@ -143,6 +143,12 @@ which version you have. Switch it off, and it does not ask.
 A version that has no such switch there does not look for new ones and contacts
 nobody about them. You find them here:
 https://github.com/bricehoehn/persistence-harness/releases
+
+**New versions on Mac.** The public Mac app uses Sparkle to check GitHub for
+updates. GitHub receives your internet address when the app checks or downloads
+an update. You can turn off “Automatically Check for Updates” in the Persistence
+Harness menu. “Check for Updates…” still works on request. Builds made with
+the local build script have no update feed.
 
 **Notifications on a phone (off unless you switch them on there).** To wake a
 phone whose page is closed, the program sends an empty message to the push

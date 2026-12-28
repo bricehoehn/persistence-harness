@@ -52,6 +52,8 @@ Use the existing Windows build machine with its pinned runtime downloads, WebVie
 
 ```powershell
 python -B app/release/build.py --public --terms $PrivateList --out $BuildOut --downloads $Downloads --webview2 $WebView --inno $Inno --sign $SignCommand
+$Version = (Get-Content app/product.json -Raw | ConvertFrom-Json).version
+.\tests\windows_update.ps1 -VersionFolder "$BuildOut\unpacked\app-$Version"
 .\app\release\sign.ps1 -Setup $Installer -Key $UpdateKey -Out $UpdateOut
 Copy-Item -LiteralPath $Installer -Destination $UpdateOut
 python -B app/release/check_update.py $UpdateOut
@@ -60,6 +62,15 @@ python -B app/release/check_update.py $UpdateOut
 Test the signed installer, upgrading from the previous version and preserving the existing run selection, prompts, history, model choice and disk. Confirm that the Windows launcher still accepts the signed update.
 
 ## Final checks and release
+
+Compare the `source` line of the extracted Windows `BUILD.txt` with the Mac
+`Contents/Resources/Payload/source/mac-runtime.json` commit and the release
+commit from `git rev-parse HEAD`. All three must match. The separate Windows
+`commit` line identifies packaged contents and is not the source revision.
+Check that the Mac app menu can switch automatic checks off and on, that this
+choice survives a relaunch and that a manual check still works while off.
+On Windows, check the corresponding switch under Settings, Application.
+Both clients should offer an update before installing it.
 
 On both systems validate a fresh installation, the original Run Management tabs, a checkpoint and a switch. With the operator's approval use disposable runs to verify Start, one message, normal stop, VM boot and Screen, the network switch in both positions and confirmed shutdown. Exercise emergency stop only on a dedicated test system with explicit consent. Verify that idle updates preserve data and a busy service keeps its run.
 

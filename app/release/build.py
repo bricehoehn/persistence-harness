@@ -464,7 +464,7 @@ def fill(plan: Plan) -> None:
     mark = hashlib.sha1(list_files(plan.stage).encode()).hexdigest()
     kind = "" if plan.public or product.shown else "TEST BUILD - not for release\r\n"
     title = f"{product.name} {product.shown or product.version}"
-    text = f"{title}\r\n{kind}commit {mark}\r\ntime {plan.stamp}\r\n"
+    text = f"{title}\r\n{kind}commit {mark}\r\ntime {plan.stamp}\r\nsource {plan.commit}\r\n"
     (version / "BUILD.txt").write_bytes(text.encode())
 
 

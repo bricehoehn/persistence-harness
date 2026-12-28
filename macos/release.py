@@ -207,7 +207,8 @@ def main():
                 args.error("The Sparkle public key does not match this signing account.")
             run(*scan, payload / "source")
             info.update(SUPublicEDKey=a.update_public_key, SUFeedURL=BASE + "latest/download/appcast.xml",
-                        SUAllowsAutomaticUpdates=False, SUEnableInstallerLauncherService=False)
+                        SUEnableAutomaticChecks=True, SUAllowsAutomaticUpdates=False,
+                        SUEnableInstallerLauncherService=False)
             options = ["-F", c / "Frameworks", "-framework", "Sparkle",
                        "-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"]
         (c / "Info.plist").write_bytes(plistlib.dumps(info))

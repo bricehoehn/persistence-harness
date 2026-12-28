@@ -14,6 +14,11 @@ def check(app):
     meta = json.loads((payload / "source/mac-runtime.json").read_bytes())
     info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
     product = json.loads((payload / "source/app/product.json").read_bytes())
+    repo = Path(__file__).resolve().parents[1]
+    assert meta["commit"] == subprocess.check_output(
+        ["git", "-C", repo, "rev-parse", "HEAD"], text=True).strip()
+    assert product["version"] == json.loads((repo / "app/product.json").read_bytes())["version"]
+    assert info["CFBundleVersion"] == plistlib.loads((repo / "macos/Info.plist").read_bytes())["CFBundleVersion"]
     assert info["CFBundleShortVersionString"] == product["version"]
     assert info["HarnessPreview"] == meta["preview"]
     if meta["preview"]:
@@ -23,7 +28,11 @@ def check(app):
         assert info["CFBundleIdentifier"] == "local.persistence-harness.launcher"
         assert "SUFeedURL" not in info and "SUPublicEDKey" not in info
     else:
-        assert meta["folder"] == "Persistence Harness" and info["SUFeedURL"].endswith("/appcast.xml")
+        assert meta["folder"] == "Persistence Harness"
+        assert info["SUFeedURL"] == product["address"] + "/releases/latest/download/appcast.xml"
+        assert info["SUPublicEDKey"] and info["SUEnableAutomaticChecks"] is True
+        assert info["SUAllowsAutomaticUpdates"] is False
+        assert (app / "Contents/Frameworks/Sparkle.framework").is_dir()
     with tempfile.TemporaryDirectory() as folder:
         home = Path(folder).resolve() / "Test account"
         home.mkdir(mode=0o700)

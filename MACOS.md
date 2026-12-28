@@ -22,6 +22,16 @@ Use an Apple Silicon Mac running macOS 14 or later. This is a local build. There
 3. Finder opens the new folder in Downloads. Open the disk image and drag **Persistence Harness** to Applications. Keep a backup before replacing an older app. Open it from Applications.
 4. For a future update, repeat these steps after stopping your runs and quitting the app. A local build does not update automatically. Keep the old app until you have checked the new one.
 
+## Updates
+
+The public Mac app checks the same GitHub release as the Windows app. Use
+**Persistence Harness** to turn **Automatically Check for Updates** on or off
+or choose **Check for Updates…**. Installation still asks for your approval.
+
+An existing local build needs one manual upgrade to a public build to enable
+these controls. Stop your runs, quit the app, and keep a backup of the old app
+and data before replacing the app. The preview uses separate data.
+
 ## First setup
 
 Use a local OpenAI-compatible model server that supports streaming and tool calls. Enter its local address, exact model ID and context size. Setup downloads about 1.34 GB for memory search. The Windows model installer, cloud sign-in and Windows maintenance tools are unavailable on Mac.
