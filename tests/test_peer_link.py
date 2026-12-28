@@ -710,6 +710,14 @@ class PauseAndEnd(unittest.TestCase):
         two.work(), one.work(), two.work()
         self.assertEqual((texts(two, "in"), states(two, "in")), (["on its way"], ["missed"]))
 
+    def test_both_end_it_before_either_hears_of_it(self):
+        """The one that comes second finds the other gone, and still gives its place at the relay back."""
+        relay, one, two = pair(self)
+        for side in (one, two):
+            side.links.end(side.row["id"])
+        self.assertEqual((one.work(), two.work()), (False, False))
+        self.assertEqual(relay.relay.db.execute("SELECT COUNT(*) FROM rooms").fetchone()[0], 0)
+
     def test_one_that_was_given_to_the_model_at_the_very_end(self):
         """The run has it in its archive, and says so only after the other side's end was taken in."""
         relay, one, two = pair(self)

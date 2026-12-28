@@ -837,8 +837,9 @@ class Courier:
         links = self.links
         if links.clock() - (row["ended"] or 0) < LIFE_SECONDS:
             carrier = self._go(row)
-            with contextlib.suppress(Closed):
+            with contextlib.suppress(Closed):  # the other side has left before: nobody to tell it
                 self._put_all(carrier)
+            with contextlib.suppress(Closed):
                 carrier.leave()
         links.left(self.made)
         return False
