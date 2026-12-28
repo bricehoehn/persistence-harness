@@ -329,8 +329,9 @@ function engine(s, way) {
   const options = (s.options || []).map((o) => choice("engine", o.id, s.taken, named(o), o.note, [o.id === s.proposed ? el("span", { class: "tag", text: "Picked for your PC" }) : null, exact(o)], false,
     (v) => take("engine", { part: v }, true)));
   return el("div", { role: "radiogroup", "aria-label": "Engine" },
-    choice("way", "ours", way, "Set one up for me", "Strata or llama.cpp, downloaded and set for your PC.", null, false, to),
-    way === "ours" ? el("div", { role: "radiogroup", "aria-label": "For your graphics card", class: "inner" }, options, s.why ? say(s.why, "note") : null) : null,
+    s.keep ? choice("way", "ours", way, "Keep my current models", "Leave the model list unchanged.", null, false, to)
+      : choice("way", "ours", way, "Set one up for me", "Strata or llama.cpp, downloaded and set for your PC.", null, false, to),
+    way === "ours" && !s.keep ? el("div", { role: "radiogroup", "aria-label": "For your graphics card", class: "inner" }, options, s.why ? say(s.why, "note") : null) : null,
     choice("way", "program", way, "Start my own engine program", "An engine on this PC. It is started and ended together with your run.", null, false, to),
     way === "program" ? ownProgram(s) : null,
     choice("way", "own", way, "It already runs", "A server on this PC that you start and end yourself.", null, false, to),
@@ -471,7 +472,7 @@ function choices() {
   if (adding && step("model").none && !lacks.length && !S.state.missing?.length &&
       !review.problems.length && !review.items.some((item) => item.id === "vc-runtime") &&
       !S.state.opening_error && !step("machine").values.wanted) {
-    return { parts: [title("Repair"), say("Nothing is missing."), computer(), fault("main")], buttons: [leave()] };
+    return { parts: [title("Repair"), say("Nothing is missing."), computer(), advanced(), fault("main")], buttons: [leave()] };
   }
   if (adding) return { parts: [title("Repair"), say("Your runs wait meanwhile. They keep what they have."),
     S.state.opening_error ? el("div", { class: "fault", role: "alert" }, say(S.state.opening_error), say("Press Back to your runs to try again.")) : null,

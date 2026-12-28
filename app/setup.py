@@ -294,7 +294,7 @@ class Setup:
             and tuning.get("file") and Path(tuning["file"]) not in first_run.repair_files(self.data)
         ):
             self._keep_model = here
-            self.steps = tuple(name for name in self.steps if name in ("machine", "review"))
+            self.steps = tuple(name for name in self.steps if name not in ("model", "resources"))
         new = {} if self.kept.get("adding") else dict.fromkeys(AFRESH)
         if new and not self.out.tools.walls(self.product["name"]):
             new["firewall"] = None
@@ -689,6 +689,8 @@ class Setup:
         return "" if "cuda" in name else "not measured: may be slow or not fit"
 
     def _see_engine(self, values, looks):
+        if self._keep_model:
+            return {"values": {}, "keep": True, "lines": setup_engine.LINES, "mine": self._mine()}, [], True
         parts = self.out.tools.parts
         best = self._proposed_engine(self._kind(self._model(looks)), looks)
         options = [
@@ -1088,6 +1090,9 @@ class Setup:
             self._note(
                 values=self._fitting(name, chosen if kept is None else {**chosen, name: kept})
             )
+            if name == "engine" and self._keep_model:
+                self._keep_model = None
+                self.steps = tuple(s for s in ADDED if s != "machine" or s in self.steps)
             if name == "resources":
                 self._note(tuning=None)
             self._note(ended=None)

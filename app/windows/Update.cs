@@ -404,7 +404,9 @@ internal sealed class Update : IDisposable
         }
         busy = false;
         if (ended) return;
-        Report(asked || !Before(offer) ? "offer" : "", 0, "", !asked ? "" : words ?? (offer == null ? "Version " + Product.Version + " is the newest one." : ""));
+        if (asked && words == null && offer == null)
+            words = "Installed version " + Product.Version + ". No newer Windows release is available.";
+        Report(asked || !Before(offer) ? "offer" : "", 0, "", asked ? words ?? "" : "");
         if (!asked && words == null && offer != null && !Before(offer))
             tell("Version " + offer.Version + " is available", "Click here to see what is new. Nothing is installed without your yes.", Asked);
         var then = waits;

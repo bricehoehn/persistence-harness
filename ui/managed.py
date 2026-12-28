@@ -6,7 +6,7 @@ import webbrowser
 from contextlib import contextmanager, suppress
 from pathlib import Path
 
-from harness import approval_session, place, startguard
+from harness import approval_session, cloud, own_engine, place, startguard
 from harness.life_folder import LifeLock
 from harness.machine_settings import MachineSettingsError
 from harness.owner_checkpoints import _storage
@@ -23,6 +23,7 @@ from .run_host import RunHost
 from .server import HOST, WindowServer, _GuardedHandler
 
 _FOLDERS = ("registry", "drafts", "prompts", "prepared", "branches", "recovery")
+_OPTIONAL = (cloud.FOLDER.name, own_engine.FOLDER.name)
 _LOCK = "viewer.lock"
 START_CLOSES = 60.0
 _ACCESS = "access"
@@ -339,7 +340,10 @@ def viewer(life: Path, storage: Path, initialize_as: str | None, *, backend, app
         entries.discard(_ACCESS)
         if application:
 
-            application.unknown = sorted(entries - set(_FOLDERS))
+            application.unknown = sorted(
+                name for name in entries.difference(_FOLDERS)
+                if name not in _OPTIONAL or not (storage / name).is_dir()
+            )
             entries &= set(_FOLDERS)
             if initialize_as is None and (lacking := sorted(set(_FOLDERS) - entries)):
                 raise StorageError(f"This is missing in {storage}: {', '.join(lacking)}.")

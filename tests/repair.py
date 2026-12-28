@@ -110,6 +110,21 @@ class Repair(unittest.TestCase):
     def test_damaged_place_does_not_skip_model_setup(self):
         self.assertIn("model", self.repair(problem="Cannot read location").steps)
 
+    def test_custom_engine_can_still_be_chosen_without_reinstalling_compact(self):
+        repair = self.repair()
+        with patch.object(repair, "_mine", return_value=[{"model": "Custom"}]):
+            step = next(s for s in repair.state()["steps"] if s["id"] == "engine")
+        self.assertTrue(step["keep"])
+        self.assertEqual(step["mine"], [{"model": "Custom"}])
+        settings = {"url": "http://127.0.0.1:8099", "context": 32768, "model": "Custom",
+                    "vision": False, "program": "engine.exe", "args": [], "folder": "",
+                    "model_file": "", "seconds": 300}
+        repair._do_step({"step": "engine", "values": settings})
+        self.assertIn("model", repair.steps)
+        self.assertIsNone(repair._keep_model)
+        self.assertEqual(repair._server(), settings)
+        self.assertNotIn("model", repair.kept["values"])
+
     def test_real_repair_choices_remain_without_a_model_download(self):
         repair = self.repair()
         repair.out.tools.runtime = lambda: {"installed": False}

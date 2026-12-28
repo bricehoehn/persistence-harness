@@ -10,6 +10,7 @@ Use a clean publisher checkout and the project's normal approved Git identity. C
 python -B app/release/check_personal.py --terms "$PRIVATE_LIST" --repository .
 python -B tests/release_tree.py
 python -B -m unittest discover -s tests -p windows_vm.py
+python -B -m unittest discover -s tests -p repair.py
 PYTHONPATH=. python -B tests/macos_vm.py
 PYTHONPATH=. python -B tests/mac_host.py
 PYTHONPATH=. python -B tests/mac_update.py
