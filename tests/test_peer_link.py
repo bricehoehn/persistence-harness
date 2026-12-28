@@ -1,7 +1,9 @@
 """The connection between two sides and what goes wrong with it: a relay that is off, a relay that
 lies, copies, changed messages, wrong clocks, restarts, too many messages, and a side of another
 version. Two made-up PCs and the real relay over HTTP; only time is made up."""
+import contextlib
 import secrets
+import sqlite3
 import threading
 import time
 import unittest
@@ -318,6 +320,44 @@ class OffAndOnAgain(unittest.TestCase):
         for _ in range(2):
             one.work(), two.work()
         self.assertEqual((states(one), texts(two, "in")), (["got"], ["hello"]))
+
+    def test_a_whole_pc_set_back_to_an_earlier_day(self):
+        """A backup or a snapshot of the whole PC or virtual machine is put back: its store of the
+        connection is the old one again, while the other side has seen more since. What this side says
+        next must still arrive, and nothing may be called delivered that did not."""
+        relay, one, two = pair(self)
+
+        def both_ways(name):
+            for side in (one, two):
+                side.say(f"{name} from {side.run.name}")
+            for side in (one, two, one, two):
+                side.work()
+            on([one, two, relay], 61)
+
+        both_ways("before")
+        earlier = self.store_of(one)
+        for k in range(3):
+            both_ways(f"since {k}")
+        self.put_back(one, earlier)
+        for k in range(3):
+            both_ways(f"after {k}")
+        self.assertEqual(states(one)[1:], ["got"] * 3)
+        self.assertEqual([t for t in texts(two, "in") if "after" in t], [f"after {k} from one" for k in range(3)])
+        self.assertEqual([t for t in texts(one, "in") if "after" in t], [f"after {k} from two" for k in range(3)])
+        self.assertEqual(states(two), ["got"] * 7)
+
+    def store_of(self, side):
+        with side.links._open() as db:
+            return "\n".join(db.iterdump())
+
+    def put_back(self, side, dump):
+        side.courier.close()
+        for file in side.home.glob("peer.db*"):
+            file.unlink()
+        with contextlib.closing(sqlite3.connect(side.home / peer_store.FILE)) as db:
+            db.executescript(dump)
+            db.execute(f"PRAGMA user_version={peer_store.FORM}")
+            db.execute("PRAGMA journal_mode=WAL")
 
     def test_an_answer_to_the_invitation_that_was_lost_on_its_way(self):
         plain_keys(self)

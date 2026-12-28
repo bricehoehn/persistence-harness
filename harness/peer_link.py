@@ -11,8 +11,10 @@ the network either, but `Courier.work`, which has a thread of its own.
     approve()   -> welcome, state open
                                                    the welcome comes: state open
 
-Every message has a number, counted for each direction from 1, and an id. A number that was seen
-once is refused for ever (`seen_to` and the rows above it), whatever the clocks say. What was taken in
+Every message has a number, going up for each direction, and an id. A number that was seen
+once is refused for ever (`seen_to` and the rows above it), whatever the clocks say. A number is never
+below the time in milliseconds: when a backup or a snapshot of the whole PC or virtual machine is put
+back, this side has forgotten which numbers it used since, and must not use one of them again. What was taken in
 is confirmed to its sender (kind "got"); what is not confirmed is given to the relay again every
 AGAIN_SECONDS, sealed as it was, until LIFE_SECONDS are over.
 """
@@ -365,6 +367,7 @@ class Links:
         """Number it, seal it and keep it to be sent. Call in a transaction."""
         made, now = row["id"], self.clock()
         seq = db.execute("SELECT next_seq FROM connections WHERE id=?", (made,)).fetchone()[0]
+        seq = max(seq, min(int(now * 1000), HIGHEST // 2))
         mid = mid or secrets.token_hex(16)
         said = {"v": 1, "kind": kind, "n": seq, "id": mid, "at": round(now, 3), **(more or {})}
         if text is not None:
