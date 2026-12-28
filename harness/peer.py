@@ -19,6 +19,7 @@ which nothing sets back) is written so that a crash at any point neither loses n
 
 from __future__ import annotations
 
+import math
 import secrets
 import sqlite3
 import threading
@@ -351,7 +352,8 @@ class Peer:
             self.settle()
             self.links.send(self.made, "", text, check=True)
         except NotSent as no:
-            at = fmt_ts(no.at, self.s.shown_timezone) if no.at is not None else ""
+            # Shown to the minute, as the time is: the next whole one, so that at the time said it does go.
+            at = fmt_ts(math.ceil(no.at / 60) * 60, self.s.shown_timezone) if no.at is not None else ""
             return ToolResult(NOT_SENT[no.why].format(at=at), is_error=True)
         except TROUBLE as e:
             self._trouble(e)

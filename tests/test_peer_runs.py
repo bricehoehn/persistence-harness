@@ -1,6 +1,7 @@
 """The real loop of a run with a connection: what the model is given, what ends its pause, and that a
 crash, a dead relay, a broken store, an old checkpoint or a copied run folder neither loses, doubles
 nor stops anything. The model's replies are written here; there is no machine behind the run."""
+import math
 import shutil
 import sqlite3
 import subprocess
@@ -72,9 +73,19 @@ class WhatTheModelHas(Two):
         self.A.call("link_send", text="one")
         (first,) = self.a.links.conversation(self.a.row["id"])
         no = self.A.call("link_send", text="two")
-        at = fmt_ts(first["made"] + self.a.row["gap"], self.A.s.shown_timezone)
+        at = fmt_ts(math.ceil((first["made"] + self.a.row["gap"]) / 60) * 60, self.A.s.shown_timezone)
         self.assertEqual(no, f"[not sent: the limit on how many can be sent is reached; the next can be sent at {at}]")
         self.assertEqual(len(self.A.items(A.PEER_OUT)), 1)
+
+    def test_at_the_time_that_is_said_the_next_one_goes(self):
+        """The model sees whole minutes. A time that is over already by what it sees would make it try in vain."""
+        self.a.clock.now = 1_800_000_010.0  # 08:00:10 UTC; the next may go at 08:01:10
+        object.__setattr__(self.A.s, "shown_timezone", "UTC")
+        self.A.call("link_send", text="one")
+        self.a.clock.now += 55  # 08:01:05, which the model sees as 08:01
+        self.assertIn("sent at 2027-01-15 08:02 UTC]", self.A.call("link_send", text="two"))
+        self.a.clock.now = 1_800_000_120.0  # 08:02
+        self.assertIn("[sent;", self.A.call("link_send", text="two"))
 
     def test_each_side_is_told_the_time_of_its_own_zone(self):
         """The same moment, in the zone that each run shows its model."""

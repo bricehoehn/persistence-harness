@@ -232,6 +232,35 @@ class Nonsense(Asked):
         self.assertEqual(self.fetched(A), [])
 
 
+    def test_the_answer_arrives_when_a_request_is_refused_before_it_was_read(self):
+        """A wrong key is answered from the head of the request. Its body, still on the way then, must
+        not break the connection off before the answer was read."""
+        body = json.dumps({"side": mark(A), "join": mark(JOIN), "expires_in": 3600}).encode()
+        head = b"POST /v1/rooms HTTP/1.1\r\nAuthorization: Bearer wrong\r\nContent-Length: %d\r\n\r\n" % len(body)
+        with socket.create_connection(("127.0.0.1", self.relay.port), 5) as s:
+            s.sendall(head)
+            time.sleep(0.3)
+            s.sendall(body)
+            time.sleep(0.3)
+            got = b""
+            while part := s.recv(4096):
+                got += part
+        self.assertTrue(got.startswith(b"HTTP/1.1 401 "), got[:40])
+        self.assertIn(b"The access key of the relay is not right.", got)
+
+    def test_a_refused_request_that_never_ends_is_let_go(self):
+        began = time.monotonic()
+        with socket.create_connection(("127.0.0.1", self.relay.port), 10) as s:
+            s.sendall(b"POST /v1/rooms HTTP/1.1\r\nAuthorization: Bearer wrong\r\nContent-Length: 9000\r\n\r\n")
+            while s.recv(4096):
+                pass
+            with self.assertRaises(OSError):
+                for _ in range(100):
+                    s.sendall(b"x")
+                    time.sleep(0.1)
+        self.assertLess(time.monotonic() - began, relay_program.REST_SECONDS + 3)
+
+
 class AsAProgram(unittest.TestCase):
     def test_it_makes_its_own_key_and_says_so_once(self):
         data = folder(self)
