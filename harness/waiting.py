@@ -121,6 +121,8 @@ class Waiting:
 
             if self.post is not None and self.s.post_notice and post.arrivals_owed(self.store):
                 return "event"
+            if self.peer is not None and self.peer.news():
+                return "event"
             if self.control.pc_in_use():
                 self._hold()
                 self.live.state(kind, until=until)
@@ -334,7 +336,11 @@ class Waiting:
         """In the result transaction, give an alarm or successful watch its usual
         time line even when calls follow one another without a pause."""
         watches = getattr(self, "watches", None)
-        if not self._alarm_due(self.clock()) and (watches is None or not watches.fired_untold()):
+        if (
+            not self._alarm_due(self.clock())
+            and (watches is None or not watches.fired_untold())
+            and (self.peer is None or not self.peer.news())
+        ):
             return []
         line = self._wake_text(ctx)
         return [{"type": "text", "text": line}, *self._take_wake_pictures()]
@@ -410,6 +416,9 @@ class Waiting:
         shown_alarms = list(carry.get("alarms", [])) + alarms
         shown_notices = list(carry.get("notices", [])) + notices
         shown_watches, event_meta = self._watch_lines(now, starting, carry)
+        if self.peer is not None:
+            of_peer, peer_meta = self.peer.lines(ctx, carry)
+            shown_watches, event_meta = [*shown_watches, *of_peer], {**event_meta, **peer_meta}
         if self.s.time_line_when_made:
 
             now = self.clock()

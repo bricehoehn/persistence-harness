@@ -40,8 +40,8 @@ NOT_RUN = "[not run]"
 NOT_BEGUN = "{n} pending calls had not begun and were not run"
 PICTURES = "pending_tool_pictures"
 DELAYED = "delayed"
-SOURCES = {A.MACHINE: "from your machine", A.WEB: "from the web"}
-SERIAL = {"desktop", "web_search", "search", "set_watch", "read_mail", "send_mail"}
+SOURCES = {A.MACHINE: "from your machine", A.WEB: "from the web", A.PEER: "from another AI"}
+SERIAL = {"desktop", "web_search", "search", "set_watch", "read_mail", "send_mail", "link_send", "link_read"}
 
 
 def resource(name):

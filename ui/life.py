@@ -62,6 +62,7 @@ from harness.life_folder import (
 )
 from harness.life_folder import target_settings as life_settings
 from harness.live import REPLY_FILE, waiting_before_first_step
+from harness.peer import OFFERED
 from harness.loop import (
     OLD_STOP_RECORDS,
     PC_HELD,
@@ -389,7 +390,7 @@ def start_runner(folder: Path, output: Path) -> tuple[Any, Optional[Path]]:
 
 
 _KNOWN_KINDS = (A.THOUGHT, A.CUT_REPLY, A.ACTION, A.OBSERVATION, A.WAKE, A.RECALL, A.MAIL_IN,
-                A.MAIL_OUT, A.JOURNAL, A.NOTE_EDIT)
+                A.MAIL_OUT, A.JOURNAL, A.NOTE_EDIT, A.PEER_IN, A.PEER_OUT)
 GROUPS: dict[str, tuple[str, str]] = {
     "thinking": ("Thinking", "(kind='thought' AND json_extract(meta, '$.thinking') IS NOT NULL)"),
     "wrote": ("Said (not sent to you)", "((kind='thought' AND json_extract(meta, '$.thinking') IS NULL) "
@@ -398,6 +399,7 @@ GROUPS: dict[str, tuple[str, str]] = {
     "came_back": ("Results", "kind='observation'"),
     "shown": ("Shown by the harness", "kind IN ('wake', 'recall')"),
     "mail": ("Messages", "kind IN ('mail_in', 'mail_out')"),
+    "peer": ("Texts of another AI", "kind IN ('peer_in', 'peer_out')"),
     "journal": ("Journal", "kind='journal'"),
     "notes": ("Notes", "kind='note_edit'"),
     "records": ("Harness records", f"kind NOT IN ({', '.join(repr(k) for k in _KNOWN_KINDS)})"),
@@ -443,6 +445,8 @@ TOOL_WORDS = {
     "send_mail": "wrote to {who}",
     "web_search": "searched the web",
     "read_page": "opened a page",
+    "link_send": "wrote to the AI in another harness",
+    "link_read": "read a text from the AI in another harness",
     "desktop": "used the model's screen",
 }
 
@@ -515,7 +519,7 @@ def _group(kind: str, meta: dict) -> str:
         return "thinking" if meta.get("thinking") else "wrote"
     return {A.CUT_REPLY: "wrote", A.ACTION: "did", A.OBSERVATION: "came_back", A.WAKE: "shown",
             A.RECALL: "shown", A.MAIL_IN: "mail", A.MAIL_OUT: "mail", A.JOURNAL: "journal",
-            A.NOTE_EDIT: "notes"}.get(kind, "records")
+            A.NOTE_EDIT: "notes", A.PEER_IN: "peer", A.PEER_OUT: "peer"}.get(kind, "records")
 
 
 def _sort(kind: str, group: str, meta: dict, text: str) -> str:
@@ -683,8 +687,8 @@ class Life:
             },
             "no_door": no_door,
             "post": bool(s.post_program) and not disabled,
-            "groups": {k: v[0] for k, v in GROUPS.items()},
-            "sorts": list(SORTS),
+            "groups": {k: v[0] for k, v in GROUPS.items() if k != "peer" or self._has_peer()},
+            "sorts": [k for k in SORTS if k != "peer" or self._has_peer()],
             "pictures": not disabled and self.pictures_supported(),
             "files": message_files.facts(self),
             "limits": {
@@ -835,8 +839,8 @@ class Life:
             name = str(meta.get("tool", text.partition(" ")[0]))
             return TOOL_WORDS.get(name, f"used {name}").replace("{who}", who)
         if kind == A.OBSERVATION:
-            where = {A.MACHINE: " from the model's machine", A.WEB: f" from the web ({origin or 'a page'})"
-                     }.get(source, "")
+            where = {A.MACHINE: " from the model's machine", A.WEB: f" from the web ({origin or 'a page'})",
+                     A.PEER: ": a text from another AI"}.get(source, "")
             return f"result{where}" + (": an error" if meta.get("is_error") else "")
         if kind == A.WAKE:
             if meta.get("description"):
@@ -850,6 +854,10 @@ class Life:
             return f"message from {who}" if source == A.OWNER else "message"
         if kind == A.MAIL_OUT:
             return f"message to {who}"
+        if kind == A.PEER_IN:
+            return "text from another AI"
+        if kind == A.PEER_OUT:
+            return "text to another AI"
         if kind == A.JOURNAL:
             return "journal entry"
         if kind == A.NOTE_EDIT:
@@ -1156,6 +1164,14 @@ class Life:
             return {"emergency": None, "stop": None}
         control = Control(self.s.control_dir)
         return {"emergency": control.emergency(), "stop": control.stop_request()}
+
+    def _has_peer(self) -> bool:
+        """Only a run that was ever connected to another AI has a filter for its texts."""
+        if self.db.waiting:
+            return False
+        return bool(self.state.get(OFFERED)) or self.db.one(
+            "SELECT 1 FROM items WHERE kind IN (?,?) LIMIT 1", A.PEER_IN, A.PEER_OUT
+        ) is not None
 
     def _held(self) -> bool:
         if self.state.get("pc_held"):

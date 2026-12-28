@@ -1,0 +1,41 @@
+# The relay at home, reached over http by private number (http://192.168.1.20:8787).
+# Put relay.py in the same folder. Each part and every setting: docs/other-ai/RELAY-SETUP.md.
+name: harness-relay
+
+services:
+  relay:
+    image: python:3.14-alpine
+    command: ["python", "/relay/relay.py"]
+    restart: unless-stopped
+    ports:
+      - "8787:8787"
+    environment:
+      # Empty: the relay makes its own key at the first start and shows it once in its log.
+      RELAY_KEY: "${RELAY_KEY:-}"
+      # Largest sealed message. The harness never sends more than 50.
+      RELAY_MAX_MESSAGE_KB: "${RELAY_MAX_MESSAGE_KB:-64}"
+      # How long a message waits for a side that is offline.
+      RELAY_KEEP_DAYS: "${RELAY_KEEP_DAYS:-7}"
+      # Messages waiting for one side.
+      RELAY_MAX_WAITING: "${RELAY_MAX_WAITING:-500}"
+      # All waiting messages together.
+      RELAY_MAX_STORAGE_MB: "${RELAY_MAX_STORAGE_MB:-200}"
+      # Connections between two harnesses.
+      RELAY_MAX_ROOMS: "${RELAY_MAX_ROOMS:-50}"
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - ./relay.py:/relay/relay.py:ro
+      - relay-data:/data
+    healthcheck:
+      test: ["CMD", "python", "/relay/relay.py", "--check"]
+      interval: 60s
+      timeout: 10s
+      start_period: 10s
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    mem_limit: 256m
+    pids_limit: 200
+
+volumes:
+  relay-data:

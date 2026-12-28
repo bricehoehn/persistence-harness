@@ -401,7 +401,7 @@ UNDER, TOO_FEW = f"under {FEW}", "too few to say"
 
 _NAMED = ("shell", "set_watch", "desktop", "web_search", "read_page", "search", "read")
 _NAMED += ("notes_add", "notes_replace", "pause", "set_alarm", "end_context")
-_OF_MESSAGES = ("read_mail", "send_mail")
+_OF_MESSAGES = ("read_mail", "send_mail", "link_send", "link_read")
 _ENDS = (contexts.VOLUNTARY, contexts.AUTOMATIC, contexts.INTERRUPTED, contexts.ENDED_RUN)
 _ENDS += ("open", "not_recorded")
 _CALLS = ("count", "refused", "not_run", "failed", "same_as_previous")

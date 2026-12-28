@@ -1,0 +1,57 @@
+# The relay on a VPS, reached over https by name (https://relay.example.com). Caddy gets the
+# certificate and renews it. RELAY_DOMAIN is the name, which must point at this VPS, and the VPS
+# must let in ports 80 and 443. Put relay.py in the same folder. Details: docs/other-ai/RELAY-SETUP.md.
+name: harness-relay
+
+services:
+  relay:
+    image: python:3.14-alpine
+    command: ["python", "/relay/relay.py"]
+    restart: unless-stopped
+    environment:
+      # Empty: the relay makes its own key at the first start and shows it once in its log.
+      RELAY_KEY: "${RELAY_KEY:-}"
+      # Largest sealed message. The harness never sends more than 50.
+      RELAY_MAX_MESSAGE_KB: "${RELAY_MAX_MESSAGE_KB:-64}"
+      # How long a message waits for a side that is offline.
+      RELAY_KEEP_DAYS: "${RELAY_KEEP_DAYS:-7}"
+      # Messages waiting for one side.
+      RELAY_MAX_WAITING: "${RELAY_MAX_WAITING:-500}"
+      # All waiting messages together.
+      RELAY_MAX_STORAGE_MB: "${RELAY_MAX_STORAGE_MB:-200}"
+      # Connections between two harnesses.
+      RELAY_MAX_ROOMS: "${RELAY_MAX_ROOMS:-50}"
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - ./relay.py:/relay/relay.py:ro
+      - relay-data:/data
+    healthcheck:
+      test: ["CMD", "python", "/relay/relay.py", "--check"]
+      interval: 60s
+      timeout: 10s
+      start_period: 10s
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    mem_limit: 256m
+    pids_limit: 200
+
+  caddy:
+    image: caddy:2-alpine
+    command: ["caddy", "reverse-proxy", "--from", "${RELAY_DOMAIN:?Give the relay's name in RELAY_DOMAIN}", "--to", "relay:8787"]
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - caddy-data:/data
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    pids_limit: 200
+
+volumes:
+  relay-data:
+  caddy-data:

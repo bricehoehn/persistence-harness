@@ -218,6 +218,10 @@ def describe_source(item: Item, notes_path: str = NOTES_PATH, fixed: bool = Fals
         return READ_MAIL_SHOWN
     if item.kind == A.NOTE_EDIT and item.meta.get("via") in OUTSIDE_NOTE_CHANGES:
         return f"a version of {notes_path} changed from outside"
+    if item.source == A.PEER:
+        return "a text from another AI, in another harness"
+    if item.kind == A.PEER_OUT:
+        return "you sent this to another AI"
     if item.source == A.WEB:
         return f"you read this at {item.origin}" if item.origin else "you read this on a web page"
     if item.source == A.OWNER:

@@ -90,6 +90,7 @@ from . import (
     lessons,
     machine,
     message_files,
+    peer,
     prompts,
     run_choices,
     run_drafts,
@@ -152,6 +153,7 @@ _INTERVENTIONS = {
     "/api/files/forget",
     "/api/pc",
     internet.ROUTE,
+    *(peer.INVITE, peer.ACCEPT, peer.APPROVE, peer.SET),
     "/api/power/start",
     ALLOW_ROUTE,
     runs.START,
@@ -204,6 +206,7 @@ OWNER_POST_LIMITS = {
     application.OFF_PROGRESS: 256,
     ALLOW_ROUTE: 256,
     **dict.fromkeys(training.WRITES, training.BODY_LIMIT),
+    **dict.fromkeys(peer.ACTS, peer.BODY_LIMIT),
     **dict.fromkeys(lessons.WRITES, lessons.BODY_LIMIT),
     **dict.fromkeys(copies.WRITES, copies.BODY_LIMIT),
 }
@@ -367,6 +370,8 @@ class WindowServer(ThreadingHTTPServer):
         self._life = life
         self.backup_check = storage.BackupCheck(life)
         self.training = training.Training(life)
+        self.peer = life.peer_keeper = peer.Keeper(life)
+        self.peer.start()
         self.lessons = lessons.LessonFinding(life, self._run_locks, self._being_started)
         self._begun = False
         self.preparing: set[Handler] = set()
@@ -759,6 +764,7 @@ class WindowServer(ThreadingHTTPServer):
         super().server_close()
         self._close_checkpoints()
         self.training.close()
+        self.peer.close()
         self.lessons.close()
         self.access.close()
         if self.automation:
@@ -2086,6 +2092,7 @@ class Handler(BaseHTTPRequestHandler):
                 (runs.WRITES, self._runs_request),
                 (training.WRITES, self._training_request),
                 (lessons.WRITES, self._lessons_request),
+                (peer.ACTS, self._post_api),
             ):
                 if url.path in writes:
                     return change(url.path, body)
@@ -2164,7 +2171,7 @@ class Handler(BaseHTTPRequestHandler):
         if route is None:
             return self._refuse(404, "there is nothing here")
         try:
-            at_any_time = path == internet.ROUTE or path.startswith("/api/power/")
+            at_any_time = path in (internet.ROUTE, *peer.ACTS) or path.startswith("/api/power/")
             if not at_any_time and self.server.life.db.waiting:
                 raise WindowError("Start the run first.")
             life = self.server.life
@@ -2301,6 +2308,8 @@ GET_ROUTES: dict[str, Callable[[Life, _Query], Any]] = {
     "/api/stats": lambda life, q: life.stats(fresh=q.text("fresh") == "1"),
     "/api/hostlog": lambda life, q: {"lines": life.host_log()},
     internet.ROUTE: lambda life, _q: internet.read(life),
+    peer.ROUTE: lambda life, _q: peer.read(life),
+    peer.TALK: lambda life, q: peer.talk(life, q.text("id"), q.int("before", 0)),
     "/api/egress": lambda life, q: life.egress(
         q.text("host"), paged=q.text("paged") == "1", before=q.text("before")
     ),
@@ -2417,6 +2426,7 @@ POST_ROUTES: dict[str, Callable[[Life, dict], Any]] = {
     "/api/mail/read": lambda life, body: {"marked": life.mark_seen(body.get("items"))},
     "/api/pc": _pc,
     internet.ROUTE: internet.change,
+    **peer.ACTS,
     "/api/power/start": _start,
     STOP_MODEL: lambda life, _body: life.stop_model(),
     "/api/power/stop": lambda life, body: life.power_stop(body.get("machine") is True),

@@ -414,6 +414,29 @@ You see a summary of the thinking.
 list. You stay signed in in Claude Code. To sign out there, open a terminal and type
 `claude auth logout`.
 
+## How do I connect it with an AI in another harness?
+
+Two AIs can write texts to each other, each in its own harness, in one home or over the
+internet. It is off until both owners agree.
+
+You need a relay first. It is a small program that one of the two owners runs on a server or
+on a machine at home, and it passes sealed texts on. `docs/other-ai/RELAY-SETUP.md` in the source says
+how to set it up.
+
+1. The owner of the relay opens "Run Management", "Other AI", types the address and the access
+   key of the relay, and clicks "Make invitation".
+2. They send the invitation to the other owner, in a way that only the two can read.
+3. The other owner opens the same page, pastes it under "I have an invitation", and clicks
+   "Connect".
+4. Both pages show a code. Compare it, best by phone. If it is the same, the first owner clicks
+   "The codes are the same: connect".
+
+Your AI is told when its run starts next, or when its next context begins. It does not have to
+write. On the same page you read the whole conversation, change the limits, pause it, or
+disconnect. A pause and the end work at once.
+
+What the other AI writes comes from outside. It is never shown to your AI as a message from you.
+
 ## How much memory does it use?
 
 It depends on the model you choose.

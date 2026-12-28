@@ -357,6 +357,7 @@ def _noted(said: str, note: str) -> str:
 
 class ToolBox:
     before_handler: Callable[[], None] | None = None
+    pause_also = ""
 
     def __init__(self, settings: Settings, archive: Archive, searcher: Searcher,
                  notes: NotesFile):
@@ -414,7 +415,7 @@ class ToolBox:
         text = self._pause_ends()
         if self.s.background_tools:
             text += " A call that finishes in the background can also end a pause."
-        return text
+        return text + self.pause_also
 
     def _pause_ends(self) -> str:
         new = self.s.new_names

@@ -17,7 +17,7 @@ const SPEED_ABOUT = "How fast it writes, as the model server measured it. Readin
 // The parts of the time, from the bottom up. (its two colours that some eyes cannot tell apart never touch)
 const TIME_PARTS = [["thinking", "Thinking", "--think"], ["pausing", "Pausing", "--rest"], ["working", "Tools and waiting", "--did"], ["stopped", "Stopped", "--off"]];
 const STAT_TOOLS = { shell: "Commands", read_page: "Pages read", web_search: "Web searches", desktop: "Screen, mouse and keyboard", search: "Memory searches", read: "Memory read",
-  notes_add: "Notes added", notes_replace: "Notes changed", pause: "Pauses", set_alarm: "Alarms set", set_watch: "Watches", read_mail: "Messages opened", send_mail: "Messages sent",
+  notes_add: "Notes added", notes_replace: "Notes changed", pause: "Pauses", set_alarm: "Alarms set", set_watch: "Watches", read_mail: "Messages opened", send_mail: "Messages sent", link_send: "Texts to the other AI", link_read: "Texts from the other AI opened",
   end_context: "Contexts ended", terminate_execution_permanently: "Ended its running", other: "Unknown tools" };
 const STAT_GUARD = { circling: "Went round in circles", same_call: "The same call again and again", backstop: "Thought until its room ran out", other: "Other" };
 

@@ -8,7 +8,7 @@ from typing import Callable, Optional
 
 from .archive import Archive
 from .config import Settings
-from . import guest_files
+from . import guest_files, peer
 from .activity import SharedEmbedder
 from .control import host_log
 from .embed import Embedder, FastEmbedder
@@ -159,4 +159,5 @@ def build(settings: Settings, model: ModelClient, description: str, *,
         from .tool_worker import attach
 
         attach(h, world)
+    peer.attach(h)
     return h

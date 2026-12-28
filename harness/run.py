@@ -43,6 +43,7 @@ from . import (
     machine_start,
     memory_return,
     own_engine,
+    peer,
     startwindow,
 )
 from .build import build
@@ -132,13 +133,14 @@ def describe_life(h: Harness, world: World | None, *, source: bytes | None = Non
     with Settings.post_setup "first_message", those of a life with no door until the door is
     set up, post.as_shown) and the tools registered. This is the one place that calls
     describe.render."""
-    return describe.render(
+    said = describe.render(
         describe.TEMPLATE if source is None else source,
         h.toolbox.s,
         h.toolbox,
         world.search.site if world else None,
         online=internet_switch.stands(h.s.data_dir.parent),
     )
+    return peer.described(h, said)
 
 
 def _prepare_description(h, world) -> str | None:

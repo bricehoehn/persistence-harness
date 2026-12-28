@@ -864,3 +864,12 @@ a.button.primary { color: var(--accent-text); }
   #composer-box button { width: 34px; min-height: 34px; }
   #message { margin-block: calc((34px - 1.5em) / 2); }
 }
+
+/* The connection to another AI. */
+.peer-code { font-family: var(--mono, monospace); font-size: calc(26px * var(--read, 1)); letter-spacing: 0.08em; margin: 14px 0; user-select: all; }
+.peer-talk { display: flex; flex-direction: column; gap: 14px; max-height: 60dvh; overflow: auto; padding: 4px 2px; }
+.peer-text { max-width: min(88%, 640px); padding: 8px 14px; border: 1px solid var(--line); border-radius: 14px; }
+.peer-text.ours { align-self: flex-end; }
+.peer-text.theirs { align-self: flex-start; border-style: dashed; }
+.peer-text .body { margin: 4px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.g-peer { padding-left: 12px; border-left: 4px dashed var(--edge); }

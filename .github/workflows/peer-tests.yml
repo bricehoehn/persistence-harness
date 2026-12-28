@@ -1,0 +1,64 @@
+name: Connection to another AI
+
+# The connection between two harnesses and its relay on each system, by hand only. The real relay, two
+# made-up PCs and a made-up model; no keys, no virtual machine and no other computer is used.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  peer:
+    strategy:
+      fail-fast: false
+      matrix:
+        # Each machine has a time zone of its own: behind UTC, ahead of it, and one with a half hour.
+        include:
+          - {os: windows-latest, zone: Eastern Standard Time}
+          - {os: windows-latest, zone: India Standard Time}
+          - {os: macos-latest, zone: Pacific/Honolulu}
+          - {os: ubuntu-latest, zone: Pacific/Kiritimati}
+    name: ${{ matrix.os }}, ${{ matrix.zone }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - name: The packages of requirements.txt, without those of the search model and of Windows alone
+        shell: bash
+        run: |
+          grep -vE '^(#|$|fastembed|onnxruntime|py_rust_stemmers|mmh3|loguru|win32_setctime)' requirements.txt > wanted.txt
+          python -m pip install -r wanted.txt
+      - name: Set the time zone
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then MSYS_NO_PATHCONV=1 tzutil /s "${{ matrix.zone }}"; else echo "TZ=${{ matrix.zone }}" >> "$GITHUB_ENV"; fi
+          python -c "import time; print(time.strftime('%Y-%m-%d %H:%M'), time.tzname, time.timezone)"
+      - name: Run the tests
+        env:
+          PYTHONPATH: .
+        run: python -B -m unittest discover -s tests -p "test_peer_*.py" -v
+
+  # Every test of the program, with its own Python and the locked packages, on a PC in New York.
+  all-in-new-york:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - name: Set the time zone
+        shell: cmd
+        run: tzutil /s "Eastern Standard Time" && tzutil /g
+      - name: Make the program's Python
+        run: python app/release/runtime.py . downloads
+      - name: Run the tests
+        run: .venv\Scripts\python.exe -B -m unittest discover -s tests -v

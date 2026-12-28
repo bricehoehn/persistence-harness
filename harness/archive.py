@@ -15,13 +15,16 @@ OWNER = "owner"
 WEB = "web"
 MACHINE = "machine"
 HARNESS = "harness"
-SOURCES = {SELF, OWNER, WEB, MACHINE, HARNESS}
+PEER = "peer"  # an AI in another harness (peer.py): never the owner, never this model
+SOURCES = {SELF, OWNER, WEB, MACHINE, HARNESS, PEER}
 
 THOUGHT = "thought"
 ACTION = "action"
 OBSERVATION = "observation"
 MAIL_IN = "mail_in"
 MAIL_OUT = "mail_out"
+PEER_IN = "peer_in"
+PEER_OUT = "peer_out"
 JOURNAL = "journal"
 NOTE_EDIT = "note_edit"
 WAKE = "wake"
