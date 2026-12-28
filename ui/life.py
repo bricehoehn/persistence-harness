@@ -200,7 +200,7 @@ def start_output(output) -> list[str]:
     return harmless(text.replace("\r\n", "\n")).splitlines()[-START_LINES:]
 
 
-def start_command(script: Path, folder: Path, generation: str | None = None) -> str:
+def start_command(script: Path, folder: Path, generation: str | None = None) -> str | list[str]:
     """The command line that runs `Start the model.cmd` for a life, as Explorer runs a .cmd file:
     cmd /s strips only the outer pair of quotes, so the script's path and the life's folder
     stay quoted whatever they hold (spaces, brackets, &)."""
@@ -210,6 +210,9 @@ def start_command(script: Path, folder: Path, generation: str | None = None) -> 
         if not re.fullmatch(rf"{count}\+(?:-|{count})", generation):
             raise WindowError("The stop counts could not be read, so the model was not started.")
         check = f' --window-generation "{generation}"'
+    if sys.platform == "darwin":
+        from macos.launch import start
+        return start(folder, generation)
     return f'cmd.exe /d /s /c ""{script}" "{folder}"{check}"'
 
 
@@ -293,6 +296,9 @@ class _Emergency:
         ]
         if self.output is not None:
             command += ["-OutFile", str(self.output)]
+        if sys.platform == "darwin":
+            from macos.launch import emergency
+            command = emergency(self.folder)
         with suppress(OSError, ValueError):
             self.fallback = launch(command)
 
@@ -1147,7 +1153,9 @@ class Life:
             if self.screen is None:
                 return None, "the window has no connection to the model's machine"
             return self.screen.machine_status()
-        facts = stopfacts.gather(self.s, thorough=False, lock=running, held=held, ask=ask)
+        # The Mac window and the VM proxy can share a Python executable.
+        check_command_line = sys.platform == "darwin"
+        facts = stopfacts.gather(self.s, thorough=check_command_line, lock=running, held=held, ask=ask)
         return {**facts.as_dict(), "all_stopped": facts.all_stopped}
 
     def _power(self) -> dict:

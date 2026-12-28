@@ -271,6 +271,9 @@ def _unlabel(path: Path) -> None:
     """Take the mark away with which the machine's low-integrity program may write the file.
     None is left, as on a new file: a medium one of its own would outlast the mark start.ps1
     puts on the folder, and the machine could not open its disk again."""
+    if os.name == "posix":
+        path.chmod(0o600)
+        return
     advapi = ctypes.WinDLL("advapi32", use_last_error=True)
     convert = advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW
     convert.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, ctypes.c_void_p, ctypes.c_void_p]

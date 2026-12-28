@@ -19,11 +19,20 @@ if (globalThis.crypto?.getRandomValues) Visitor.read();
 
 const onThisPC = () => location.hostname === "127.0.0.1";
 
+// The native Mac window uses the private mac_window.py listener. This
+// identifies which menu instructions to display, never who may connect.
+const macHarnessWindow = () => ["http://127.0.0.1:8771", "http://127.0.0.1:8772"].includes(globalThis.location?.origin)
+  && /Macintosh/.test(globalThis.navigator?.userAgent || "");
+const reconnectMac = "Save any edits, then choose View → Reconnect to Harness (⌘R). Check the run status before trying again.";
+
 // `error.status`: what the answer's status was, none without an answer. `error.access`: the viewer's own word
 // for why there is no access. An answer of the way in between names neither the viewer nor a reason.
 function connectionTrouble(error, here = onThisPC(), online = navigator.onLine !== false) {
   const say = (title, words, more = {}) => ({ title, words, ...more });
   const usual = "Open the program the way you usually do, in this browser.";
+  if (here && macHarnessWindow() && error.access === "key") {
+    return say("The local service restarted", reconnectMac, { now: true });
+  }
   switch (error.access) {
     case "key": return say("This page's key has ended", here ? `The program was started again. ${usual} This page then goes on by itself.` : "The program was started again. Load this page again.", { now: true });
     case "device": return say("The PC does not know this device", "It was not added there, or it was removed. Load this page to add it.", { now: true });

@@ -17,6 +17,7 @@ the run's own settings and the list of processes show, and ends as NOT KNOWN."""
 
 import os
 import re
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -37,6 +38,10 @@ _MACHINE = re.compile(r"[ -~]*")
 _LOCAL = "%LOCALAPPDATA%\\"
 
 NOWHERE = Path("C:\\<not known>")
+
+
+if sys.platform == "darwin":
+    NOWHERE = Path("/<no configured location>")
 
 
 class PlaceError(Exception):
@@ -74,6 +79,12 @@ def _lines(path: Path, what: str) -> list[str]:
 def _pointed(folder: Path) -> Path:
     lines = _lines(folder / POINTER, POINTER)
     line = lines[0] if len(lines) == 1 else ""
+    if sys.platform == "darwin":
+        from macos.launch import pointer
+        path = pointer(folder, line)
+        if path is None:
+            raise PlaceError(f"Invalid file path in {POINTER}")
+        return path
     whole = line
     if line.startswith(_LOCAL):
         whole = os.environ.get("LOCALAPPDATA", "") + line[len(_LOCAL) - 1 :]
@@ -86,6 +97,9 @@ def _pointed(folder: Path) -> Path:
 
 def _checked(name: str, value: str) -> str:
     good = _PATH.fullmatch(value) is not None
+    if sys.platform == "darwin":
+        from macos.launch import valid_location
+        good = valid_location(value)
     if name == "ssh port":
         good = bool(re.fullmatch("[1-9][0-9]{0,4}", value)) and int(value) <= LAST_PORT
     elif name == "machine name":

@@ -33,6 +33,9 @@ _BOOTS = (
 
 def since_start() -> tuple[int, float] | None:
     """The number of this start of Windows, and the seconds since then, sleep included."""
+    if sys.platform == "darwin":
+        from macos.observations import boot_clock
+        return boot_clock()
     if sys.platform != "win32":
         return None
     import winreg

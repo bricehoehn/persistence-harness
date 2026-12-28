@@ -98,6 +98,9 @@ def _publish(staged: Path, target: Path) -> None:
     try:
         if os.name == "nt":
             staged.rename(target)
+        elif sys.platform == "darwin":
+            from macos.launch import prepare_directory
+            prepare_directory(staged, target)
         elif sys.platform == "linux":
             import ctypes
 
