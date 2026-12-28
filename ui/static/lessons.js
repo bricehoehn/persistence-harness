@@ -19,33 +19,48 @@ function lessonFlags(one) {
 // `decided`: is told of each saved decision.
 function lessonCard(one, decided) {
   const said = el("div", { role: "status" }), flags = el("div"), buttons = el("div", { class: "row" });
-  const field = (name, title, rows) => el("textarea", { id: `lesson-${one.id}-${name}`, rows, maxlength: 40000, "aria-label": `${title} of lesson ${one.id}`, oninput: typed, onchange: () => save(one.decision === "approved" ? "open" : one.decision) });
+  const field = (name, title, rows) => el("textarea", { id: `lesson-${one.id}-${name}`, rows, maxlength: 40000, "aria-label": `${title} of lesson ${one.id}`, oninput: typed, onchange: () => { if (!pressing) saveText(); } });
   const task = field("task", "Task", 5), answer = field("answer", "Answer", 9), seen = one.evidence;
-  const keep = el("button", { type: "button", text: "Save my change", "aria-label": `Save my change of lesson ${one.id}`, hidden: true, onclick: () => save(one.decision === "approved" ? "open" : one.decision) });
-  function typed() { keep.hidden = task.value === one.task && answer.value === one.answer; }
-  let turn = Promise.resolve();
-  // One after the other: leaving a field saves it, and the click that left it may be a decision.
+  const keep = el("button", { type: "button", text: "Save my change", "aria-label": `Save my change of lesson ${one.id}`, hidden: true, onclick: () => saveText() });
+  const tag = el("span", { class: "tag" }), choices = {};
+  const same = () => task.value === one.task && answer.value === one.answer;
+  function typed() { keep.hidden = same(); }
+  let turn = Promise.resolve(), pressing = false;
+  // One after the other. A changed text needs a new approval, whatever was decided on the old one.
   const save = (decision) => (turn = turn.then(() => send(decision)));
+  const saveText = () => (turn = turn.then(() => same() || send(one.decision === "approved" ? "open" : one.decision)));
+  // Leaving a field saves it, but not when a button of this card is what it is left for: that one takes the text
+  // along, and nothing may move under the pointer until it is let go.
+  buttons.addEventListener("pointerdown", () => {
+    pressing = true;
+    const ended = () => {
+      for (const kind of ["pointerup", "pointercancel"]) removeEventListener(kind, ended, true);
+      setTimeout(() => { pressing = false; if (document.activeElement !== task && document.activeElement !== answer) saveText(); });
+    };
+    for (const kind of ["pointerup", "pointercancel"]) addEventListener(kind, ended, true);
+  });
   async function send(decision) {
-    if (decision === one.decision && task.value === one.task && answer.value === one.answer) return;
+    if (decision === one.decision && same()) return;
     const before = one.decision;
     try { one = (await post(`${LESSONS}/decide`, { id: one.id, revision: one.revision, decision, task: task.value, answer: answer.value }, 20000)).lesson; }
     catch (e) { return sayAt(said, e.refused ? e.message : "Not confirmed. Open this page again to see how it stands.", true); }
-    sayAt(said, one.decision !== before ? { open: "To be decided again.", approved: "Approved.", rejected: "Rejected." }[one.decision] : "Your change is saved.");
+    sayAt(said, one.decision !== before ? { open: "Saved. This lesson is to be decided again.", approved: "Approved.", rejected: "Rejected." }[one.decision] : "Your change is saved.");
     typed();
     draw();
     decided();
   }
   function draw() {
     flags.replaceChildren(...lessonFlags(one));
-    const button = (decision, text, primary) => el("button", { type: "button", class: primary ? "primary" : null, text, "aria-label": `${text} lesson ${one.id}`, onclick: () => save(decision) });
-    buttons.replaceChildren(...[one.decision !== "approved" && button("approved", "Approve", true), one.decision !== "rejected" && button("rejected", "Reject"),
-      one.decision !== "open" && button("open", "Decide later"), keep].filter(Boolean));
+    tag.textContent = LESSON_SHOWN[one.decision];
+    for (const [decision, button] of Object.entries(choices)) button.hidden = decision === one.decision;
   }
+  for (const [decision, text] of [["approved", "Approve"], ["rejected", "Reject"], ["open", "Decide later"]])
+    choices[decision] = el("button", { type: "button", class: decision === "approved" ? "primary" : null, text, "aria-label": `${text} lesson ${one.id}`, onclick: () => save(decision) });
+  buttons.append(...Object.values(choices), keep);
   task.value = one.task;
   answer.value = one.answer;
   draw();
-  return el("li", { class: "card" }, el("div", { class: "card-head" }, el("strong", { class: "card-name", text: `Lesson ${one.id}` }), el("span", { class: "small muted", text: `Context ${num(seen.context)}, items ${seen.items.failed_call} to ${seen.items.result}` })),
+  return el("li", { class: "card" }, el("div", { class: "card-head" }, el("strong", { class: "card-name", text: `Lesson ${one.id}` }), tag, el("span", { class: "small muted", text: `Context ${num(seen.context)}, items ${seen.items.failed_call} to ${seen.items.result}` })),
     el("div", { class: "lesson" },
       el("div", {}, el("strong", { text: "What really happened" }), el("div", { class: "small", text: `The mistake, as the model puts it: ${one.mistake}` }),
         ...evidencePart("1. What it tried", seen.failed_call), ...evidencePart(`2. What went wrong (${seen.why_failed})`, seen.error), ...evidencePart("What it changed in between", seen.calls_between.join("\n\n")),
