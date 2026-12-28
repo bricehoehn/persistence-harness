@@ -144,7 +144,7 @@ A version that has no such switch there does not look for new ones and contacts
 nobody about them. You find them here:
 https://github.com/bricehoehn/persistence-harness/releases
 
-**New versions on Mac.** The app built from source asks GitHub for the latest
+**New versions on Mac.** The free Mac app asks GitHub for the latest
 release. GitHub receives your internet address. The check sends no run data.
 You can turn off “Automatically Check for Updates” in the Persistence Harness
 menu. “Check for Updates…” still works on request. If you choose to open the

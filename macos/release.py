@@ -75,7 +75,7 @@ def sources(stage, target, revision, preview, python):
     paths = ["LICENSE", "BUILD.txt", "mac_window.py", "harness", "ui", "app", "vm", "scripts",
              "descriptions", "macos"]
     archive = stage / "source.tar"
-    run("git", "-C", ROOT, "archive", "--output", archive, revision, *paths)
+    run("git", "-C", ROOT, "-c", "core.autocrlf=false", "archive", "--output", archive, revision, *paths)
     with tarfile.open(archive) as arc:
         for item in arc:
             name = item.name
@@ -92,19 +92,30 @@ def sources(stage, target, revision, preview, python):
                 arc.extract(item, target, filter="data")
     # Use the same offline help renderer as the Windows installer.
     # Run it with the packaged dependencies even on a clean Mac.
-    run(python / "bin/python3.13", "-IB", "-c", """
+    run(python, "-IB", "-c", """
 import sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 import pages
 guide = Path(sys.argv[2])
-guide.with_suffix(".html").write_text(pages.html(guide.read_text(encoding="utf-8")), encoding="utf-8")
+guide.with_suffix(".html").write_bytes(pages.html(guide.read_text(encoding="utf-8")).encode())
 """, ROOT / "app/release", target / "app/docs/HOW-TO.md")
-    shutil.copyfile(ROOT / "MACOS.md", target / "app/docs/MACOS.md")
+    (target / "app/docs/MACOS.md").write_bytes((ROOT / "MACOS.md").read_text(encoding="utf-8").encode())
     settings = dict(commit=revision, preview=preview,
                     folder="Harness Preview" if preview else "Persistence Harness")
     (target / "mac-runtime.json").write_text(json.dumps(settings))
     shutil.copyfile(ROOT / "macos/bootstrap.py", target.parent / "bootstrap.py")
+
+
+def source_digest(folder):
+    """Bind a privacy check on the publisher's PC to the exact Mac payload."""
+    files = {p.relative_to(folder).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+             for p in folder.rglob("*") if p.is_file()}
+    return hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
+
+
+def check_source(folder, terms):
+    run(sys.executable, "-B", ROOT / "app/release/check_personal.py", "--terms", terms.resolve(), folder)
 
 
 def sign(path, identity):
@@ -143,10 +154,15 @@ def verify_feed(tools, dmg, version, build):
 
 def main():
     args = argparse.ArgumentParser(description=__doc__)
-    args.add_argument("--out", type=Path, required=True)
-    args.add_argument("--cache", type=Path, required=True)
+    args.add_argument("--out", type=Path)
+    args.add_argument("--cache", type=Path)
     target = args.add_mutually_exclusive_group()
+    target.add_argument("--scan-source", action="store_true",
+                        help="Run the Mac source privacy check on the machine with the private list.")
     target.add_argument("--public", action="store_true")
+    args.add_argument("--unsigned", action="store_true",
+                      help="Public ad hoc Mac build with release notices and manual upgrades.")
+    args.add_argument("--scanned-source", help="Digest from --scan-source on the same commit.")
     target.add_argument("--from-source", action="store_true",
                         help="Personal build with release notices and manual upgrades.")
     target.add_argument("--local-install", action="store_true",
@@ -156,25 +172,37 @@ def main():
     args.add_argument("--notary-profile")
     args.add_argument("--update-public-key")
     a = args.parse_args()
-    if sys.platform != "darwin" or platform.machine() != "arm64" or sys.version_info < (3, 13):
-        args.error("Build with Python 3.13+ on Apple Silicon.")
-    if a.public and not (a.identity and a.identity.startswith("Developer ID Application: ")
-                         and a.notary_profile and a.terms and a.update_public_key
-                         and len(base64.b64decode(a.update_public_key, validate=True)) == 32):
-        args.error("Public builds require Developer ID, a notary profile, --terms and a Sparkle public key.")
     if git("status", "--porcelain"):
         args.error("Commit all release files first.")
-    if a.public:
-        scan = [sys.executable, "-B", ROOT / "app/release/check_personal.py", "--terms", a.terms.resolve()]
-        # Inspect the files being distributed here. The full, independent Git
-        # history check is part of pre-push review in RELEASING.md.
-    version = json.loads((ROOT / "app/product.json").read_text())["version"]
     revision = git("rev-parse", "HEAD")
+    if a.scan_source:
+        if not a.terms:
+            args.error("--scan-source needs --terms.")
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "payload/source"
+            sources(Path(tmp), folder, revision, False, sys.executable)
+            check_source(folder, a.terms)
+            print(revision, source_digest(folder))
+        return
+    if not a.out or not a.cache:
+        args.error("Builds require --out and --cache.")
+    if sys.platform != "darwin" or platform.machine() != "arm64" or sys.version_info < (3, 13):
+        args.error("Build with Python 3.13+ on Apple Silicon.")
+    if a.unsigned and (not a.public or a.identity or a.notary_profile or a.update_public_key):
+        args.error("Use --unsigned with --public and no Apple signing options.")
+    if a.public and not (a.terms or a.scanned_source):
+        args.error("Supply --terms or the matching --scanned-source digest.")
+    notarize = a.public and not a.unsigned
+    if notarize and not (a.identity and a.identity.startswith("Developer ID Application: ")
+                         and a.notary_profile and a.terms and a.update_public_key
+                         and len(base64.b64decode(a.update_public_key, validate=True)) == 32):
+        args.error("Use --unsigned or provide Developer ID, a notary profile, --terms and a Sparkle public key.")
+    version = json.loads((ROOT / "app/product.json").read_text())["version"]
     info = plistlib.loads((ROOT / "macos/Info.plist").read_bytes())
     if info["CFBundleShortVersionString"] != version:
         args.error("The bundle and application versions differ.")
     preview = not (a.public or a.local_install or a.from_source)
-    identity = a.identity if a.public else "-"
+    identity = a.identity if notarize else "-"
     out = a.out.resolve()
     out.mkdir(exist_ok=False, parents=True)
     suffix = ("-SOURCE" if a.from_source else "-LOCAL-TEST" if preview
@@ -190,8 +218,13 @@ def main():
         payload = c / "Resources/Payload"
         (c / "MacOS").mkdir(parents=True)
         payload.mkdir(parents=True)
-        python = dependencies(a.cache.resolve(), payload, a.public)
-        sources(stage, payload / "source", revision, preview, python)
+        python = dependencies(a.cache.resolve(), payload, notarize)
+        sources(stage, payload / "source", revision, preview, python / "bin/python3.13")
+        if a.public:
+            if a.terms:
+                check_source(payload / "source", a.terms)
+            if a.scanned_source and source_digest(payload / "source") != a.scanned_source:
+                args.error("The Mac payload differs from the scanned source.")
         for item in python.rglob("*"):
             if item.is_file() and not item.is_symlink():
                 with item.open("rb") as f:
@@ -203,14 +236,13 @@ def main():
             info["CFBundleIdentifier"] += ".preview"
         elif a.local_install:
             info["HarnessLocalTest"] = True
-        elif a.from_source:
+        elif a.from_source or a.unsigned:
             info["HarnessSourceBuild"] = True
         else:
             tools = sparkle(a.cache.resolve(), stage, bundle, identity)
             public = subprocess.check_output([tools / "bin/generate_keys", "-p"], text=True).strip()
             if public != a.update_public_key:
                 args.error("The Sparkle public key does not match this signing account.")
-            run(*scan, payload / "source")
             info.update(SUPublicEDKey=a.update_public_key, SUFeedURL=BASE + "latest/download/appcast.xml",
                         SUEnableAutomaticChecks=True, SUAllowsAutomaticUpdates=False,
                         SUEnableInstallerLauncherService=False)
@@ -233,7 +265,7 @@ def main():
         (volume / "Applications").symlink_to("/Applications")
         run("hdiutil", "create", "-format", "UDZO", "-fs", "HFS+", "-volname", name,
             "-srcfolder", volume, dmg)
-        if a.public:
+        if notarize:
             sign(dmg, identity)
             run("xcrun", "notarytool", "submit", dmg, "--keychain-profile", a.notary_profile, "--wait")
             run("xcrun", "stapler", "staple", dmg)

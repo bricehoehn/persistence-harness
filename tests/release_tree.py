@@ -26,14 +26,13 @@ def main():
         assert not any(p.startswith("macos/") or p == "mac_window.py" for p in names)
         assert 'vm/whpx.py' in names
         assert not build.missing_modules(tree)
-        problems = build.open_points(tree, product, None)
-        if problems != ["nothing is signed: no --sign command"]:
-            raise SystemExit(problems)
-        if product.version not in build.UNSIGNED:
-            assert any("unsigned" in p for p in build.open_points(tree, product, None, True))
+        assert build.open_points(tree, product, None) == ["choose --unsigned or --sign for the installer"]
+        for version in (product.version, "9.0.0"):
+            assert not build.open_points(tree, product._replace(version=version), None, unsigned=True)
+        assert build.open_points(tree, product._replace(shown="preview"), None, unsigned=True)
         for path in tree.rglob("*.py"):
             compile(path.read_bytes(), str(path), "exec")
-        print(product.version, len(names), "Windows installer inputs checked. Signing still required.")
+        print(product.version, len(names), "Windows installer inputs and release options checked.")
     for path in ("macos/dependencies.json", "macos/qemu.json"):
         for name, record in json.loads((ROOT / path).read_bytes()).items():
             assert record["url"].startswith("https://") and len(bytes.fromhex(record["sha256"])) == 32, name

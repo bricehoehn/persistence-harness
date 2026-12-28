@@ -9,7 +9,7 @@ internet access.
 ![Live view: its thoughts, and a message that waits](app/docs/how-to/pictures/live-view.png)
 
 - **Windows 11** — [Download the latest Windows installer](https://github.com/bricehoehn/persistence-harness/releases/latest).
-- **Mac with Apple Silicon** — [Build the Mac app](MACOS.md) on macOS 14 or later. It uses a local model server. A signed Mac installer is not yet available.
+- **Mac with Apple Silicon** — [Mac download and build instructions](MACOS.md) for macOS 14 or later. The app uses a local model server. The disk image is not notarized by Apple.
 
 Both launchers use the same harness. A change to this repository does not update an installed copy.
 

@@ -26,11 +26,31 @@ The repository scan includes old public commits. Review every finding before pus
 
 ## Mac
 
-For source distribution, keep the tag in `MACOS.md` aligned with the version.
+Keep the tag in `MACOS.md` aligned with the version. The standard release uses
+free builds on both systems. No paid publisher certificate is required.
+
+Run this in the clean release checkout on the PC with the private scan list.
+
+```powershell
+python -B -m macos.release --scan-source --terms $PrivateList
+```
+
+Compare the printed Git revision with the Mac checkout. Pass the second
+value, the SHA-256 digest of the scanned source files, as `SCANNED_SOURCE`.
+The builder matches it before packaging. Alternatively, give the Mac builder
+`--terms "$PRIVATE_LIST"` when the private scan list is already on the Mac.
+
+```sh
+python -B -m macos.release --public --unsigned --out "$MAC_OUT" --cache "$CACHE" --scanned-source "$SCANNED_SOURCE"
+```
+
+Verify the disk image, checksum, mounted app and release notices before
+distribution. This build uses ad hoc signing and manual upgrades. State that
+it has no Apple notarization and offer the tagged source as an alternative.
+
 Build with `bash macos/build-local.sh "$SOURCE_OUT" "$CACHE"` on an Apple
 Silicon Mac. Verify the mounted app with `tests/mac_package.py` and check
 new release notices. The `-SOURCE` image is for the Mac that built it.
-Publish the tagged source and guide for this route, never the local image.
 Test the guide link against the tagged source before announcing availability.
 
 Use Apple Command Line Tools. Keep the download cache and output outside the checkout. Each output path must be new.
@@ -43,7 +63,7 @@ Mount the LOCAL-TEST image, then run `python -B tests/mac_package.py "/Volumes/P
 
 For an approved local upgrade rehearsal, `--local-install` builds a LOCAL-UPGRADE-TEST image under the regular app name. It shares the regular profile and has no public update feed. Preserve a verified rollback copy first. Never publish either local image. Test the mounted regular app with the same package check.
 
-For a public build use the publisher's Developer ID Application identity, a stored [Apple notarization profile](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution) and the public key paired with the publisher's [Sparkle signing key](https://sparkle-project.org/documentation/publishing/). The builder checks the public key against the signing account. Test release builds on a separate account or clean Mac.
+Only for an optional notarized build with Sparkle, use a Developer ID Application identity, an [Apple notarization profile](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution) and the public key paired with the [Sparkle signing key](https://sparkle-project.org/documentation/publishing/). The builder checks the public key against the signing account.
 
 ```sh
 python -B -m macos.release --public --out "$MAC_OUT" --cache "$CACHE" \
@@ -57,10 +77,10 @@ Verify Gatekeeper, the stapled image, the mounted app, the update feed and a rea
 
 The Windows VM checks use simulated processes. Before publishing a Windows installer, test the optional computer on Windows 11 using an affected Intel PC and an AMD PC. Check the trial, Debian installation, first boot, normal start and shutdown. Use disposable profiles and keep existing runs separate.
 
-Use the existing Windows build machine with its pinned runtime downloads, WebView2, Inno Setup and signing tools. Its code-signing command must include the literal placeholder `$f`. The existing unsigned exception ends at 1.2.1. The Windows update key is distinct from code signing.
+Use the pinned runtime downloads, WebView2 and Inno Setup. The standard installer is unsigned and Windows may show “Unknown publisher”. For optional Authenticode signing, replace `--unsigned` with `--sign $SignCommand` containing the literal placeholder `$f`. Always sign and verify the update metadata.
 
 ```powershell
-python -B app/release/build.py --public --terms $PrivateList --out $BuildOut --downloads $Downloads --webview2 $WebView --inno $Inno --sign $SignCommand
+python -B app/release/build.py --public --unsigned --terms $PrivateList --out $BuildOut --downloads $Downloads --webview2 $WebView --inno $Inno
 $Product = Get-Content app/product.json -Raw | ConvertFrom-Json
 $Version = $Product.version
 .\tests\windows_update.ps1 -VersionFolder "$BuildOut\unpacked\app-$Version"
@@ -74,7 +94,7 @@ python -B app/release/check_update.py $UpdateOut
 
 Use the hyphenated copy in the update folder for upload. Its filename must
 match the signed download address and the name checked by the installer.
-Test the signed installer, upgrading from the previous version and preserving the existing run selection, prompts, history, model choice and disk. Confirm that the Windows launcher still accepts the signed update.
+Test upgrading from the previous version and preserving the existing run selection, prompts, history, model choice and disk. Confirm that the Windows launcher still accepts the signed update.
 
 ## Final checks and release
 
@@ -89,4 +109,4 @@ Both clients should offer an update before installing it.
 
 On both systems validate a fresh installation, the original Run Management tabs, a checkpoint and a switch. With the operator's approval use disposable runs to verify Start, one message, normal stop, VM boot and Screen, the network switch in both positions and confirmed shutdown. Exercise emergency stop only on a dedicated test system with explicit consent. Verify that idle updates preserve data and a busy service keeps its run.
 
-After approval, publish one GitHub release tagged `v<version>`. Include the final Windows installer, `update.json`, `update.json.sig` and a link to the Mac guide at that exact tag. For a signed Mac binary release also include the notarized arm64 DMG, its checksum and `appcast.xml`. Keep filenames as generated. Make the release latest only when both update channels are complete. Recheck the live Windows assets with `python -B app/release/check_update.py --page` and check the Mac menu against the live release. Editing GitHub source alone changes no installed app.
+After approval, publish one GitHub release tagged `v<version>`. Include the final Windows installer, `update.json`, `update.json.sig`, the release arm64 DMG, its checksum and a link to the Mac guide at that exact tag. Include `appcast.xml` only for a notarized Sparkle release. Keep filenames as generated. Make the release latest only when both update channels are complete. Recheck the live Windows assets with `python -B app/release/check_update.py --page` and check the Mac menu against the live release. Editing GitHub source alone changes no installed app.

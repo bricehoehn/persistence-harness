@@ -2,12 +2,20 @@
 
 This version adds a Mac app to the Windows project. Both use the same run manager, prompts, messages, history and context handling. Windows users can keep the [Windows installer](https://github.com/bricehoehn/persistence-harness/releases/latest).
 
-## Build the Mac app
+## Install on an Apple Silicon Mac
 
-Use an Apple Silicon Mac running macOS 14 or later. This is a local build. There is no signed and notarized Mac download yet. You need Apple's Command Line Tools and an internet connection. No Windows software or administrator access is needed to run the harness.
+Use macOS 14 or later. When the [release page](https://github.com/bricehoehn/persistence-harness/releases) lists a file ending in `-arm64.dmg`, download that image and its matching `.sha256` file. Check the download in Terminal with `shasum -a 256 -c` followed by the checksum filename in the download folder. Stop if the check fails.
+
+The free build has a local signature and no Apple notarization. macOS may block the downloaded app. You can build the same release from source below. No security settings need to change.
+
+Before replacing an existing copy, stop your runs and quit the app. Keep a backup of the old app and data. Open the disk image and drag **Persistence Harness** to Applications, then launch it from there.
+
+## Build the Mac app from source
+
+This option requires Apple's Command Line Tools and an internet connection.
 
 1. Open Terminal. If you do not have the Command Line Tools, enter `xcode-select --install` and finish Apple's installation first.
-2. After 1.2.2 is published, paste this block into Terminal. It builds that release in a new folder. It verifies the downloaded runtime and dependencies against the checksums in the project.
+2. Paste this block into Terminal after the release is published. It builds that release in a new folder. It verifies the downloaded runtime and dependencies against the checksums in the project.
 
 ```bash
 (
@@ -28,7 +36,7 @@ The app built here checks the latest published GitHub release once a day while
 open. Use the **Persistence Harness** menu to turn **Automatically Check for
 Updates** on or off, or choose **Check for Updates…** at any time. When a newer
 release is available, **Open Mac Update Guide** opens that version’s instructions.
-Build the new version on your Mac and replace the app manually. Update notices
+Download the new disk image or build the new version on your Mac. Replace the app manually. Update notices
 never download or install software.
 
 If your older copy has no update menu, build this version once to get notices.
