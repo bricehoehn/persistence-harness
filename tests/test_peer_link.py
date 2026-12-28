@@ -710,6 +710,52 @@ class PauseAndEnd(unittest.TestCase):
         two.work(), one.work(), two.work()
         self.assertEqual((texts(two, "in"), states(two, "in")), (["on its way"], ["missed"]))
 
+    def test_the_end_is_heard_of_with_something_still_to_send(self):
+        """The relay takes nothing more for a side that has left. Its last word waits there all the same."""
+        for what in ("a text", "a pause", "a confirmation"):
+            with self.subTest(what):
+                relay, one, two = pair(self)
+                if what == "a text":
+                    two.say("on its way")
+                elif what == "a pause":
+                    two.links.pause(two.row["id"], True)
+                else:
+                    one.say("goes just before the end")
+                    one.work()
+                    take_in = two.links.take_in
+
+                    def in_between(*said):
+                        """The other side ends it and leaves while this one takes in what came before."""
+                        two.links.take_in = take_in
+                        result = take_in(*said)
+                        one.links.end(one.row["id"])
+                        one.work()
+                        return result
+
+                    two.links.take_in = in_between
+                    self.assertTrue(two.work())
+                if what != "a confirmation":
+                    one.links.end(one.row["id"])
+                    self.assertFalse(one.work())
+                two.work()
+                self.assertEqual((two.row["state"], two.row["ended_how"]), ("ended", "there"))
+                self.assertFalse(two.work())
+                self.assertIsNone(two.row["keys"])
+                self.assertEqual(relay.relay.db.execute("SELECT COUNT(*) FROM rooms").fetchone()[0], 0)
+                if what == "a text":
+                    self.assertEqual(states(two, "out"), ["lost"])
+
+    def test_one_that_left_without_a_last_word_is_said(self):
+        relay, one, two = pair(self)
+        one.links.end(one.row["id"])
+        one.work()
+        relay.relay.db.execute("DELETE FROM messages")
+        two.say("nobody is there")
+        with self.assertRaises(Closed):
+            two.work()
+        self.assertEqual((two.row["state"], two.row["peer_left"]), ("open", 1))
+        self.assertIn("not valid at the relay", two.row["problem"])
+
     def test_both_end_it_before_either_hears_of_it(self):
         """The one that comes second finds the other gone, and still gives its place at the relay back."""
         relay, one, two = pair(self)

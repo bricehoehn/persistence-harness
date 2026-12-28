@@ -806,8 +806,12 @@ class Courier:
 
     def _there_and_back(self, row, wait: float) -> None:
         links, carrier = self.links, self._go(row)
-        sent = self._put_all(carrier)
-        look = carrier.look(0.0 if sent else wait)
+        sent, gone = False, None
+        try:
+            sent = self._put_all(carrier)
+        except Closed as e:  # the other side has left: its last word may still wait here
+            gone = e
+        look = carrier.look(0.0 if sent or gone else wait)
         links.met(self.made, look=look)
         came = False
         for parcel in look.parcels:
@@ -821,8 +825,11 @@ class Courier:
         if look.left and not look.parcels and now is not None and now["state"] == JOINING:
             links.over(self.made, JOINING, "refused")
             return
+        if gone and not look.parcels:
+            raise gone
         if look.parcels and now is not None and now["state"] != ENDED:
-            self._put_all(carrier)
+            with contextlib.suppress(Closed):  # left meanwhile: the next look finds its last word
+                self._put_all(carrier)
 
     def _put_all(self, carrier) -> bool:
         sent = False
