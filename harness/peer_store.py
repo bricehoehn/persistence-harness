@@ -53,7 +53,7 @@ CREATE TABLE IF NOT EXISTS messages (
     seq INTEGER NOT NULL, mid TEXT NOT NULL, kind TEXT NOT NULL, text TEXT,
     made REAL NOT NULL,             -- in: when it came here; out: when it was written
     said REAL,                      -- in: when it was written, by the other side's clock
-    state TEXT NOT NULL,            -- out: queued | sent | got | refused | lost; in: held | taken | dropped | done
+    state TEXT NOT NULL,            -- out: queued | sent | got | refused | lost | unsure; in: held | taken | missed | dropped | done
     moved REAL,                     -- when it came into that state
     tried REAL,                     -- out: when it was last given to the relay
     sealed BLOB,

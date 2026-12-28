@@ -330,9 +330,15 @@ class Links:
             "UPDATE connections SET state=?, ended=?, ended_how=?, keys=?, until=NULL, problem=''"
             " WHERE id=?", (ENDED, now, how, token, made),
         )
+        # One that the relay had may have come there: only one that never went is surely lost.
         db.execute(
-            "UPDATE messages SET state='lost', moved=?, sealed=NULL WHERE connection=? AND way='out'"
-            " AND state IN ('queued','sent') AND kind=?", (now, made, TEXT),
+            "UPDATE messages SET state=CASE state WHEN 'sent' THEN 'unsure' ELSE 'lost' END, moved=?,"
+            " sealed=NULL WHERE connection=? AND way='out' AND state IN ('queued','sent') AND kind=?",
+            (now, made, TEXT),
+        )
+        db.execute(
+            "UPDATE messages SET state='missed', moved=? WHERE connection=? AND way='in' AND"
+            " state='held'", (now, made),
         )
         db.execute(
             "UPDATE messages SET state='done', sealed=NULL WHERE connection=? AND way='out'"
@@ -454,7 +460,7 @@ class Links:
         with self._open(make=True) as db, store.writing(db):
             db.executemany(
                 "UPDATE messages SET state='taken', moved=? WHERE connection=? AND way='in' AND mid=? "
-                "AND state='held'", [(now, made, mid) for mid in mids],
+                "AND state IN ('held','missed')", [(now, made, mid) for mid in mids],
             )
 
     def events(self, made: str) -> list[sqlite3.Row]:

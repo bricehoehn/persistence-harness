@@ -699,6 +699,30 @@ class PauseAndEnd(unittest.TestCase):
         self.assertEqual(relay.relay.db.execute("SELECT COUNT(*) FROM rooms").fetchone()[0], 0)
 
 
+    def test_the_end_right_after_a_text_does_not_say_what_is_not_known(self):
+        relay, one, two = pair(self)
+        one.say("on its way")
+        one.work()
+        on([one, two], 61)
+        one.say("never sent")
+        one.links.end(one.row["id"])
+        self.assertEqual(states(one), ["unsure", "lost"])
+        two.work(), one.work(), two.work()
+        self.assertEqual((texts(two, "in"), states(two, "in")), (["on its way"], ["missed"]))
+
+    def test_one_that_was_given_to_the_model_at_the_very_end(self):
+        """The run has it in its archive, and says so only after the other side's end was taken in."""
+        relay, one, two = pair(self)
+        one.say("just in time")
+        one.work(), two.work()
+        made = two.row["id"]
+        given, _ = two.links.next_in(made)
+        one.links.end(one.row["id"])
+        one.work(), two.work()
+        two.links.took(made, [given["mid"]])
+        self.assertEqual(states(two, "in"), ["taken"])
+
+
 class Versions(unittest.TestCase):
     def test_a_newer_side_with_kinds_and_fields_this_one_does_not_know(self):
         relay, one, two = pair(self)
