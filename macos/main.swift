@@ -8,6 +8,7 @@ private let appName = "Persistence Harness"
 @MainActor
 final class Desktop: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
     private var window: NSWindow!
+    private var localUpdates: LocalUpdates?
     #if canImport(Sparkle)
     private var updater: SPUStandardUpdaterController?
     #endif
@@ -116,6 +117,10 @@ final class Desktop: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNaviga
         }
         let app = menu(appName)
         app.addItem(withTitle: "About " + appName, action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        if !preview && Bundle.main.object(forInfoDictionaryKey: "HarnessSourceBuild") as? Bool == true,
+           let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
+            localUpdates = LocalUpdates(version: version, menu: app)
+        }
         #if canImport(Sparkle)
         if !preview && Bundle.main.object(forInfoDictionaryKey: "SUPublicEDKey") != nil {
             let controller = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
@@ -205,6 +210,7 @@ final class Desktop: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNaviga
         loading = false
         spinner.stopAnimation(nil)
         window.makeFirstResponder(view)
+        localUpdates?.start()
     }
     func webView(_ view: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         if (error as NSError).code != NSURLErrorCancelled { failure() }

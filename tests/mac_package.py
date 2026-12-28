@@ -23,10 +23,12 @@ def check(app):
     assert info["HarnessPreview"] == meta["preview"]
     if meta["preview"]:
         assert meta["folder"] == "Harness Preview" and "SUFeedURL" not in info
-    elif info.get("HarnessLocalTest"):
+    elif info.get("HarnessLocalTest") or info.get("HarnessSourceBuild"):
         assert meta["folder"] == "Persistence Harness"
         assert info["CFBundleIdentifier"] == "local.persistence-harness.launcher"
         assert "SUFeedURL" not in info and "SUPublicEDKey" not in info
+        if info.get("HarnessSourceBuild"):
+            assert not info.get("HarnessLocalTest") and not (app / "Contents/Frameworks/Sparkle.framework").exists()
     else:
         assert meta["folder"] == "Persistence Harness"
         assert info["SUFeedURL"] == product["address"] + "/releases/latest/download/appcast.xml"

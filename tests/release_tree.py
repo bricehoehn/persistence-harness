@@ -20,6 +20,7 @@ def main():
         names = build.take_files("HEAD", tree)
         product = build.read_product(tree / "app/product.json")
         assert product.version == info["CFBundleShortVersionString"]
+        assert f"--branch v{product.version} " in (ROOT / "MACOS.md").read_text(encoding="utf-8")
         assert product.version in (tree / "app/docs/FOR-AN-AI-HELPER.md").read_text(encoding="utf-8")
         assert info["CFBundleVersion"].isdecimal()
         assert not any(p.startswith("macos/") or p == "mac_window.py" for p in names)

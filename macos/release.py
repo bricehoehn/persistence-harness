@@ -147,6 +147,8 @@ def main():
     args.add_argument("--cache", type=Path, required=True)
     target = args.add_mutually_exclusive_group()
     target.add_argument("--public", action="store_true")
+    target.add_argument("--from-source", action="store_true",
+                        help="Personal build with release notices and manual upgrades.")
     target.add_argument("--local-install", action="store_true",
                         help="Local upgrade test only. Uses the main Mac profile, with no update feed.")
     args.add_argument("--identity")
@@ -171,11 +173,12 @@ def main():
     info = plistlib.loads((ROOT / "macos/Info.plist").read_bytes())
     if info["CFBundleShortVersionString"] != version:
         args.error("The bundle and application versions differ.")
-    preview = not (a.public or a.local_install)
+    preview = not (a.public or a.local_install or a.from_source)
     identity = a.identity if a.public else "-"
     out = a.out.resolve()
     out.mkdir(exist_ok=False, parents=True)
-    suffix = "" if a.public else ("-LOCAL-TEST" if preview else "-LOCAL-UPGRADE-TEST")
+    suffix = ("-SOURCE" if a.from_source else "-LOCAL-TEST" if preview
+              else "-LOCAL-UPGRADE-TEST" if a.local_install else "")
     filename = f"Persistence-Harness-{version}-arm64{suffix}.dmg"
     dmg = out / filename
     with tempfile.TemporaryDirectory() as tmp:
@@ -200,6 +203,8 @@ def main():
             info["CFBundleIdentifier"] += ".preview"
         elif a.local_install:
             info["HarnessLocalTest"] = True
+        elif a.from_source:
+            info["HarnessSourceBuild"] = True
         else:
             tools = sparkle(a.cache.resolve(), stage, bundle, identity)
             public = subprocess.check_output([tools / "bin/generate_keys", "-p"], text=True).strip()
@@ -213,7 +218,8 @@ def main():
                        "-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"]
         (c / "Info.plist").write_bytes(plistlib.dumps(info))
         run("swiftc", "-target", "arm64-apple-macosx14.0", "-O", "-parse-as-library", *options,
-            ROOT / "macos/main.swift", ROOT / "macos/Onboarding.swift", "-o", c / "MacOS/Harness")
+            ROOT / "macos/main.swift", ROOT / "macos/Onboarding.swift",
+            ROOT / "macos/LocalUpdates.swift", "-o", c / "MacOS/Harness")
         icon = stage / "icon.iconset"
         icon.mkdir()
         for n in (16, 32, 128, 256, 512):

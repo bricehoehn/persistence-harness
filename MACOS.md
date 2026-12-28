@@ -7,30 +7,32 @@ This version adds a Mac app to the Windows project. Both use the same run manage
 Use an Apple Silicon Mac running macOS 14 or later. This is a local build. There is no signed and notarized Mac download yet. You need Apple's Command Line Tools and an internet connection. No Windows software or administrator access is needed to run the harness.
 
 1. Open Terminal. If you do not have the Command Line Tools, enter `xcode-select --install` and finish Apple's installation first.
-2. Paste this block into Terminal. It downloads the source into a fresh folder and builds the app on your Mac. It verifies the downloaded runtime and dependencies against the checksums in the project.
+2. After 1.2.2 is published, paste this block into Terminal. It builds that release in a new folder. It verifies the downloaded runtime and dependencies against the checksums in the project.
 
 ```bash
 (
   set -e
   source_dir=$(mktemp -d)
-  git clone --depth 1 --branch main https://github.com/bricehoehn/persistence-harness "$source_dir"
+  git clone --depth 1 --branch v1.2.2 https://github.com/bricehoehn/persistence-harness "$source_dir"
   cd "$source_dir"
   bash macos/build-local.sh
 )
 ```
 
-3. Finder opens the new folder in Downloads. Open the disk image and drag **Persistence Harness** to Applications. Keep a backup before replacing an older app. Open it from Applications.
-4. For a future update, repeat these steps after stopping your runs and quitting the app. A local build does not update automatically. Keep the old app until you have checked the new one.
+3. Before replacing an older copy, stop your runs and quit the app. Keep the old app and a backup of your data until you have checked the new one.
+4. Finder opens the new folder in Downloads. Open the disk image and drag **Persistence Harness** to Applications. Open it from Applications.
 
 ## Updates
 
-The public Mac app checks the same GitHub release as the Windows app. Use
-**Persistence Harness** to turn **Automatically Check for Updates** on or off
-or choose **Check for Updates…**. Installation still asks for your approval.
+The app built here checks the latest published GitHub release once a day while
+open. Use the **Persistence Harness** menu to turn **Automatically Check for
+Updates** on or off, or choose **Check for Updates…** at any time. When a newer
+release is available, **Open Mac Update Guide** opens that version’s instructions.
+Build the new version on your Mac and replace the app manually. Update notices
+never download or install software.
 
-An existing local build needs one manual upgrade to a public build to enable
-these controls. Stop your runs, quit the app, and keep a backup of the old app
-and data before replacing the app. The preview uses separate data.
+If your older copy has no update menu, build this version once to get notices.
+The preview uses separate data and does not check for updates.
 
 ## First setup
 

@@ -41,5 +41,5 @@ tar -xzf "$archive" -C "$temp"
 "$temp/python/bin/python3.13" -IB -c 'import sys
 sys.path.insert(0, ".")
 from macos.release import main
-main()' --local-install --cache "$cache" --out "$out"
+main()' --from-source --cache "$cache" --out "$out"
 if [[ $# == 0 ]]; then open "$out"; fi

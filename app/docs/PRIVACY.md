@@ -144,11 +144,11 @@ A version that has no such switch there does not look for new ones and contacts
 nobody about them. You find them here:
 https://github.com/bricehoehn/persistence-harness/releases
 
-**New versions on Mac.** The public Mac app uses Sparkle to check GitHub for
-updates. GitHub receives your internet address when the app checks or downloads
-an update. You can turn off “Automatically Check for Updates” in the Persistence
-Harness menu. “Check for Updates…” still works on request. Builds made with
-the local build script have no update feed.
+**New versions on Mac.** The app built from source asks GitHub for the latest
+release. GitHub receives your internet address. The check sends no run data.
+You can turn off “Automatically Check for Updates” in the Persistence Harness
+menu. “Check for Updates…” still works on request. If you choose to open the
+guide, your browser visits GitHub. Preview builds do not check for updates.
 
 **Notifications on a phone (off unless you switch them on there).** To wake a
 phone whose page is closed, the program sends an empty message to the push

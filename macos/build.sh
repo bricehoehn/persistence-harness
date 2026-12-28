@@ -9,7 +9,7 @@ trap 'rm -rf "$tmp"' EXIT
 bundle="$tmp/Persistence Harness.app"
 mkdir -p "$bundle/Contents/"{MacOS,Resources} "$tmp/icon.iconset"
 cp macos/Info.plist "$bundle/Contents/"
-swiftc -target arm64-apple-macosx14.0 -parse-as-library -O macos/main.swift macos/Onboarding.swift -o "$bundle/Contents/MacOS/Harness"
+swiftc -target arm64-apple-macosx14.0 -parse-as-library -O macos/main.swift macos/Onboarding.swift macos/LocalUpdates.swift -o "$bundle/Contents/MacOS/Harness"
 for n in 16 32 128 256 512; do
   sips -z "$n" "$n" ui/static/icon-512.png --out "$tmp/icon.iconset/icon_${n}x${n}.png" >/dev/null
   sips -z "$((n*2))" "$((n*2))" ui/static/icon-512.png --out "$tmp/icon.iconset/icon_${n}x${n}@2x.png" >/dev/null
