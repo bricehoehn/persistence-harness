@@ -92,3 +92,9 @@ Each one: what was chosen, and why. The rules it had to keep are the owner's.
 25. **When the texts are there but the run is not.** While a run is stopped, the page of the program
     fetches and confirms them, so nothing gets too old at the relay. The AI gets them when it runs again.
     An emergency stop holds this too.
+
+26. **The web filter finds the relays by itself.** It reads them from the harness's own store before each
+    connection of the AI's computer, and refuses them by name and by address. Telling it on its command
+    line was tried on Linux and given up: the stops know the filter by its exact command line, and with
+    one more argument they did not end it. If a relay shares its address with other sites, as behind
+    Cloudflare, the AI's computer cannot open those either while the connection lasts.
