@@ -18,6 +18,15 @@ installer with the original's name. It publishes nothing.
   the original's are never offered to it either.
 - The version has to be raised with the one in `app/product.json`. The installer goes by the number.
 
+- The emergency stop of either copy ends every run on the PC, also those of the other copy.
+
+## Tried
+
+On GitHub's Windows machine, with the version 1.2.1 of this source and two installers of it, one with the fork's
+name and one with the original's: installed side by side, opened, quit, installed again, removed
+(`tests/installer/side_by_side.ps1`). Not tried: a real run, a model, the AI's own computer, a PC with Windows 11,
+and the original's own installer.
+
 ## Before a first real release
 
 1. `build.py --public` refuses `--product`. It has to take `fork-product.json`.
