@@ -52,6 +52,12 @@ jobs:
           $signed = Get-AuthenticodeSignature "$to\ISCC.exe"
           "$($signed.Status) $($signed.SignerCertificate.Subject)"
           if ($signed.Status -ne 'Valid') { throw 'ISCC.exe is not signed' }
+      # The builder needs Pillow for the pictures. It takes the one of lock.txt, checked by its SHA-256.
+      - name: Get the locked packages
+        shell: pwsh
+        run: |
+          python app/release/runtime.py "$env:RUNNER_TEMP\builder" downloads
+          "PYTHONPATH=$env:RUNNER_TEMP\builder\.venv\Lib\site-packages" >> $env:GITHUB_ENV
       # A private list needs one word at least. The rules in check_personal.py itself count either way.
       - name: Build
         shell: pwsh
@@ -69,6 +75,8 @@ jobs:
           Get-Content "$env:RUNNER_TEMP\fork\release\SHA256SUMS.txt"
       - name: Try it beside the original
         shell: pwsh
+        env:
+          PYTHONPATH: ""
         run: |
           $setup = { param($at) (Get-ChildItem "$env:RUNNER_TEMP\$at\release\*setup.exe").FullName }
           ./tests/installer/side_by_side.ps1 -Original (& $setup original) -Fork (& $setup fork)
