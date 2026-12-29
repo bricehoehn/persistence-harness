@@ -197,7 +197,7 @@ Set-VmLabel "$VmRoot\disk" $qemuLabel
 
 # -cpu max: with WHPX the guest sees this PC's own CPU features (the plain qemu64
 # model does not even get through the BIOS under WHPX here).
-# Hide VMX, which can make WHPX pause the VM.
+# Match setup (whpx.py). Keep WHPX acceleration without nested Intel VMX.
 if ($Accel -eq 'whpx') { $accelArgs = @('-accel', 'whpx', '-cpu', 'max,-vmx') }
 else                   { $accelArgs = @('-accel', 'tcg,thread=multi', '-cpu', 'max') }
 

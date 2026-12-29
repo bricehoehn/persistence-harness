@@ -518,6 +518,14 @@ change that one while the run is stopped.
 
 ## How do I update or remove it?
 
+On Mac, use the Persistence Harness menu to turn “Automatically Check for
+Updates” on or off, or choose “Check for Updates…” at any time. The free build
+offers to open the newer version’s Mac guide. Follow that guide to download
+or build the update. Stop your runs and quit the app before replacing it.
+Keep your data folder. Older local builds need a manual upgrade to get notices.
+
+On Windows, use Settings in the app.
+
 The program looks for a new version by itself and tells you when there is one. Nothing
 is installed before you click "Update now". A run that works is stopped and saved first.
 The program closes for a moment and opens again. Then start your run again. Your runs,

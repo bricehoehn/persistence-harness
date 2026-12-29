@@ -423,6 +423,8 @@ def _system32() -> str:
 
 
 WINDOWS_SSH = Path(_system32(), "OpenSSH", "ssh.exe")
+if sys.platform == "darwin":
+    WINDOWS_SSH = Path("/usr/bin/ssh")
 
 
 

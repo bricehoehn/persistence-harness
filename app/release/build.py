@@ -9,10 +9,9 @@
 Only files of the commit are used, chosen by tree.txt. Without --public the result is marked as a
 test build in its name, its windows and Windows' list of programs; where the product file has the
 word "shown" ("1.1.0 preview 1"), people see that in place of the number and of the mark. The number
-still sets the order of versions. --public refuses such a file, and while a text
-is not approved or filled in, a download has no hash, or a program is not signed. Only the
-versions in UNSIGNED may go out without a signature, and only with --unsigned. Personal
-information (check_personal.py) stops both kinds.
+still sets the order of versions. --public refuses previews, incomplete notices and
+unverified downloads. Use --unsigned for a release without an Authenticode certificate,
+or --sign to sign the programs and installer. Both paths check personal information.
 
 <out>/tree is what gets installed, <out>/release the installer, its checksum and the list of all
 files with theirs. Where installed programs look for updates (app/windows/Update.cs), sign.ps1
@@ -57,7 +56,6 @@ HOST = "Host.exe"
 PE64 = 0x20B
 GUID = 16
 BESIDE = re.compile(r'__file__\)(?:\.resolve\(\))?\.with_name\("([^"]+)"\)')
-UNSIGNED = ("1.0.0", "1.1.0", "1.2.0", "1.2.1")
 
 
 class BuildError(Exception):
@@ -317,10 +315,8 @@ def open_points(
         found.append("product.json: a test name")
     if product.shown:
         found.append("product.json: a preview")
-    if unsigned and product.version not in UNSIGNED:
-        found.append(f"only {' and '.join(UNSIGNED)} may go out unsigned")
-    elif not sign and not unsigned:
-        found.append("nothing is signed: no --sign command")
+    if not sign and not unsigned:
+        found.append("choose --unsigned or --sign for the installer")
     return found
 
 
@@ -464,7 +460,7 @@ def fill(plan: Plan) -> None:
     mark = hashlib.sha1(list_files(plan.stage).encode()).hexdigest()
     kind = "" if plan.public or product.shown else "TEST BUILD - not for release\r\n"
     title = f"{product.name} {product.shown or product.version}"
-    text = f"{title}\r\n{kind}commit {mark}\r\ntime {plan.stamp}\r\n"
+    text = f"{title}\r\n{kind}commit {mark}\r\ntime {plan.stamp}\r\nsource {plan.commit}\r\n"
     (version / "BUILD.txt").write_bytes(text.encode())
 
 

@@ -227,6 +227,10 @@ async function followPower(kind, machine) {
       if (!current()) return;
       if (first && e.answer?.called_off) { calledOff(e.message); break; }
       if (first && e.refused) {
+        if (e.access === "key" && macHarnessWindow()) {
+          report(reconnectMac, true, name + " was not accepted. Reconnect with ⌘R.", true);
+          break;
+        }
         request.calm = !!e.answer?.calm;
         report(e.message, !request.calm, request.calm ? appWords(e.message) : name + " declined", true);
         break;

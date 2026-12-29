@@ -32,3 +32,11 @@ jobs:
       # No graphics card, virtual machine or model is needed: stand-ins take their places.
       - name: Run the tests
         run: .venv\Scripts\python.exe -B -m unittest discover -s tests -v
+      # The original program's own checks that are no Python tests: the page's words, and what goes into the
+      # Windows package (nothing of its Mac version). The others run with the tests above (test_from_the_original.py).
+      - name: Run the original's checks
+        shell: bash
+        run: |
+          node tests/folded.mjs
+          node tests/mac_connection.mjs
+          .venv/Scripts/python.exe -B tests/release_tree.py

@@ -14,12 +14,16 @@ How far this can be trusted:
     program ("update_keys" in product.json), and this key is not kept at GitHub. The build refuses
     an address without a key. See app/release/sign.ps1.
   - without an address, as in 1.1.0, nothing is looked for and nothing of this is offered.
+  - a copy that runs from its folder (from-source) looks for none either, whatever product.json says:
+    the address leads to the installer of the original program, which is not a newer one of this copy.
   - another program of this Windows user can change this program itself; no update guards that."""
 
 import re
 import threading
 from collections.abc import Callable
 from http import HTTPStatus
+
+from harness import place
 
 ROUTE = "/api/app/update"
 ROUTES = frozenset({ROUTE})
@@ -30,6 +34,11 @@ NO_WINDOW = "The program's window at the PC does not answer. Open it there, then
 NOTHING = "There is no update to install. Check again."
 NEVER = "This version does not look for updates."
 OTHER = "{} is working now. It would be stopped for the update. Check again and choose."
+
+
+def possible(product: dict) -> bool:
+    """Whether this copy looks for new versions of itself."""
+    return place.INSTALLED and bool(product.get("update_address"))
 
 
 class Updates:

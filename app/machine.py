@@ -14,7 +14,10 @@ from contextlib import closing, suppress
 from pathlib import Path
 
 from app import system
-from vm import winproc
+from vm import whpx
+
+if sys.platform == "win32":
+    from vm import winproc
 
 QEMU = "qemu-11.1.0"
 PROGRAM = "qemu-system-x86_64.exe"
@@ -22,10 +25,6 @@ PYTHON = "egress-python"
 CLEAN = "clean.qcow2"
 PORTS = range(47622, 47630)
 TRIAL_SECONDS, START_SECONDS, OFF_SECONDS = 5.0, 300.0, 90.0
-# Keep the host CPU features but hide VMX, which can make WHPX pause the VM.
-WHPX_CPU = "max,-vmx"
-VP_EXIT = b"Unexpected VP exit code"
-VP_ERROR = "QEMU reported an Unexpected VP exit code under WHPX."
 SSH = system.SYSTEM32 / "OpenSSH" / "ssh.exe"
 _BUILD = Path(__file__).resolve().parents[1] / "vm" / "build" / "install.py"
 _SSH_OPTIONS = (
@@ -114,25 +113,20 @@ class _Started:
         return ""
 
 
-def _unexpected_vp_exit(log: Path) -> bool:
-    with suppress(OSError):
-        return VP_EXIT in log.read_bytes()
-    return False
-
-
 def trial(machine: Path, seconds: float = TRIAL_SECONDS) -> str:
     """Whether Windows' hypervisor runs a machine here, by trying: an empty one, a few seconds.
-    Nothing, or QEMU's own words."""
+    Return a setup prerequisite error or an empty string. A processor fault
+    is a machine failure, so do not ask to enable the hypervisor again."""
     line = [
         str(machine / QEMU / PROGRAM),
         *("-name", "trial", "-nodefaults", "-no-user-config", "-machine", "q35"),
-        *("-accel", "whpx", "-cpu", WHPX_CPU, "-m", "256", "-nic", "none", "-display", "none"),
+        *("-accel", "whpx", "-cpu", whpx.CPU, "-m", "256", "-nic", "none", "-display", "none"),
     ]
     try:
         with _Started(line, machine / "logs" / "trial.log") as started:
             code = started.process.wait(seconds)
-            if _unexpected_vp_exit(started.log):
-                return f"{VP_ERROR} See {started.log.name}."
+            if reason := whpx.pause_reason(started.log):
+                raise MachineError(reason)
             return "" if code is None else started.words() or f"it ended with {code}"
     except OSError as error:
         return f"it could not be started ({error.strerror})"
@@ -144,7 +138,7 @@ def _command(machine: Path, disk: Path, port: int) -> list[str]:
         str(machine / QEMU / PROGRAM),
         *("-name", "first-start", "-nodefaults", "-no-user-config"),
         *("-machine", "q35,sata=off,smbus=off,vmport=off,hpet=off", "-accel", "whpx"),
-        *("-cpu", WHPX_CPU, "-smp", "4", "-m", "4096", "-rtc", "base=utc", "-no-reboot"),
+        *("-cpu", whpx.CPU, "-smp", "4", "-m", "4096", "-rtc", "base=utc", "-no-reboot"),
         *("-drive", f"file={disk.as_posix()},if=virtio,format=qcow2,cache=writeback"),
         "-netdev",
         f"user,id=net0,restrict=on,ipv6=off,hostfwd=tcp:127.0.0.1:{port}-:22",
@@ -200,13 +194,13 @@ def first_start(
                 if cancelled():
                     raise MachineError("Stopped on request.")
                 exited = started.process.wait(1)
-                if _unexpected_vp_exit(started.log):
-                    raise MachineError(f"{VP_ERROR} See {started.log.name}.")
+                if reason := whpx.pause_reason(started.log):
+                    raise MachineError(reason)
                 if exited is not None:
                     raise MachineError(f"The machine ended by itself: {started.words()}")
                 code, said = guest(machine, port, "echo ready")
-                if _unexpected_vp_exit(started.log):
-                    raise MachineError(f"{VP_ERROR} See {started.log.name}.")
+                if reason := whpx.pause_reason(started.log):  # (paused while it was asked)
+                    raise MachineError(reason)
                 if code == 0 and said == "ready":
                     break
                 if time.monotonic() > until:

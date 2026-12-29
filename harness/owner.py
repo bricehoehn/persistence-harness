@@ -1420,6 +1420,16 @@ def _say_after_stop(
     try:
         facts = stopfacts.gather(s, unread=unread)
         uncertain = isinstance(result, (_UnconfirmedExit, _ExitNotVerified))
+        # The Mac supervisor can outlive the run lock briefly. Only re-read
+        # the final report after a successful normal stop. Never reissue a
+        # command, convert an unknown result, or relax the checks below.
+        if (sys.platform == "darwin" and kind in ("gentle", "gentle_machine")
+                and not unread and not uncertain and not isinstance(result, OwnerError)):
+            for delay in (0.1, 0.2, 0.4, 0.6, 0.7):
+                if facts.thinking.value != "stopping":
+                    break
+                time.sleep(delay)
+                facts = stopfacts.gather(s, unread=unread)
         if uncertain and facts.thinking.value == "stopped":
             facts = stopfacts.Facts(
                 stopfacts.Fact(facts.thinking.name, "unknown", "harness exit was not confirmed"),

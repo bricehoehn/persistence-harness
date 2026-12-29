@@ -48,7 +48,7 @@ class Qemu(NamedTuple):
 
 def _qemu(vm) -> Qemu | None:
     """Look up the recorded process and its program together through one handle."""
-    if vm is None or sys.platform != "win32":
+    if vm is None or sys.platform not in ("win32", "darwin"):
         return None
     from .power import _is_program, identity
 

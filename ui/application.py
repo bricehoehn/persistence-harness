@@ -3,6 +3,7 @@ and gives it to the managed viewer (ui/managed.py). No other viewer has one, and
 and every answer is as it always was."""
 
 import subprocess
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -167,10 +168,19 @@ def checkpoints_of(machine: RunMachine, life: Path, backend) -> MachineCheckpoin
             check=False,
         )
 
+    image = disk_image.QemuImg(vm.qemu_exe.with_name(
+        "qemu-img" if sys.platform == "darwin" else "qemu-img.exe"))
+
     def capture(_disk, name):
+        if sys.platform == "darwin":
+            return (run_disks.not_mine(vm.root, life) == "" and
+                    image._run("snapshot", "-c", name, str(_disk)).returncode == 0 and
+                    name in disk_image.snapshots(_disk))
         return script("-Name", name, "-Exact").returncode == 0
 
     def verify(_disk, name):
+        if sys.platform == "darwin":
+            return name in disk_image.snapshots(_disk)
         listed = script("-List")
         return listed.returncode == 0 and name in listed.stdout.split()
 
@@ -183,7 +193,7 @@ def checkpoints_of(machine: RunMachine, life: Path, backend) -> MachineCheckpoin
             stopped=lambda own, root, *_: run_disks.not_mine(root, own) == "",
             capture=capture,
             verify=verify,
-            image=disk_image.QemuImg(vm.qemu_exe.with_name("qemu-img.exe")),
+            image=image,
         )
     except CheckpointError:
         return None
