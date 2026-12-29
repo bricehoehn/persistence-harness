@@ -3,7 +3,7 @@
 # A double-click asks for both files. The secret key is only read; a copy for the moment is deleted at the end.
 want=65c42f5ceebc922f2a99ef1a380b51cca6ca74680082575ab88499e130db9855
 stop() { echo; echo "NOT SIGNED: $1"; exit 1; }
-pick() { /usr/bin/osascript -e 'on run given' -e 'POSIX path of (choose file with prompt (item 1 of given))' -e 'end run' "$1"; }
+pick() { /usr/bin/osascript -e 'on run argv' -e 'POSIX path of (choose file with prompt (item 1 of argv))' -e 'end run' "$1"; }
 key=${1:-$(pick "1 of 2: your SECRET signing key")}
 [ -f "$key" ] || stop "no key was chosen."
 text=${2:-$(pick "2 of 2: update.json from the draft release")}
