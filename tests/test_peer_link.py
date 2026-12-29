@@ -1,7 +1,9 @@
 """The connection between two sides and what goes wrong with it: a relay that is off, a relay that
 lies, copies, changed messages, wrong clocks, restarts, too many messages, and a side of another
 version. Two made-up PCs and the real relay over HTTP; only time is made up."""
+import contextlib
 import secrets
+import sqlite3
 import threading
 import time
 import unittest
@@ -318,6 +320,44 @@ class OffAndOnAgain(unittest.TestCase):
         for _ in range(2):
             one.work(), two.work()
         self.assertEqual((states(one), texts(two, "in")), (["got"], ["hello"]))
+
+    def test_a_whole_pc_set_back_to_an_earlier_day(self):
+        """A backup or a snapshot of the whole PC or virtual machine is put back: its store of the
+        connection is the old one again, while the other side has seen more since. What this side says
+        next must still arrive, and nothing may be called delivered that did not."""
+        relay, one, two = pair(self)
+
+        def both_ways(name):
+            for side in (one, two):
+                side.say(f"{name} from {side.run.name}")
+            for side in (one, two, one, two):
+                side.work()
+            on([one, two, relay], 61)
+
+        both_ways("before")
+        earlier = self.store_of(one)
+        for k in range(3):
+            both_ways(f"since {k}")
+        self.put_back(one, earlier)
+        for k in range(3):
+            both_ways(f"after {k}")
+        self.assertEqual(states(one)[1:], ["got"] * 3)
+        self.assertEqual([t for t in texts(two, "in") if "after" in t], [f"after {k} from one" for k in range(3)])
+        self.assertEqual([t for t in texts(one, "in") if "after" in t], [f"after {k} from two" for k in range(3)])
+        self.assertEqual(states(two), ["got"] * 7)
+
+    def store_of(self, side):
+        with side.links._open() as db:
+            return "\n".join(db.iterdump())
+
+    def put_back(self, side, dump):
+        side.courier.close()
+        for file in side.home.glob("peer.db*"):
+            file.unlink()
+        with contextlib.closing(sqlite3.connect(side.home / peer_store.FILE)) as db:
+            db.executescript(dump)
+            db.execute(f"PRAGMA user_version={peer_store.FORM}")
+            db.execute("PRAGMA journal_mode=WAL")
 
     def test_an_answer_to_the_invitation_that_was_lost_on_its_way(self):
         plain_keys(self)
@@ -657,6 +697,84 @@ class PauseAndEnd(unittest.TestCase):
         self.assertIsNone(two.row["keys"])
         self.assertEqual(texts(one, "in"), [])
         self.assertEqual(relay.relay.db.execute("SELECT COUNT(*) FROM rooms").fetchone()[0], 0)
+
+
+    def test_the_end_right_after_a_text_does_not_say_what_is_not_known(self):
+        relay, one, two = pair(self)
+        one.say("on its way")
+        one.work()
+        on([one, two], 61)
+        one.say("never sent")
+        one.links.end(one.row["id"])
+        self.assertEqual(states(one), ["unsure", "lost"])
+        two.work(), one.work(), two.work()
+        self.assertEqual((texts(two, "in"), states(two, "in")), (["on its way"], ["missed"]))
+
+    def test_the_end_is_heard_of_with_something_still_to_send(self):
+        """The relay takes nothing more for a side that has left. Its last word waits there all the same."""
+        for what in ("a text", "a pause", "a confirmation"):
+            with self.subTest(what):
+                relay, one, two = pair(self)
+                if what == "a text":
+                    two.say("on its way")
+                elif what == "a pause":
+                    two.links.pause(two.row["id"], True)
+                else:
+                    one.say("goes just before the end")
+                    one.work()
+                    take_in = two.links.take_in
+
+                    def in_between(*said):
+                        """The other side ends it and leaves while this one takes in what came before."""
+                        two.links.take_in = take_in
+                        result = take_in(*said)
+                        one.links.end(one.row["id"])
+                        one.work()
+                        return result
+
+                    two.links.take_in = in_between
+                    self.assertTrue(two.work())
+                if what != "a confirmation":
+                    one.links.end(one.row["id"])
+                    self.assertFalse(one.work())
+                two.work()
+                self.assertEqual((two.row["state"], two.row["ended_how"]), ("ended", "there"))
+                self.assertFalse(two.work())
+                self.assertIsNone(two.row["keys"])
+                self.assertEqual(relay.relay.db.execute("SELECT COUNT(*) FROM rooms").fetchone()[0], 0)
+                if what == "a text":
+                    self.assertEqual(states(two, "out"), ["lost"])
+
+    def test_one_that_left_without_a_last_word_is_said(self):
+        relay, one, two = pair(self)
+        one.links.end(one.row["id"])
+        one.work()
+        relay.relay.db.execute("DELETE FROM messages")
+        two.say("nobody is there")
+        with self.assertRaises(Closed):
+            two.work()
+        self.assertEqual((two.row["state"], two.row["peer_left"]), ("open", 1))
+        self.assertIn("not valid at the relay", two.row["problem"])
+
+    def test_both_end_it_before_either_hears_of_it(self):
+        """The one that comes second finds the other gone, and still gives its place at the relay back."""
+        relay, one, two = pair(self)
+        for side in (one, two):
+            side.links.end(side.row["id"])
+        self.assertEqual((one.work(), two.work()), (False, False))
+        self.assertEqual(relay.relay.db.execute("SELECT COUNT(*) FROM rooms").fetchone()[0], 0)
+
+    def test_one_that_was_given_to_the_model_at_the_very_end(self):
+        """The run has it in its archive, and says so only after the other side's end was taken in."""
+        relay, one, two = pair(self)
+        one.say("just in time")
+        one.work(), two.work()
+        made = two.row["id"]
+        given, _ = two.links.next_in(made)
+        one.links.end(one.row["id"])
+        one.work(), two.work()
+        two.links.took(made, [given["mid"]])
+        self.assertEqual(states(two, "in"), ["taken"])
 
 
 class Versions(unittest.TestCase):

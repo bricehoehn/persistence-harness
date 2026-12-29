@@ -11,8 +11,10 @@ the network either, but `Courier.work`, which has a thread of its own.
     approve()   -> welcome, state open
                                                    the welcome comes: state open
 
-Every message has a number, counted for each direction from 1, and an id. A number that was seen
-once is refused for ever (`seen_to` and the rows above it), whatever the clocks say. What was taken in
+Every message has a number, going up for each direction, and an id. A number that was seen
+once is refused for ever (`seen_to` and the rows above it), whatever the clocks say. A number is never
+below the time in milliseconds: when a backup or a snapshot of the whole PC or virtual machine is put
+back, this side has forgotten which numbers it used since, and must not use one of them again. What was taken in
 is confirmed to its sender (kind "got"); what is not confirmed is given to the relay again every
 AGAIN_SECONDS, sealed as it was, until LIFE_SECONDS are over.
 """
@@ -328,9 +330,15 @@ class Links:
             "UPDATE connections SET state=?, ended=?, ended_how=?, keys=?, until=NULL, problem=''"
             " WHERE id=?", (ENDED, now, how, token, made),
         )
+        # One that the relay had may have come there: only one that never went is surely lost.
         db.execute(
-            "UPDATE messages SET state='lost', moved=?, sealed=NULL WHERE connection=? AND way='out'"
-            " AND state IN ('queued','sent') AND kind=?", (now, made, TEXT),
+            "UPDATE messages SET state=CASE state WHEN 'sent' THEN 'unsure' ELSE 'lost' END, moved=?,"
+            " sealed=NULL WHERE connection=? AND way='out' AND state IN ('queued','sent') AND kind=?",
+            (now, made, TEXT),
+        )
+        db.execute(
+            "UPDATE messages SET state='missed', moved=? WHERE connection=? AND way='in' AND"
+            " state='held'", (now, made),
         )
         db.execute(
             "UPDATE messages SET state='done', sealed=NULL WHERE connection=? AND way='out'"
@@ -365,6 +373,7 @@ class Links:
         """Number it, seal it and keep it to be sent. Call in a transaction."""
         made, now = row["id"], self.clock()
         seq = db.execute("SELECT next_seq FROM connections WHERE id=?", (made,)).fetchone()[0]
+        seq = max(seq, min(int(now * 1000), HIGHEST // 2))
         mid = mid or secrets.token_hex(16)
         said = {"v": 1, "kind": kind, "n": seq, "id": mid, "at": round(now, 3), **(more or {})}
         if text is not None:
@@ -451,7 +460,7 @@ class Links:
         with self._open(make=True) as db, store.writing(db):
             db.executemany(
                 "UPDATE messages SET state='taken', moved=? WHERE connection=? AND way='in' AND mid=? "
-                "AND state='held'", [(now, made, mid) for mid in mids],
+                "AND state IN ('held','missed')", [(now, made, mid) for mid in mids],
             )
 
     def events(self, made: str) -> list[sqlite3.Row]:
@@ -797,8 +806,12 @@ class Courier:
 
     def _there_and_back(self, row, wait: float) -> None:
         links, carrier = self.links, self._go(row)
-        sent = self._put_all(carrier)
-        look = carrier.look(0.0 if sent else wait)
+        sent, gone = False, None
+        try:
+            sent = self._put_all(carrier)
+        except Closed as e:  # the other side has left: its last word may still wait here
+            gone = e
+        look = carrier.look(0.0 if sent or gone else wait)
         links.met(self.made, look=look)
         came = False
         for parcel in look.parcels:
@@ -812,8 +825,11 @@ class Courier:
         if look.left and not look.parcels and now is not None and now["state"] == JOINING:
             links.over(self.made, JOINING, "refused")
             return
+        if gone and not look.parcels:
+            raise gone
         if look.parcels and now is not None and now["state"] != ENDED:
-            self._put_all(carrier)
+            with contextlib.suppress(Closed):  # left meanwhile: the next look finds its last word
+                self._put_all(carrier)
 
     def _put_all(self, carrier) -> bool:
         sent = False
@@ -828,8 +844,9 @@ class Courier:
         links = self.links
         if links.clock() - (row["ended"] or 0) < LIFE_SECONDS:
             carrier = self._go(row)
-            with contextlib.suppress(Closed):
+            with contextlib.suppress(Closed):  # the other side has left before: nobody to tell it
                 self._put_all(carrier)
+            with contextlib.suppress(Closed):
                 carrier.leave()
         links.left(self.made)
         return False
