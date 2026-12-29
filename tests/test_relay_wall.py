@@ -272,8 +272,8 @@ class AtLowIntegrity(unittest.TestCase):
         self.assertEqual(self.hosts(), "['one.example', 'two.example']")
         subprocess.run([sys.executable, "-c", (  # the harness was ended by force
             f"import os, sys; sys.path.insert(0, {str(ROOT)!r})\nfrom pathlib import Path\nfrom harness import peer_store\n"
-            f"db = peer_store.opened(Path({str(self.copy.peers)!r})).__enter__()\n"
-            "db.execute(\"INSERT INTO relays VALUES('https://three.example', x'00')\")\nos._exit(0)")], check=True)
+            f"held = peer_store.opened(Path({str(self.copy.peers)!r}))\n"
+            "held.__enter__().execute(\"INSERT INTO relays VALUES('https://three.example', x'00')\")\nos._exit(0)")], check=True)
         self.assertTrue((self.copy.peers / f"{peer_store.FILE}-wal").exists())
         self.assertEqual(self.hosts(), "['one.example', 'three.example', 'two.example']")
 
