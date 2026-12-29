@@ -49,6 +49,10 @@ foreach ($n in 1..60) {
 }
 Check "the fork's page answers" ($null -ne $answer)
 if ($null -eq $answer) { Get-ChildItem "$env:LOCALAPPDATA\$B" -Recurse -File | Select-Object -First 40 FullName, Length | Out-Host; Get-ChildItem "$env:LOCALAPPDATA\$B\logs" -File -ErrorAction SilentlyContinue | ForEach-Object { $_.Name; Get-Content $_.FullName -Tail 30 } | Out-Host }
+Push-Location $folder
+$hours = & "$folder\.venv\Scripts\python.exe" -B -c "from pathlib import Path; from app import night_mode; print(night_mode.hours(Path('.')))"
+Pop-Location
+Check "night mode is in it ($hours)" ($hours -eq '01:00 to 06:00')
 $quit = Start-Process "$folder\Host.exe" -ArgumentList '--quit' -PassThru -Wait -WorkingDirectory $folder
 Check "the fork quits when asked (code $($quit.ExitCode))" ($quit.ExitCode -eq 0)
 Check 'the data of the original is still unchanged' ((Marks "$env:LOCALAPPDATA\$A") -ceq $dataA)

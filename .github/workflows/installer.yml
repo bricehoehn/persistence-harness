@@ -13,8 +13,6 @@ on:
       notes:
         description: What is new (people see it in the program before they press Update now)
         required: true
-  push:
-    branches: [claude/windows-installer]
 
 permissions:
   contents: read
