@@ -96,6 +96,7 @@ from ipaddress import ip_address
 from pathlib import Path, PureWindowsPath
 from types import SimpleNamespace
 from typing import NamedTuple, Optional
+from urllib.parse import urlsplit
 
 from .config import EARLIER_SSH_PORT, VM_RUN, WINDOWS_SSH, Settings, StopDefaults
 from .control import (
@@ -638,6 +639,8 @@ def _publish_start(s, vm, began, window):
         "machine_count": str(vm.run / GENERATION_FILE),
         "machine": machine,
         "life_folder": str(s.data_dir.parent),
+        # (the machine's web filter reads it there: vm/relay_wall.py)
+        "model_host": urlsplit(s.server_url).hostname or "",
     }
     if window:
         record["window"] = window

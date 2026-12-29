@@ -27,8 +27,30 @@ env:
   INNO: 7.1.1
 
 jobs:
+  # GitHub is short of Macs at times. So the Mac is asked only on a pull request that changes how signing works;
+  # a release never waits for one. The owner signs with a copy saved once, not with the file of that release.
+  signing:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    outputs:
+      changed: ${{ steps.look.outputs.changed }}
+    steps:
+      - id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FILES: repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files
+        run: |
+          gh api "$FILES" --paginate --jq '.[] | .filename, (.previous_filename // empty)' > files.txt
+          signing='^(app/release/(sign-on-mac\.command|update_text\.py)|app/windows/Update\.cs|tests/installer/(sign_on_mac\.sh|mac_signature\.ps1))$'
+          if grep -E "$signing" files.txt; then echo "changed=true"; else echo "changed=false"; fi | tee -a "$GITHUB_OUTPUT"
+
   # The owner signs on a Mac. The same file, with a throwaway key.
   mac:
+    needs: signing
+    if: needs.signing.outputs.changed == 'true'
     runs-on: macos-latest
     timeout-minutes: 10
     steps:
@@ -162,7 +184,7 @@ jobs:
           path: ${{ runner.temp }}/release
           retention-days: 1
 
-  # The window's program of the installer itself reads the signature made on the Mac.
+  # The window's program of the installer itself reads the signature made on the Mac. Without the Mac it is skipped.
   signature:
     needs: [mac, windows]
     runs-on: windows-latest
@@ -186,7 +208,7 @@ jobs:
   # The very files that were tried above.
   draft:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
-    needs: [windows, signature]
+    needs: windows
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

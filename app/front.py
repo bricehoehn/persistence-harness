@@ -39,6 +39,7 @@ from ctypes import wintypes
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from socketserver import TCPServer
 from urllib.parse import parse_qs, urlsplit
 
 from app import howto
@@ -242,9 +243,10 @@ class Front(ThreadingHTTPServer):
         self.origin = f"http://{self.address}"
 
     def server_bind(self) -> None:
-
+        """Without asking for this computer's name, as HTTPServer does: that can take many seconds."""
         self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
-        super().server_bind()
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
 
 

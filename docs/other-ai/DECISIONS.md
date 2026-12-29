@@ -98,3 +98,7 @@ Each one: what was chosen, and why. The rules it had to keep are the owner's.
     line was tried on Linux and given up: the stops know the filter by its exact command line, and with
     one more argument they did not end it. If a relay shares its address with other sites, as behind
     Cloudflare, the AI's computer cannot open those either while the connection lasts.
+    The server of the run's own model is refused in the same way when it is on the internet. The filter
+    finds its name in the record of the machine's last start, which every start of a run writes anew. The
+    same holds for shared addresses: with a model of a provider, a few other sites of that provider can
+    be out of reach for the AI's computer.
