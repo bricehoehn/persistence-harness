@@ -110,7 +110,9 @@ jobs:
           Set-Content "$at\list.txt" 'ours word no-private-word-is-named-here' -Encoding ascii
           $common = "-B app/release/build.py --terms $at\list.txt --downloads downloads --webview2 $at\webview2-$env:WEBVIEW2 --inno $at\innosetup-$env:INNO --out $at"
           $jobs = [ordered]@{ fork = '--public --unsigned'; original = '--product app/product.json'; old = "--product $at\1.0.1.json"; new = "--product $at\1.0.2.json" }
+          # The last one waits for the one before: both have one id, and an installer refuses to run beside another of its id.
           $running = foreach ($one in $jobs.Keys) {
+              if ($one -eq 'new') { $process.WaitForExit() }
               $process = Start-Process python -ArgumentList "$common\$one $($jobs[$one])" -NoNewWindow -PassThru -RedirectStandardOutput "$at\$one.out" -RedirectStandardError "$at\$one.err"
               $null = $process.Handle
               @{ Name = $one; Process = $process }
