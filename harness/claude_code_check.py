@@ -15,6 +15,7 @@ import threading
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from socketserver import TCPServer
 
 import httpx
 
@@ -108,6 +109,11 @@ class _StandIn(ThreadingHTTPServer):
     def __init__(self, replies: list[list[dict]]):
         super().__init__(("127.0.0.1", 0), _Handler)
         self.replies, self.bodies = replies, []
+
+    def server_bind(self) -> None:
+        """Without asking for this computer's name, as HTTPServer does: that can take many seconds."""
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
     def handle_error(self, request, client_address):
         """The program was ended in the middle of its request, or asked for more than there is."""

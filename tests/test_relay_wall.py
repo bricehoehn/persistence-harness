@@ -1,8 +1,9 @@
-"""The wall between the AI's computer and the relays of the harness's connections to other AIs (vm/relay_wall.py).
+"""The wall between the AI's computer and what only the harness is to reach: the relays of its connections to other
+AIs, and the server of its own model (vm/relay_wall.py).
 
 The names, relays and keys are made up. TheRealFilter starts the web filter itself as the program does, with the
 machine's own Python and Windows' low integrity, and asks two real public sites through it: no virtual machine and no
-model is needed, but the internet is."""
+model is needed, but the internet is. TheStops lets each of the three stops look for a filter started like that."""
 import asyncio
 import contextlib
 import http.client
@@ -11,6 +12,7 @@ import json
 import os
 import shutil
 import sqlite3
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -21,14 +23,17 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from harness import peer_store
+import certifi
+
+from harness import peer_store, power
 from harness.peer_transport import RelayTransport, Unreachable
 from vm import egress_proxy
 from vm.relay_wall import RelayWall
 
 ROOT = Path(__file__).resolve().parents[1]
 WINDOWS = os.name == "nt"
-PAGE, RELAY = "example.com", "checkip.amazonaws.com"  # an ordinary page, and what takes a relay's place
+# An ordinary page, and what takes the place of a relay or of a model's server.
+PAGE, RELAY = "www.python.org", "checkip.amazonaws.com"
 
 
 def keep(folder, url, state="open"):
@@ -37,6 +42,17 @@ def keep(folder, url, state="open"):
         db.execute(
             "INSERT INTO connections(id, run, made, state, inviter, name, relay, room, per_hour, per_day, gap)"
             " VALUES(?, 'r', 1, ?, 1, 'n', ?, 'room', 1, 1, 60)", (f"{url} {state}", state, url))
+
+
+def begin(machine, url):
+    """The record of a start for a run whose model is at `url`, as the harness writes it."""
+    folder = machine.parent / "a run"
+    vm = SimpleNamespace(run=machine / "run")
+    s = SimpleNamespace(control_dir=folder / "data" / "control", data_dir=folder / "data", server_url=url)
+    with patch.object(power, "stopped_since", return_value=False):
+        said = power._publish_start(s, vm, "0+0", "")
+    assert said == (True, "recorded"), said
+    return machine / egress_proxy.START_FILE
 
 
 def temporary(case):
@@ -203,21 +219,116 @@ class TheWall(unittest.TestCase):
         """As with a VPN that takes over: nothing leaves, not even that question."""
         moved = self.uplink()
         moved.check_way_out = unittest.mock.Mock(side_effect=egress_proxy.Refused("another way out"))
-        with patch.dict(sys.modules, relay_wall=SimpleNamespace(RelayWall=lambda _file, lookup: lookup, store=lambda: None)), \
+        with patch.dict(sys.modules, relay_wall=SimpleNamespace(RelayWall=lambda _file, lookup, **_: lookup, store=lambda: None)), \
                 patch.object(egress_proxy, "dns_a") as asked:
             lookup = egress_proxy.relay_wall(moved)
             self.assertRaises(egress_proxy.Refused, lookup, "relay.example.com")
         asked.assert_not_called()
 
 
-class Copy:
-    """A copy of the program's parts that the filter is made of, with a place file of its own."""
+class TheModelsServer(unittest.TestCase):
+    """The server of the run's own model, which only the harness is to reach."""
 
-    def __init__(self, folder):
+    def setUp(self):
+        self.machine = temporary(self) / "machine"
+        self.asked = []
+        self.wall = RelayWall(None, self.look_up, start=self.machine / egress_proxy.START_FILE)
+
+    def look_up(self, name):
+        self.asked.append(name)
+        return ["93.184.216.34"]
+
+    def test_on_the_internet_it_is_shut_by_name_and_address(self):
+        begin(self.machine, "https://Models.example.com:8443/v1")
+        self.wall.ready()
+        self.assertTrue(self.wall.is_name("models.example.com.") and self.wall.is_address("93.184.216.34"))
+        self.assertFalse(self.wall.is_name("example.com") or self.wall.is_address("93.184.216.35"))
+        rule = egress_proxy.Rule([], TheWall.uplink(), self.wall)
+        for ask in (lambda: rule.check_name("models.example.com"), lambda: rule.check("93.184.216.34", 80)):
+            with self.assertRaises(egress_proxy.Refused) as no:
+                ask()
+            self.assertIn("this run's own model", str(no.exception))
+            self.assertNotIn("model's server", no.exception.shown)
+            self.assertIn("cannot be reached from here", no.exception.shown)
+        rule.check_name("example.org")
+
+    def test_one_given_as_a_number(self):
+        begin(self.machine, "http://93.184.216.34:8000/v1")
+        self.wall.ready()
+        self.assertTrue(self.wall.is_address("93.184.216.34"))
+        self.assertEqual(self.asked, [])
+
+    def test_on_this_pc_and_at_home_nothing_changes(self):
+        """The filter refuses these already, and nobody outside is asked for such a name."""
+        for url in ("http://127.0.0.1:8080", "http://localhost:8080/v1", "http://192.168.1.20:8080/v1", "http://[::1]:80",
+                    "http://100.101.102.103:8080/v1", "http://strata-pc:8080/v1", "http://strata.local:8080", "http://nas.lan"):
+            begin(self.machine, url)
+            self.wall.ready()
+            self.assertEqual((self.wall.hosts, self.wall.problem, self.asked), (frozenset(), "", []), url)
+
+    def test_it_follows_a_run_whose_model_was_changed(self):
+        begin(self.machine, "https://one.example.com/v1")
+        self.wall.ready()
+        begin(self.machine, "https://two.example.com/v1")
+        self.wall.ready()
+        self.assertEqual(self.wall.hosts, {"two.example.com"})
+        begin(self.machine, "http://127.0.0.1:8080")
+        self.wall.ready()
+        self.assertFalse(self.wall.hosts or self.wall.is_address("93.184.216.34"))
+
+    def test_beside_a_relay_each_is_called_what_it_is(self):
+        self.wall.file = self.machine.parent / peer_store.FILE
+        keep(self.wall.file.parent, "https://relay.example.com")
+        begin(self.machine, "https://models.example.com/v1")
+        self.wall.lookup = lambda name: ["93.184.216.34" if name.startswith("relay") else "93.184.216.35"]
+        self.wall.ready()
+        self.assertEqual(self.wall.hosts, {"relay.example.com", "models.example.com"})
+        for host in ("relay.example.com", "93.184.216.34"):
+            self.assertIn("relay", self.wall.whose(host))
+        for host in ("models.example.com", "93.184.216.35"):
+            self.assertIn("model", self.wall.whose(host))
+
+    def test_without_a_start_or_from_an_earlier_version_nothing_is_shut(self):
+        self.wall.ready()
+        self.assertEqual((self.wall.hosts, self.wall.problem), (frozenset(), ""))
+        record = begin(self.machine, "https://models.example.com/v1")
+        said = json.loads(record.read_text("utf-8"))
+        del said["model_host"]
+        record.write_text(json.dumps(said), "utf-8")
+        self.wall.ready()
+        self.assertEqual((self.wall.hosts, self.wall.problem), (frozenset(), ""))
+
+    def test_a_record_that_cannot_be_read_shuts_everything(self):
+        record = begin(self.machine, "https://models.example.com/v1")
+        for broken in (b"", b"[]", b'{"model_host": 7}', b"\xff"):
+            record.write_bytes(broken)
+            self.wall.ready()
+            self.assertTrue(self.wall.problem, broken)
+            self.assertRaises(egress_proxy.Refused, egress_proxy.Rule([], None, self.wall).check_name, "example.org")
+        begin(self.machine, "https://models.example.com/v1")
+        self.wall.ready()
+        self.assertEqual(self.wall.problem, "")
+
+    def test_the_starts_still_read_the_record(self):
+        from vm import stopcount
+
+        begin(self.machine, "https://models.example.com/v1")
+        self.assertEqual(stopcount.read_start(self.machine / "run")["life_folder"], str(self.machine.parent / "a run"))
+
+
+class Copy:
+    """A copy of the program's parts that the filter is made of, with a place file of its own. `whole`: with all that
+    the stops are made of, too."""
+
+    def __init__(self, folder, whole=False):
         self.program, self.data, self.machine = folder / "program", folder / "data", folder / "machine"
         for name in ("vm/egress_proxy.py", "vm/relay_wall.py", "vm/winproc.py", "harness/place.py"):
             (self.program / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(ROOT / name, self.program / name)
+        if whole:
+            for name in ("harness", "vm", "scripts"):
+                shutil.copytree(ROOT / name, self.program / name, dirs_exist_ok=True,
+                                ignore=shutil.ignore_patterns("__pycache__"))
         self.peers = self.data / peer_store.FOLDER
 
     def place(self):
@@ -285,9 +396,10 @@ class AtLowIntegrity(unittest.TestCase):
             "except sqlite3.OperationalError: print('refused')"), "refused")
 
 
-@unittest.skipUnless(WINDOWS, "the filter of the Windows version")
-class TheRealFilter(unittest.TestCase):
+class Started(unittest.TestCase):
     """The filter as vm/supervise.py starts it. In place of QEMU, a program that waits."""
+
+    whole = False
 
     def setUp(self):
         from app import machine
@@ -300,7 +412,7 @@ class TheRealFilter(unittest.TestCase):
                 raise
             self.skipTest(f"this PC has no plain way to the internet now: {error}")
         folder = temporary(self)
-        self.copy = Copy(folder)
+        self.copy = Copy(folder, self.whole)
         self.copy.place()
         vm = self.copy.machine
         self.logs = vm / "logs" / "egress"
@@ -329,9 +441,16 @@ class TheRealFilter(unittest.TestCase):
             time.sleep(0.1)
         self.port = json.loads(port.read_text("ascii"))["port"]
 
+
+@unittest.skipUnless(WINDOWS, "the filter of the Windows version")
+class TheRealFilter(Started):
     def page(self, host):
-        """The status of the https page at `host`, asked for through the filter, or the filter's own no."""
-        c = http.client.HTTPSConnection("127.0.0.1", self.port, timeout=40)
+        """The status of the https page at `host`, asked for through the filter, or the filter's own no. That it is
+        the real page is proven by its certificate. For that, Windows' own list of authorities is not enough: a PC
+        that has seen few pages has only some of them. So the list that the program brings along counts as well."""
+        known = ssl.create_default_context()
+        known.load_verify_locations(certifi.where())
+        c = http.client.HTTPSConnection("127.0.0.1", self.port, timeout=40, context=known)
         c.set_tunnel(host, 443)
         with contextlib.closing(c):
             try:
@@ -357,19 +476,72 @@ class TheRealFilter(unittest.TestCase):
         with peer_store.opened(self.copy.peers) as db:
             db.execute("UPDATE connections SET state='ended'")
         self.assertEqual((self.page(RELAY), self.page(PAGE)), (200, 200))
-        refused = "".join(p.read_text("utf-8") for p in self.logs.glob("refused-*.jsonl"))
-        self.assertIn("relay of the harness", refused)
+        self.assertIn("relay of the harness", self.refused())
+
+    def refused(self):
+        return "".join(p.read_text("utf-8") for p in self.logs.glob("refused-*.jsonl"))
+
+    def test_pages_open_and_the_models_server_does_not(self):
+        machine = self.copy.machine
+        begin(machine, "http://192.168.1.20:8080/v1")
+        self.assertEqual((self.page(PAGE), self.page(RELAY)), (200, 200))
+        begin(machine, f"https://{RELAY}/v1")
+        self.assertIn("403", str(self.page(RELAY)))
+        self.assertEqual(self.page(PAGE), 200)
+        self.assertIn("this run's own model", self.refused())
+        begin(machine, "http://127.0.0.1:8080")
+        self.assertEqual((self.page(RELAY), self.page(PAGE)), (200, 200))
 
 
 @unittest.skipUnless(WINDOWS, "the stops of the Windows version")
-class TheStops(unittest.TestCase):
-    def test_they_still_know_the_filter_by_its_command_line(self):
-        from harness import power
-        from vm import supervise
+class TheStops(Started):
+    """Each of them finds the filter that runs, and only by its command line: nothing here records its process."""
 
-        root = Path("C:\\Made up\\machine")
-        line = supervise.proxy_command(root, 4321, egress_proxy.Caps(), ("user", 47622), "UTC")
-        self.assertIs(power._proxy_target(line[1:], str(root / "logs" / "egress"), 47622), True)
+    whole = True
+
+    def setUp(self):
+        super().setUp()
+        begin(self.copy.machine, "https://models.example.com/v1")
+
+    def said(self, *command):
+        environment = {k: v for k, v in os.environ.items() if not k.startswith("EMERGENCY_STOP")}
+        done = subprocess.run(command, cwd=self.copy.program, env=environment, capture_output=True, text=True,
+                              errors="replace", timeout=300)
+        return done.stdout + done.stderr
+
+    def powershell(self, *more):
+        return self.said("powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", *more)
+
+    def ended(self):
+        return self.filter.wait(20) is not None
+
+    def test_the_stop_in_python(self):
+        """The step of the emergency stop and of every other stop of harness/power.py that cuts the way out."""
+        look = "from harness import power, place; vm = power.VmPaths.at(place.HERE.machine); "
+        found = self.said(sys.executable, "-c", look + "print(power._vm_processes(vm), power.way_out_absent(vm))")
+        self.assertIn(f"({self.filter.pid}, ", found)
+        self.assertIn("False", found)
+        self.assertIn("(True, ", self.said(sys.executable, "-c", look + "print(power.cut_way_out(vm))"))
+        self.assertTrue(self.ended())
+        self.assertIn("True", self.said(sys.executable, "-c", look + "print(power.way_out_absent(vm))"))
+
+    def test_the_stop_of_the_machine(self):
+        """vm/stop.ps1 ends what vm/config.ps1 finds."""
+        begin_ = f". '{self.copy.program / 'vm' / 'config.ps1'}'; "
+        each = "Get-VmLeftovers -IncludeUnknown | Where-Object Role -eq 'proxy' | ForEach-Object { "
+        found = self.powershell("-Command", begin_ + each + "\"$($_.ProcessId) by $($_.How)\" }")
+        self.assertIn(f"{self.filter.pid} by program", found)
+        self.assertIn("ended", self.powershell("-Command", begin_ + each + "Stop-VmProcess $_ }"))
+        self.assertTrue(self.ended())
+
+    def test_the_fallback_of_the_emergency_stop(self):
+        script = ("-File", str(self.copy.program / "scripts" / "emergency_fallback.ps1"), "-VmRoot", str(self.copy.machine))
+        found = self.powershell(*script, "-DryRun")
+        self.assertIn(f"proxy {self.filter.pid} python.exe: would be ended", found)
+        if not os.environ.get("GITHUB_ACTIONS"):
+            return  # (in earnest it stops every run on the PC)
+        self.assertIn(f"proxy {self.filter.pid} python.exe: ended", self.powershell(*script))
+        self.assertTrue(self.ended())
 
 
 if __name__ == "__main__":

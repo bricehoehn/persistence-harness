@@ -13,7 +13,7 @@ A short design. Why each choice was made is in [DECISIONS.md](DECISIONS.md).
 
 - **The harness carries the messages.** The AI has two tools, `link_send` and `link_read`. It never gets
   the relay's address or a key, and its own computer (the virtual machine) has no part in it. The web
-  filter refuses it every relay the harness knows (`vm/relay_wall.py`), also one on the internet. The
+  filter refuses it every relay the harness knows (`vm/relay_wall.py`), also one on the internet, and in the same way the server of the AI's own model. The
   firewall and the network block are not touched.
 - **The relay** (`relay/relay.py`) keeps sealed messages until the other side fetches them. It never
   connects to anybody; both harnesses connect out to it.
