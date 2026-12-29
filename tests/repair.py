@@ -14,7 +14,7 @@ class Repair(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.data = Path(tmp.name)
+        self.data = Path(tmp.name).resolve()  # (Windows may give a short name, as RUNNER~1, that the program refuses)
         self.storage = self.data / "storage"
         self.registry = self.storage / "registry" / "run-selection.db"
         self.registry.parent.mkdir(parents=True)

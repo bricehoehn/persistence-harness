@@ -73,6 +73,7 @@ class Page(unittest.TestCase):
         one = object.__new__(setup.Setup)
         one.kept = {"test": {"state": "failed", "text": "401", "for": {}}, "values": {}}
         one.out = SimpleNamespace(tools=SimpleNamespace(parts={}))
+        one._keep_model = None
         looks = {"hardware": {"engine_parts": ["x"]}}
         with (
             mock.patch.multiple(setup.Setup, _kind=mock.Mock(), _model=mock.Mock(), _server=mock.Mock(return_value=True),
