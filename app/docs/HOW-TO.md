@@ -192,9 +192,11 @@ run.
 Click "Run Management", "Models".
 
 - One of the list: click "Add..." beside it.
-- A file of your own (.gguf or .strata): click "Add your own model". Your file stays
-  where it is. Move or delete it, and the model leaves the list. Put it back, and the
-  model is there again.
+- A file of your own (.gguf or .strata): click "Add your own model". Type the folder
+  it is in. On Windows you can also leave the box empty and click "Open folder", to
+  choose it in a window. That window opens only at the PC itself. Your file stays where
+  it is. Move or delete it, and the model leaves the list. Put it back, and the model is
+  there again.
 - "Delete" beside a model the program loaded deletes its files.
 
 ![What is downloaded before a model is added](how-to/pictures/add-a-model.png)
