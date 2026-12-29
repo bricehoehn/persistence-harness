@@ -51,7 +51,7 @@ jobs:
   mac:
     needs: signing
     if: needs.signing.outputs.changed == 'true'
-    runs-on: macos-latest
+    runs-on: macos-26-intel   # GitHub is shortest of the newer ones. The tools that sign are the same on both.
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
