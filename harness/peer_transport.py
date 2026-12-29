@@ -19,6 +19,17 @@ LARGEST_ANSWER = 4 * 1024 * 1024
 ANSWER_SECONDS = 60.0
 SECONDS = 15.0
 
+# (peer_link.py says beside some of these what the owner can change)
+NO_ANSWER = "The relay cannot be reached."
+TOO_LATE = "The relay did not answer in time."
+NOT_TRUSTED = "The relay's certificate was not accepted, so nothing was sent."
+NO_KEY = "The relay did not take the access key."
+FULL = "The relay is full."
+NO_RELAY = (
+    "What answers at the relay's address is not a relay.",
+    "What answers at this address is not the relay.",
+)
+
 
 class Unreachable(Exception):
     """Not now. The words are for the owner."""
@@ -105,7 +116,7 @@ class RelayTransport:
         except (ValueError, RecursionError):
             got = None
         if type(got) is not dict:
-            raise Unreachable("What answers at the relay's address is not a relay.")
+            raise Unreachable(NO_RELAY[0])
         if status == 200:
             return got
         words = _WORDS.get(status, f"The relay answered with an error ({status}).")
@@ -114,7 +125,7 @@ class RelayTransport:
     def check(self) -> None:
         said = self._ask("GET", "/health")
         if said.get("relay") != "persistence-harness-relay":
-            raise Unreachable("What answers at this address is not the relay.")
+            raise Unreachable(NO_RELAY[1])
         if 1 not in (said.get("versions") or []):
             raise Unreachable("The relay is of another version. Update it or this program.")
 
@@ -162,21 +173,21 @@ class RelayTransport:
 
 
 _WORDS = {
-    401: "The relay did not take the access key.",
+    401: NO_KEY,
     403: "The relay does not know this connection any more.",
-    404: "What answers at the relay's address is not a relay.",
+    404: NO_RELAY[0],
     409: "The other side has not joined yet.",
     410: "The invitation or the connection is not valid at the relay any more.",
     413: "The message is too large for the relay.",
     429: "The relay asks to wait a minute after too many wrong tries.",
-    507: "The relay is full.",
+    507: FULL,
 }
 
 
 def _why(error: Exception) -> str:
     text = str(error).lower()
     if "certificate" in text or "ssl" in text or "tls" in text:
-        return "The relay's certificate was not accepted, so nothing was sent."
+        return NOT_TRUSTED
     if "timed out" in text or "timeout" in type(error).__name__.lower():
-        return "The relay did not answer in time."
-    return "The relay cannot be reached."
+        return TOO_LATE
+    return NO_ANSWER

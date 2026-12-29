@@ -30,13 +30,24 @@ import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from . import peer_crypt as crypt
 from . import peer_store as store
 from .cloud import ConnectionProblem, address
 from .control import file_lock
 from .peer_store import ASKED, ENDED, INVITED, JOINING, OPEN
-from .peer_transport import Closed, RelayTransport, Unreachable
+from .peer_transport import (
+    FULL,
+    NO_ANSWER,
+    NO_KEY,
+    NO_RELAY,
+    NOT_TRUSTED,
+    TOO_LATE,
+    Closed,
+    RelayTransport,
+    Unreachable,
+)
 
 TEXT_CHARS = 8000
 TEXT_BYTES = 32 * 1024
@@ -57,14 +68,17 @@ TEXT, GOT, PAUSE, RESUME, END, WELCOME = "text", "got", "pause", "resume", "end"
 
 _NAME = re.compile(r"[\w .'()-]+")
 _NOT_NAMES = re.compile(
-    r"\b(owner|harness|system|user|assistant|tool|you|me|admin|administrator|anthropic|openai)\b",
-    re.I,
+    r"\b(owner|system|user|assistant|tool|you|me|admin|administrator|anthropic|openai)\b", re.I
 )
+# (In a longer name, such as "Linux harness 2", the harness is told from the AI's own. With only such words it is not.)
+_HARNESS = re.compile(r"\bharness\b", re.I)
+_ADDS_NOTHING = re.compile(r"\b(the|this|that|my|your|our|own|main|real|a|an|ai|message|notice|note)\b|[\W\d_]+", re.I)
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029]")
 _ID = re.compile(r"[0-9a-f]{32}")
 
+RELAY_PORT = 8787  # the one that relay/relay.py listens on unless it is told another
 NO_ADDRESS = (
-    "Give the whole address of the relay: with https for one on the internet, such as"
+    "Give the whole address of the relay, in small letters: with https for one on the internet, such as"
     " https://relay.example.com, or with http and a number in your own network, such as"
     " http://192.168.1.20:8787."
 )
@@ -100,11 +114,67 @@ def checked_name(name: object) -> str:
     said = " ".join(name.split()) if type(name) is str else ""
     if not said:
         return DEFAULT_NAME
-    if len(said) > NAME_CHARS or not _NAME.fullmatch(said):
-        raise Refused(f"The name can have letters, numbers and spaces, {NAME_CHARS} at most.")
-    if _NOT_NAMES.search(said):
-        raise Refused("That name could be taken for somebody else. Choose another one.")
+    if len(said) > NAME_CHARS:
+        raise Refused(f"The name has {len(said)} characters. It can have {NAME_CHARS} at most.")
+    if not _NAME.fullmatch(said):
+        odd = "  ".join(dict.fromkeys(c for c in said if not _NAME.fullmatch(c)))
+        raise Refused(
+            f"The name cannot have this in it: {odd}  It can have letters, numbers, spaces and . ' - ( )"
+        )
+    if found := _NOT_NAMES.search(said):
+        raise Refused(
+            f'The word "{found[0]}" cannot be in this name, because your AI could take the other one for'
+            ' somebody else. Leave that word out. A name such as "Linux AI 2" works.'
+        )
+    if _HARNESS.search(said) and not _ADDS_NOTHING.sub("", _HARNESS.sub("", said)):
+        raise Refused(
+            'The word "harness" needs a word of your own beside it in this name, because your AI could'
+            ' take the other one for its own harness. A name such as "Linux harness 2" works.'
+        )
     return said
+
+
+def relay_address(said: str) -> str:
+    """As cloud.address gives it. Refused, with what to change."""
+    try:
+        return address(said)
+    except ConnectionProblem:
+        pass
+    begun, _, rest = said.rpartition("://")
+    if not begun and rest:
+        with contextlib.suppress(ConnectionProblem):
+            address("http://" + rest)
+            raise Refused(f"The address has to begin with http:// here: http://{rest}")
+        with contextlib.suppress(ConnectionProblem):
+            address("https://" + rest)
+            raise Refused(f"The address has to begin with https:// here: https://{rest}")
+    if begun.lower() == "http":
+        with contextlib.suppress(ConnectionProblem):
+            address("https://" + rest)
+            raise Refused(
+                "With http, the address has to be a number in your own network, such as"
+                f" http://192.168.1.20:{RELAY_PORT}. A name, or a number on the internet, needs https."
+            )
+    raise Refused(NO_ADDRESS)
+
+
+def _to_change(url: str, words: str) -> str:
+    """What the relay's carrier says, with what the owner can do about it where he typed the address."""
+    at = urlsplit(url)
+    if words in (NO_ANSWER, TOO_LATE, *NO_RELAY):
+        if at.scheme == "http" and at.port is None:
+            return (
+                f"{words} The address has no port, so port 80 was tried. A relay usually has port"
+                f" {RELAY_PORT}: try http://{at.netloc}:{RELAY_PORT}{at.path}"
+            )
+        if words in NO_RELAY:
+            return f"{words} Check the address and the port."
+        return f"{words} Check the address and the port, and whether the relay is on."
+    return words + {
+        NO_KEY: " Copy it again, from the settings or the log of the relay.",
+        NOT_TRUSTED: " It has to be one that is valid for the name in the address. One made by yourself does not work.",
+        FULL: " End connections there that are no longer used, then try again.",
+    }.get(words, "")
 
 
 def checked_limits(said: dict) -> dict:
@@ -164,10 +234,7 @@ class Links:
     def invite(self, run: Path, mark: str | None, url: str, key: str, name: str = "") -> str:
         """Make a room on the relay and the invitation to it. `key` "": the one kept for it."""
         name = checked_name(name)
-        try:
-            url = address(url)
-        except ConnectionProblem:
-            raise Refused(NO_ADDRESS) from None
+        url = relay_address(url)
         with self._open(make=True) as db:
             self._may_begin(db, run, mark)
             if not key:
@@ -176,7 +243,14 @@ class Links:
                     raise Refused("Give the access key of the relay.")
                 key = store.unpack(kept[0])["key"]
         if not re.fullmatch(r"[!-~]{8,500}", key):
-            raise Refused("This is not an access key: it is too short or has spaces in it.")
+            wrong = (
+                "it has fewer than 8 characters" if len(key) < 8
+                else "it is too long" if len(key) > 500
+                else "it has spaces or special letters in it"
+            )
+            raise Refused(
+                f"This is not an access key: {wrong}. Copy it again, from the settings or the log of the relay."
+            )
         mine, token, join = crypt.Keys.new(), crypt.new_token(), crypt.new_token()
         secret = secrets.token_bytes(crypt.KEY_BYTES)
         until = self.clock() + INVITATION_SECONDS
@@ -187,7 +261,7 @@ class Links:
                 key, crypt.token_hash(token), crypt.token_hash(join), INVITATION_SECONDS
             )
         except (Unreachable, Closed) as e:
-            raise Refused(str(e)) from None
+            raise Refused(_to_change(url, str(e))) from None
         finally:
             carrier.close()
         room = made.get("room")
@@ -235,7 +309,13 @@ class Links:
             if not self._answered(carrier):
                 with self._open() as db, store.writing(db):
                     db.execute("DELETE FROM connections WHERE id=?", (made,))
-                raise Refused(str(e)) from None
+                if isinstance(e, Closed):
+                    more = " Ask the other owner for a new invitation."
+                elif str(e) in (NO_ANSWER, TOO_LATE):
+                    more = " Ask the other owner whether it is on, and whether this PC can get to it."
+                else:
+                    more = ""
+                raise Refused(str(e) + more) from None
         finally:
             carrier.close()
 
