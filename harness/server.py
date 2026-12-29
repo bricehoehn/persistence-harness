@@ -632,6 +632,9 @@ class LlamaServer:
 
 def _listening_pid(port: int) -> Optional[int]:
     """The process listening on 127.0.0.1:port (Windows: read from netstat)."""
+    if sys.platform == "darwin":
+        from macos.observations import model_server
+        return model_server(port)
     if sys.platform != "win32":
         return None
     try:

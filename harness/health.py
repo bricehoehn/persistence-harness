@@ -76,6 +76,9 @@ class PcSampler:
     _card_fields = "memory.used,power.draw,temperature.gpu"
 
     def process_memory(self, pid: int) -> Optional[dict]:
+        if sys.platform == "darwin":
+            from macos.observations import memory
+            return memory("process", pid)
         if sys.platform == "win32":
             return _windows_process_memory(pid)
         try:
@@ -87,6 +90,9 @@ class PcSampler:
             return None
 
     def available_ram_mib(self) -> Optional[float]:
+        if sys.platform == "darwin":
+            from macos.observations import memory
+            return memory("available")
         if sys.platform == "win32":
             return _windows_available_ram()
         try:
@@ -99,6 +105,9 @@ class PcSampler:
 
     def installed_ram_mib(self) -> Optional[int]:
         """What is built into this PC. Where that is not told, what the system can use of it."""
+        if sys.platform == "darwin":
+            from macos.observations import memory
+            return memory("total")
         if sys.platform == "win32":
             return _windows_installed_ram()
         try:

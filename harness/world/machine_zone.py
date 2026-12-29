@@ -201,6 +201,11 @@ def zone_name(shown: str, now: Optional[float] = None,
         return shown
     windows = pc_zone if pc_zone is not None else windows_zone()
     name = WINDOWS_ZONES.get(windows or "")
+    if sys.platform == "darwin" and pc_zone is None:
+        from pathlib import Path
+        zone = str(Path("/etc/localtime").resolve()).partition("/zoneinfo/")[2]
+        if zone in available_timezones():
+            name = zone
     if name is None:
         raise ZoneUnknown(f"this PC's zone ({windows or 'not readable'}) has no zone name known to "
                           f"the harness; name one in shown_timezone, such as \"Europe/Berlin\"")

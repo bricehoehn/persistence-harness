@@ -11,7 +11,7 @@ from pathlib import Path
 
 from harness import place
 
-from . import fetch, first_run, setup
+from . import fetch, first_run, setup, updates
 
 ROUTE = "/api/app"
 QUIT, ADD = f"{ROUTE}/quit", f"{ROUTE}/add"
@@ -59,7 +59,9 @@ class Own:
 
     def _newer(self) -> dict:
         """Its switch. Nothing where the program has no address to look at."""
-        if not self.product.get("update_address"):
+        if not place.INSTALLED:
+            return {"from_folder": True}
+        if not updates.possible(self.product):
             return {}
         return {NEWER: settings(self.data).get(NEWER, True) is not False}
 

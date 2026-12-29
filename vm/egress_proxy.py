@@ -308,7 +308,7 @@ def cut_off(writer: asyncio.StreamWriter) -> None:
     writer.transport.abort()
     if held is not None:
         with suppress(OSError):
-            held.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("hh", 1, 0))
+            held.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii" if sys.platform == "darwin" else "hh", 1, 0))
             held.close()
 
 
@@ -318,6 +318,12 @@ _TCP_INFO = 0xD8000027
 def confirmed(writer: asyncio.StreamWriter) -> Optional[int]:
     """How many bytes sent on this connection the far side has confirmed. What Windows still holds
     is not among them, nor what is under way. None: the connection is over, or cannot be asked."""
+    if sys.platform == "darwin":
+        try:
+            sock = writer.get_extra_info("socket")
+            return 0 if sock.getsockopt(socket.SOL_SOCKET, 0x1024) else sys.maxsize
+        except OSError:
+            return None
     info, got = ctypes.create_string_buffer(88), ctypes.c_ulong(0)
     failed = ctypes.windll.ws2_32.WSAIoctl(
         ctypes.c_size_t(writer.get_extra_info("socket").fileno() & (2**64 - 1)),
@@ -2052,9 +2058,14 @@ async def keep_tunnel(args, local_port: int, log: Log, job: int) -> None:
     in this program's kill-on-close job, so it can never outlive this program. What ssh
     prints as errors is read as it comes and only its start and end are kept (read_said):
     a server that makes it print without end cannot fill this program's memory."""
-    import winproc
+    if sys.platform == "darwin":
+        import macproc as winproc
+    else:
+        import winproc
     wait = 2
     while True:
+        if sys.platform == "darwin" and os.getppid() == 1:
+            raise RuntimeError("The proxy supervisor is gone.")
         started = time.monotonic()
         proc = await asyncio.create_subprocess_exec(*tunnel_command(args, local_port),
                                                     stdin=subprocess.DEVNULL,
@@ -2132,7 +2143,11 @@ async def end_with(qemu, log: Log, proxy: Optional["Proxy"] = None) -> None:
 
 async def serve(args) -> None:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    import winproc
+    if sys.platform == "darwin":
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "macos"))
+        import macproc as winproc
+    else:
+        import winproc
     qemu = winproc.open_process(args.qemu_pid)
     log = Log(args.log_dir)
     forget_port(args.log_dir, log)
@@ -2144,6 +2159,9 @@ async def serve(args) -> None:
 
     import tempfile
     tempfile.tempdir = str(args.log_dir)
+    if sys.platform == "darwin":
+        global adapter_facts, interface_for
+        adapter_facts, interface_for = winproc.adapter_facts, winproc.interface_for
     uplink = Uplink(args.cafile, on_change=log.note)
     try:
         uplink.refresh()
@@ -2299,6 +2317,8 @@ def selftest() -> None:
 
 def windows_ssh() -> str:
     """Windows' own ssh, wherever Windows is, as harness/config.py and config.ps1 write it."""
+    if sys.platform == "darwin":
+        return "/usr/bin/ssh"
     usual = r"C:\Windows\System32"
     found = ctypes.create_unicode_buffer(32768)
     size = ctypes.windll.kernel32.GetSystemDirectoryW(found, len(found))
