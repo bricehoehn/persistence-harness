@@ -58,12 +58,13 @@ jobs:
         run: |
           python app/release/runtime.py "$env:RUNNER_TEMP\builder" downloads
           "PYTHONPATH=$env:RUNNER_TEMP\builder\.venv\Lib\site-packages" >> $env:GITHUB_ENV
+      # In Windows' own PowerShell: a newer one hands its module folders on, and the builder's scripts then lack theirs.
       # A private list needs one word at least. The rules in check_personal.py itself count either way.
       - name: Build
-        shell: pwsh
+        shell: powershell
         run: |
           $list = "$env:RUNNER_TEMP\list.txt"
-          Set-Content $list 'ours word no-private-word-is-named-here' -Encoding utf8NoBOM
+          Set-Content $list 'ours word no-private-word-is-named-here' -Encoding ascii
           $common = '--terms', $list, '--downloads', 'downloads', '--webview2', "$env:RUNNER_TEMP\webview2-$env:WEBVIEW2", '--inno', "$env:RUNNER_TEMP\innosetup-$env:INNO"
           python -B app/release/build.py @common --product app/release/fork-product.json --out "$env:RUNNER_TEMP\fork"
           $code = $LASTEXITCODE
@@ -74,7 +75,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Get-Content "$env:RUNNER_TEMP\fork\release\SHA256SUMS.txt"
       - name: Try it beside the original
-        shell: pwsh
+        shell: powershell
         env:
           PYTHONPATH: ""
         run: |
