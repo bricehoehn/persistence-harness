@@ -36,7 +36,7 @@ Check 'the entry of the original is unchanged' ((Get-ItemProperty "$keys\Persist
 Check 'the fork points to its own data folder' ((Get-Content (Get-ChildItem "$programs\$B\app-*\place-pointer.txt").FullName -Raw).Trim() -ceq "%LOCALAPPDATA%\$B\place.txt")
 
 # The fork opens: its background host answers on this machine. Then it quits.
-$version = (Get-Content "$programs\$B\current.txt")[0].Trim()
+$version = @(Get-Content "$programs\$B\current.txt")[0].Trim()
 $folder = "$programs\$B\$version"
 Start-Process "$programs\$B\$B.exe" -ArgumentList '--hidden'
 $answer = $null
