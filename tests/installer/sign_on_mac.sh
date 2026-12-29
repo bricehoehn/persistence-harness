@@ -33,5 +33,23 @@ done
 cmp sig-openssh sig-pkcs8; cmp sig-openssh sig-pem
 if bash sign.command "$work/other" "$work/update.json"; then echo "a wrong key was taken"; exit 1; fi
 if bash "$here/app/release/sign-on-mac.command" "$work/openssh" "$work/update.json"; then echo "the real file took a throwaway key"; exit 1; fi
+
+# The double-click: nothing is given, so the file asks. First its question as it is, which has to be real AppleScript.
+grep '^pick()' "$here/app/release/sign-on-mac.command" | grep -o "'[^']*'" | tr -d "'" > ask.applescript
+cat ask.applescript; [ "$(wc -l < ask.applescript)" -eq 3 ]
+osacompile -o ask.scpt ask.applescript
+# Then the whole way. Only the window that waits for a click is replaced, by the path it would give back.
+window='choose file with prompt (item 1 of argv)' click='POSIX file (system attribute ("PICK" \& (character 1 of (item 1 of argv))))'
+sed "s/$window/$click/" sign.command > clicked.command
+if cmp -s sign.command clicked.command; then echo "the window was not found"; exit 1; fi
+mkdir "a stick" "my downloads"; cp openssh "a stick/my key"; cp update.json "my downloads"
+PICK1="$work/a stick/my key" PICK2="$work/my downloads/update.json" bash clicked.command
+cmp update.json.sig "my downloads/update.json.sig"
+# A key with a passphrase asks for it in the window of the Terminal.
+cp openssh locked; ssh-keygen -q -p -N "a made-up phrase" -f locked >/dev/null; rm "my downloads/update.json.sig"
+PICK1="$work/locked" PICK2="$work/my downloads/update.json" expect -c 'set timeout 30; spawn bash clicked.command
+expect { "passphrase" { send "a made-up phrase\r" } default { exit 1 } }; expect eof; exit [lindex [wait] 3]'
+cmp update.json.sig "my downloads/update.json.sig"
+
 cp update.json update.json.sig modulus.txt "$out"
-echo "all forms sign alike, wrong keys are refused"
+echo "all forms sign alike, also by double-click, and wrong keys are refused"
