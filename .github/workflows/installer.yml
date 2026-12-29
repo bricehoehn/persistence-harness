@@ -45,7 +45,7 @@ jobs:
         run: |
           gh api "$FILES" --paginate --jq '.[] | .filename, (.previous_filename // empty)' > files.txt
           signing='^(app/release/(sign-on-mac\.command|update_text\.py)|app/windows/Update\.cs|tests/installer/(sign_on_mac\.sh|mac_signature\.ps1))$'
-          if grep -E "$signing" files.txt; then echo "changed=true"; else echo "changed=false"; fi | tee -a "$GITHUB_OUTPUT"
+          if grep -E "$signing" files.txt >&2; then echo "changed=true"; else echo "changed=false"; fi | tee -a "$GITHUB_OUTPUT"
 
   # The owner signs on a Mac. The same file, with a throwaway key.
   mac:
