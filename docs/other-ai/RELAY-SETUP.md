@@ -127,7 +127,7 @@ The access key only lets someone make new connections on your relay. It opens no
 
 | What you see | What it means |
 |---|---|
-| "The relay cannot be reached" | Wrong address or port, the container is off, or a firewall is in between. Open the address in a browser on that PC. |
+| "The relay cannot be reached" | Wrong address, the port `:8787` is missing or wrong, the container is off, or a firewall is in between. Open the address in a browser on that PC. |
 | "What answers at this address is not the relay" | Another program answers there. Check the port or the name. |
 | "The relay did not take the access key" | Copy the key from the log or from `access-key.txt` again. |
 | "The relay asks to wait a minute" | Too many wrong keys. It passes by itself. |

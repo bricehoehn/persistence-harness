@@ -137,6 +137,84 @@ class TheYesOfBoth(unittest.TestCase):
             with self.assertRaises(Refused, msg=name):
                 peer_link.checked_name(name)
 
+    def test_a_refused_name_says_what_to_change(self):
+        for name, word in (("Blue owner 2", "owner"), ("My System", "System"), ("you", "you"), ("the user", "user")):
+            with self.assertRaises(Refused) as said:
+                peer_link.checked_name(name)
+            self.assertIn(f'The word "{word}" cannot be in this name', str(said.exception))
+        for name, words in (("x" * 41, "41 characters"), ("blue [now]!", "[  ]  !")):
+            with self.assertRaises(Refused) as said:
+                peer_link.checked_name(name)
+            self.assertIn(words, str(said.exception))
+        for name in ("Linux AI 2", "Linux harness 2"):  # (the ones that the words suggest)
+            self.assertEqual(peer_link.checked_name(name), name)
+
+    def test_the_word_harness_beside_another_word(self):
+        for name in ("persistance-harness 2", "persistance-harness2", "Persistence Harness", "Harness of Anna"):
+            self.assertEqual(peer_link.checked_name(name), name)
+        for name in ("harness", "The Harness", "harness 2", "your own harness", "harness-message", "this (harness)", "my AI harness"):
+            with self.assertRaises(Refused, msg=name) as said:
+                peer_link.checked_name(name)
+            self.assertIn('"harness" needs a word of your own beside it', str(said.exception))
+
+    def refused(self, url, error=None, key=ACCESS):
+        """What the owner reads when the relay at `url` answers with `error`."""
+        def carry(*_):
+            return mock.Mock(check=mock.Mock(side_effect=error))
+
+        with mock.patch.object(self.one.links, "transport", carry), self.assertRaises(Refused) as said:
+            self.one.links.invite(self.one.run, None, url, key)
+        return str(said.exception)
+
+    def test_a_missing_port_is_named(self):
+        for words in ("The relay cannot be reached.", "The relay did not answer in time.",
+                      "What answers at this address is not the relay.", "What answers at the relay's address is not a relay."):
+            said = self.refused("http://192.168.222.240", Unreachable(words))
+            self.assertTrue(said.startswith(words), said)
+            self.assertIn("has no port", said)
+            self.assertTrue(said.endswith("http://192.168.222.240:8787"), said)
+        self.assertTrue(self.refused("http://[fd00::1]/", Unreachable("The relay cannot be reached.")).endswith("http://[fd00::1]:8787"))
+        for url in ("http://192.168.222.240:8788", "https://relay.example.com"):  # (https has its port without a word)
+            said = self.refused(url, Unreachable("The relay cannot be reached."))
+            self.assertNotIn("has no port", said)
+            self.assertIn("Check the address and the port", said)
+
+    def test_no_port_is_put_in_by_itself(self):
+        asked = []
+
+        def carry(url, *_):
+            asked.append(url)
+            return mock.Mock(check=mock.Mock(side_effect=Unreachable("The relay cannot be reached.")))
+
+        with mock.patch.object(self.one.links, "transport", carry), self.assertRaises(Refused):
+            self.one.links.invite(self.one.run, None, "http://192.168.222.240", ACCESS)
+        self.assertEqual(asked, ["http://192.168.222.240"])
+
+    def test_a_refused_address_says_what_to_change(self):
+        for url, words in (
+            ("192.168.222.240:8787", "http://192.168.222.240:8787"), ("relay.example.com", "https://relay.example.com"),
+            ("http://relay.example.com", "needs https"), ("http://unraid:8787", "a number in your own network"),
+            ("http://93.184.216.34:8787", "needs https"), ("", "whole address"), ("not an address", "whole address"),
+            ("ftp://192.168.1.20", "whole address"), ("https://", "whole address"),
+        ):
+            self.assertIn(words, self.refused(url), url)
+
+    def test_the_other_refusals_say_what_to_change(self):
+        here = "http://192.168.1.20:8787"
+        for error, words in (("The relay did not take the access key.", "Copy it again"), ("The relay is full.", "no longer used"),
+                             ("The relay's certificate was not accepted, so nothing was sent.", "valid for the name")):
+            said = self.refused(here, Unreachable(error))
+            self.assertTrue(said.startswith(error) and words in said, said)
+        for key, words in (("short", "fewer than 8"), ("with a space", "spaces"), ("x" * 501, "too long")):
+            self.assertIn(words, self.refused(here, key=key))
+        text = self.invited()
+        for error, words in ((Unreachable("The relay cannot be reached."), "whether it is on"),
+                             (Closed("The invitation or the connection is not valid at the relay any more."), "new invitation")):
+            carrier = mock.Mock(join=mock.Mock(side_effect=error), look=mock.Mock(side_effect=error))
+            with mock.patch.object(self.two.links, "transport", lambda *_, it=carrier: it), self.assertRaises(Refused) as said:
+                self.two.links.accept(self.two.run, None, text)
+            self.assertIn(words, str(said.exception))
+
     def test_one_connection_at_a_time_and_a_new_one_after_it(self):
         connect(self.relay, self.one, self.two)
         with self.assertRaises(Refused):
