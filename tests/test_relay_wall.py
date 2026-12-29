@@ -517,7 +517,8 @@ class TheStops(Started):
 
     def test_the_stop_in_python(self):
         """The step of the emergency stop and of every other stop of harness/power.py that cuts the way out."""
-        look = "from harness import power, place; vm = power.VmPaths.at(place.HERE.machine); "
+        look = (f"import sys; sys.path.insert(0, {str(self.copy.program)!r}); from harness import power, place; "
+                "vm = power.VmPaths.at(place.HERE.machine); ")
         found = self.said(sys.executable, "-c", look + "print(power._vm_processes(vm), power.way_out_absent(vm))")
         self.assertIn(f"({self.filter.pid}, ", found)
         self.assertIn("False", found)
