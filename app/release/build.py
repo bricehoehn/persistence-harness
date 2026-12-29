@@ -6,7 +6,8 @@
         [--commit <commit>] [--product <product.json>] [--public]
         [--sign <command with $f> | --unsigned]
 
-Only files of the commit are used, chosen by tree.txt. Without --public the result is marked as a
+The product is this fork's own, fork-product.json; app/product.json stays the original's, because a copy that
+runs from its folder finds its data by the name there. Only files of the commit are used, chosen by tree.txt. Without --public the result is marked as a
 test build in its name, its windows and Windows' list of programs; where the product file has the
 word "shown" ("1.1.0 preview 1"), people see that in place of the number and of the mark. The number
 still sets the order of versions. --public refuses previews, incomplete notices and
@@ -44,6 +45,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 import check_personal
+import fork_texts
 import notices
 import pages
 import runtime
@@ -51,6 +53,7 @@ import runtime
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 POWERSHELL = Path(os.environ["SYSTEMROOT"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+PRODUCT = "app/release/fork-product.json"
 LOCAL = ("harness", "ui", "vm", "scripts", "app")
 HOST = "Host.exe"
 PE64 = 0x20B
@@ -69,6 +72,7 @@ class Product(NamedTuple):
     publisher: str
     address: str
     shown: str = ""
+    copyright: str = ""
 
 
 class Plan(NamedTuple):
@@ -407,9 +411,9 @@ def prepare(args: argparse.Namespace) -> Plan:
     source = out / "work/source"
     with tarfile.open(fileobj=io.BytesIO(git("archive", "--format=tar", commit, "app"))) as packed:
         packed.extractall(source, filter="data")
-    product_file = (args.product or source / "app/product.json").resolve()
+    product_file = (args.product or source / PRODUCT).resolve()
     if not product_file.is_file():
-        raise BuildError("the commit has no app/product.json; name one with --product")
+        raise BuildError(f"the commit has no {PRODUCT}; name one with --product")
     product = read_product(product_file)
     version = out / "tree" / f"app-{product.version}"
     version.mkdir()
@@ -434,6 +438,9 @@ def fill(plan: Plan) -> None:
     version, product = plan.version, plan.product
     take_files(plan.commit, version)
     (version / "app/product.json").write_bytes(plan.product_file.read_bytes())
+    if product.publisher != fork_texts.ORIGINAL:
+        fork_texts.change(plan.source / "app/docs", product.name, product.address)
+        fork_texts.change(version / "app/docs", product.name, product.address, all_there=False)
     how_to = version / "app/docs/HOW-TO.md"
     page = pages.html(how_to.read_text(encoding="utf-8"))
     how_to.with_suffix(".html").write_text(page, encoding="utf-8", newline="\r\n")
@@ -498,6 +505,7 @@ def pack(plan: Plan) -> Path:
         "Label": product.shown,
         "Publisher": product.publisher or "(no publisher)",
         "Address": product.address,
+        "Copyright": product.copyright or f"Copyright 2026 {product.publisher}",
         "Tree": plan.stage,
         "Icon": plan.source / "app/windows/icons/app.ico",
         "Out": plan.release,

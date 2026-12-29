@@ -10,6 +10,8 @@ if ($info.name -notmatch '^[\w][\w .-]{0,38}[\w]$') { throw "product.json: 'name
 if ($info.id -notmatch '^[A-Za-z0-9][A-Za-z0-9.-]{0,99}$') { throw "product.json: 'id' may hold letters, digits, dots and dashes" }
 $publisher = [string]$info.publisher
 if ($publisher -match '["\\{}\x00-\x1f]') { throw "product.json: 'publisher' may hold no quotes, backslashes or braces" }
+$copyright = if ($info.copyright) { [string]$info.copyright } elseif ($publisher) { "Copyright 2026 $publisher" } else { '' }
+if ($copyright -match '["\\{}\x00-\x1f]') { throw "product.json: 'copyright' may hold no quotes, backslashes or braces" }
 if ($info.version -notmatch '^\d+\.\d+\.\d+$') { throw "product.json: 'version' must be like 1.0.0" }
 # Updates exist only with an address, update.json of the newest release of the product's page, AND the maker's public
 # key: no text without its signature counts (see app/release/sign.ps1). A second key may stand ready.
@@ -34,7 +36,7 @@ using System.Runtime.Versioning;
 [assembly: AssemblyTitle("$($info.name)")]
 [assembly: AssemblyProduct("$($info.name)")]
 [assembly: AssemblyCompany("$publisher")]
-[assembly: AssemblyCopyright("$(if ($publisher) { "Copyright 2026 $publisher" })")]
+[assembly: AssemblyCopyright("$copyright")]
 [assembly: AssemblyVersion("$($info.version).0")]
 [assembly: AssemblyFileVersion("$($info.version).0")]
 [assembly: AssemblyInformationalVersion("$($info.version)")]

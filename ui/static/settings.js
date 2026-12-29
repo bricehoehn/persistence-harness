@@ -22,8 +22,9 @@ function setupHelp() {
 }
 
 const APP_WORDS = { keep_awake: ["Keep the PC awake", "While a run works, the PC does not go to sleep. The screen may turn off."],
-  start_with_windows: ["Start with Windows", "Opens the program when you sign in. A run is never started by itself."],
-  look_for_updates: ["Look for new versions", "When you open the window, and once a day while the program is open, it asks the project's page at GitHub which version is the newest. It sends nothing about you, your PC or your runs. GitHub sees your internet address, as every website does. Nothing is installed without your yes."] };
+  start_with_windows: ["Start with Windows", "Opens the program when you sign in. That alone starts no run."],
+  look_for_updates: ["Look for new versions", "When you open the window, and once a day while the program is open, it asks the project's page at GitHub which version is the newest. It sends nothing about you, your PC or your runs. GitHub sees your internet address, as every website does. Nothing is installed without your yes."],
+  night_mode: ["Night mode", "Starts the run at night when nothing uses the graphics card, and stops and saves it when a game starts or the night ends. It starts only a run that you started by hand before, that was stopped normally and whose internet switch is off. This program must be open then: switch on Start with Windows too. The hours stand in night.json in the data folder."] };
 const APP_QUIT_MS = 310_000;                                      // (a stop with the machine takes minutes)
 
 // What is missing is put back, or its own computer added, on a page of the setup.
@@ -71,11 +72,11 @@ function appNodes() {
     } });
     const looks = "look_for_updates" in now;                             // (a version without an address to look at does not say it)
     box.replaceChildren(...[factsTable([["Version", now.version], ...(now.places || []).map(({ name, path }) => [name, path])]),
-      toggle("keep_awake"), toggle("start_with_windows"), looks && toggle("look_for_updates"), ...(now.notes || []).map((text) => el("p", { class: "small muted", text })),
+      toggle("keep_awake"), toggle("start_with_windows"), "night_mode" in now && toggle("night_mode"), now.night_mode === true && el("p", { class: "small muted", text: `Night mode: ${now.night_hours}. The PC must be on, awake and signed in to your account.` }), looks && toggle("look_for_updates"), ...(now.notes || []).map((text) => el("p", { class: "small muted", text })),
       setting(el("span", { class: "with-info" }, el("span", { text: "Repair" }), infoButton("repairing", "Puts back a part that is missing, tests an engine of your own again after it was updated, or adds its own computer. Your runs stay as they are.")),
         el("button", { id: "app-add", type: "button", class: now.repair?.length ? "primary" : "", text: "Open…", "aria-label": "Open Repair", onclick: () => addOrRepair((words, problem) => say(words, problem)) }), now.repair?.length > 0 && el("div", { class: "notice", text: `Missing: ${now.repair.join(", ")}` })),
       setting(el("span", { class: "with-info" }, el("span", { text: "New versions" }), infoButton("new versions", looks ? "A new version is downloaded and installed when you press Update now. A run that works is stopped and saved first. The program closes for a moment and opens again. Your runs, models and settings stay. If it fails, the version you have goes on." : now.from_folder ? "This copy runs from its folder. A new version of it comes with git pull there, while the program is closed. The installer of the original program is no update of this copy: it would put a second program on this PC that opens the same runs." : "This version does not look for new ones by itself. They are on the page of the project.")),
-        el("span", { class: "row" }, ...(now.from_folder ? [el("span", { class: "small muted", text: "With git pull in its folder" })] : [looks && checkButton(say), remoteLink("https://github.com/bricehoehn/persistence-harness/releases", "Open the page")]))),
+        el("span", { class: "row" }, ...(now.from_folder ? [el("span", { class: "small muted", text: "With git pull in its folder" })] : [looks && checkButton(say), remoteLink(now.releases, "Open the page")]))),
       setting(el("span", { class: "with-info" }, el("span", { text: "Quit the program" }), infoButton("quitting", "Stops the run with its computer, then closes the program. Closing the window does that too when nothing works. When something works, it asks.")), quit), said].filter(Boolean));
   };
   api("/api/app", 10000).then(show, () => say("The application's settings could not be read.", true));

@@ -109,7 +109,7 @@ def main(argv: list[str]) -> int:
     where = parser.add_mutually_exclusive_group(required=True)
     where.add_argument("folder", type=Path, nargs="?")
     where.add_argument("--page", action="store_true")
-    parser.add_argument("--product", type=Path, default=HERE.parent / "product.json")
+    parser.add_argument("--product", type=Path, default=HERE / "fork-product.json")
     args = parser.parse_args(argv)
     try:
         product = json.loads(args.product.read_text(encoding="utf-8"))

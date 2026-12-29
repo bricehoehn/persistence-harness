@@ -35,7 +35,7 @@ UninstallDisplayIcon={app}\{#Name}.exe
 VersionInfoVersion={#Version}.0
 VersionInfoDescription={#Shown} setup
 VersionInfoCompany={#Publisher}
-VersionInfoCopyright=Copyright 2026 {#Publisher}
+VersionInfoCopyright={#Copyright}
 DefaultDirName={userpf}\{#Name}
 DisableDirPage=yes
 DisableProgramGroupPage=yes
@@ -663,7 +663,7 @@ var
 begin
   Result := TStringList.Create;
   if CompareText(Folder, Data) = 0 then begin
-    Result.CommaText := 'host,logs,updates,webview,storage,first-run,backups,engine,machine,settings.json,place.txt,stop-generation,backup-places.json';
+    Result.CommaText := 'host,logs,updates,night,night.json,webview,storage,first-run,backups,engine,machine,settings.json,place.txt,stop-generation,backup-places.json';
     AddModels(Result, Folder);
   end else if LoadStringsFromFile(Folder + '\' + Mark, Lines) and (GetArrayLength(Lines) > 0) and (Trim(Lines[0]) = '{#Id}') then begin
     for I := 1 to GetArrayLength(Lines) - 1 do begin

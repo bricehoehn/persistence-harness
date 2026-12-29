@@ -1,0 +1,15 @@
+{
+  "name": "Luda Persistence Harness",
+  "short": "Harness",
+  "id": "LudaPersistenceHarness",
+  "version": "1.2.2",
+  "publisher": "ludahomelab",
+  "copyright": "Copyright 2026 Brice Hoehn, changed by ludahomelab and kajjeb",
+  "address": "https://github.com/ludahomelab/persistence-harness",
+  "update_address": "https://github.com/ludahomelab/persistence-harness/releases/latest/download/update.json",
+  "update_keys": [
+    "owzKKIfTXsCbfftUHr4+pLwdMdEgzAcCYmJwhOt6226VeQuawgwJyBWHpzwL8qdC1Odu1aFVUiVB0VFkHlcpWDGv5iLaoaIBNPErn7u9CZ6ajwEqmVg9K9iJ/wGFJYfNs4Yg8kKPNpExf+qwWc58uN1Wor5xorKjCjh76ilULV/hHBSRTG2A/sSV7wmyX05xcabVH/YhKiwdXavp5JlHx+mg/3J4RVt9X1oW9ZY5C8vGcHlT6EUewlMcwJp+H+U+TBFIogB4ydFuARaoTR5atutcH7I94pb90o7mljzZvR20kNzMecwd4VlvGCV7aX0AozJL3U7w+BGXouSePLh1wqgoqCi5DsZvugcHLZeb7s3P+rhb+moowsNKe7kISjv37MO2xOIQF9SGpEM31FUUixKaNcnAg0UomHTM96EoWStQbRhMQOOoAQJXGo1zbH5Don7+2sdTYzjs77WQOt+Ah4i30mvYsd+UpAeHNDtWwqapABq5AyTB/xFHqKNVdpn/"
+  ],
+  "chatgpt_plan": true,
+  "claude_code": true
+}
