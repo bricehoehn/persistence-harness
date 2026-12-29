@@ -211,6 +211,7 @@ class Front(ThreadingHTTPServer):
 
     routes = access.ROUTES.keys() - {access.CREATE_ROUTE, access.VIEW_ROUTE}
     body_seconds = BODY_SECONDS
+    peer_checker = Neighbours
 
     def __init__(self, port: int, page: Callable, native: dict, words: Callable, handler=None):
         self.page, self.native, self.words = page, native, words
@@ -225,7 +226,7 @@ class Front(ThreadingHTTPServer):
         self.key = secrets.token_urlsafe(32)
         self.page_key = secrets.token_urlsafe(32)
         self.session = secrets.token_urlsafe(32)
-        self.neighbours = Neighbours()
+        self.neighbours = self.peer_checker()
         self._tickets: dict[str, float] = {}
         self._guard = threading.Lock()
         self._lines = threading.BoundedSemaphore(CONNECTIONS)

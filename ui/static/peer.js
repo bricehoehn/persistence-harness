@@ -5,7 +5,7 @@
 const PEER = "/api/peer", PEER_LOOK = 3000;
 const PEER_ENDED = { here: "You ended it.", there: "The other owner ended it.", "not made": "It was given up before it was made.", expired: "Nobody used the invitation in time.",
   refused: "The other owner did not approve it.", versions: "The other harness uses a version that does not fit this one. Update both." };
-const PEER_STATES = { queued: "Waits to be sent", sent: "On its way", got: "Delivered", refused: "Turned down there: too many waited", lost: "Not delivered", held: "Waits for your AI", taken: "Given to your AI" };
+const PEER_STATES = { queued: "Waits to be sent", sent: "On its way", got: "Delivered", refused: "Turned down there: too many waited", lost: "Not delivered", unsure: "Sent, but the connection ended before the other side confirmed it", held: "Waits for your AI", missed: "Came, but the connection ended before your AI got it", taken: "Given to your AI" };
 
 const peerRow = (name, control, more) => cloudRow(name, control, more);
 const peerValue = (text, id) => el("span", { class: "value", id, text });

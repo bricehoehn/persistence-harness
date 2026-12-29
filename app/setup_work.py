@@ -11,7 +11,6 @@ import re
 import shutil
 import threading
 import time
-import winreg
 from collections.abc import Callable
 from contextlib import nullcontext, suppress
 from dataclasses import asdict, dataclass, field
@@ -238,6 +237,7 @@ class Plan:
     alone: bool = False
     agreed: frozenset | None = None
     nemo: bool = False
+    keep_model: place.Place | None = None
 
     @property
     def strata(self) -> bool:
@@ -374,6 +374,7 @@ def _unpacked(name: str, plan: Plan, tools: Tools) -> bool:
 def _rules_there(group: str) -> bool:
     """Whether Windows still has firewall rules of this group. Only looks."""
     try:
+        import winreg
         with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, RULES) as key:
             rows = (winreg.EnumValue(key, at)[1] for at in range(winreg.QueryInfoKey(key)[1]))
             return any(f"|EmbedCtxt={group}|" in str(row) for row in rows)
@@ -1143,6 +1144,9 @@ class Work:
         values = {"embedding": plan.models / "search", "backups": plan.backups}
 
         values["machine name"] = place.NEUTRAL_NAME
+        if plan.keep_model:
+            for key in ("engine", "model", "vision", "lora", "backups"):
+                values[key] = getattr(plan.keep_model, key)
         if plan.engine:
             home = plan.engine_folder(self.tools.parts)
             program = strata.PYTHON if plan.strata else engine.PROGRAM
@@ -1199,6 +1203,8 @@ class Work:
 
     def _place(self) -> None:
         write_place(self.plan.data, self.place(), self.tools)
+        if self.plan.keep_model:
+            return
         system.private_folder(self.plan.data / "storage")
         file = self.plan.data / "storage" / first_run.CATALOG
         with first_run.LIST:

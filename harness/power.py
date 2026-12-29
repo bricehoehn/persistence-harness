@@ -159,6 +159,9 @@ LIFE_MARK_GIVE_UP_SECONDS = 10.0
 PENDING_MARK = "life-mark-pending.json"
 MACHINE_STOP_SECONDS = 240
 PYTHON_PROGRAMS = ("python.exe", "pythonw.exe", "python", "python3")
+if sys.platform == "darwin":
+    from macos import observations as mac
+    PYTHON_PROGRAMS = (mac.INTERPRETER,)
 TUNNEL_MARK = "127.0.0.1:3128:127.0.0.1:"
 
 
@@ -208,6 +211,8 @@ def _who(k32, handle) -> Optional[tuple[int, str]]:
 def identity(pid: int) -> Optional[tuple[int, str]]:
     """A running process's creation time (a number) and program file, or None
     (not running, not to be looked at, or not on Windows)."""
+    if sys.platform == "darwin":
+        return mac.inspect_pid(pid)[0]
     if sys.platform != "win32" or not pid:
         return None
     k32 = _kernel32()
@@ -248,6 +253,9 @@ def end_process(pid: int, created: Optional[int], programs: Sequence[object],
     both the check and the end, so an id taken over by another process in between
     can never be ended. Returns "ended", "gone" (not running), "not ours", or a
     plain line saying why it could not be ended."""
+    if sys.platform == "darwin":
+        return mac.terminate(pid, created, lambda image: _is_program(image, programs),
+                             wait, _EXIT_UNCONFIRMED)
     if sys.platform != "win32" or not created:
         return "not ours"
     k32 = _kernel32()
@@ -716,6 +724,10 @@ class VmPaths:
         root = Path(root)
         mine = os.path.normcase(os.path.abspath(root)) == os.path.normcase(
             os.path.abspath(MACHINE_ROOT))
+        if sys.platform == "darwin":
+            return cls(root=root, python_exe=Path(mac.INTERPRETER),
+                       qemu_exe=root.joinpath("qemu", "bin", "qemu-system-aarch64"),
+                       scripts=PROJECT / "vm" if mine else None)
         found = sorted(root.glob(QEMU_GLOB)) if root.is_dir() else []
         return cls(
             root,
@@ -957,6 +969,8 @@ def stops_gently(vm: VmPaths) -> bool:
     unknown switch without a word, and can then force the machine off."""
     if vm.scripts is None:
         return False
+    if sys.platform == "darwin":
+        return (PROJECT / "macos" / "machine.py").is_file()
     try:
         text = (vm.scripts / "stop.ps1").read_text(encoding="utf-8-sig")
     except (OSError, ValueError):
@@ -984,6 +998,10 @@ def shut_down_machine(
         )
     if gentle_only and not stops_gently(vm):
         return False, "This machine's stop script has no gentle-only shutdown. Nothing was asked."
+    if sys.platform == "darwin":
+        from macos import machine
+        return machine.shutdown(vm, resumed_first=resumed_first, for_start=for_start,
+                                gentle_only=gentle_only)
     code, out = run_vm_script(
         vm.scripts / "stop.ps1",
         MACHINE_STOP_SECONDS,
@@ -1015,6 +1033,8 @@ def _process_rows(names: Sequence[str], where: str = "") -> Optional[list[dict]]
     cannot be read): not known, never "none"."""
 
 
+    if sys.platform == "darwin":
+        return mac.records(names, where, _observed_rows)
     script = (
         "[Console]::OutputEncoding = [Text.Encoding]::UTF8; ConvertTo-Json -Compress -InputObject "
         '@(Get-CimInstance Win32_Process -Filter "'
@@ -1232,7 +1252,10 @@ def _machines_own(vm: VmPaths, line: str, *, tunnel: bool = False) -> bool | Non
     except (OSError, ValueError):
         return None
     program = WINDOWS_SSH if tunnel else vm.python_exe
-    if not argv or argv[0].lower() != str(program).lower() or subprocess.list2cmdline(argv) != line:
+    if sys.platform == "darwin":
+        if not mac.matches_command(argv, program, line):
+            return None
+    elif not argv or argv[0].lower() != str(program).lower() or subprocess.list2cmdline(argv) != line:
         return None
 
 
@@ -1886,6 +1909,8 @@ def tcp_listeners() -> dict[int, set[int]]:
 
 def tcp_sockets() -> list[tuple[str, int, int]]:
     """The same with the address each listens at: (address, port, process)."""
+    if sys.platform == "darwin":
+        return mac.sockets()
     if sys.platform != "win32":
         raise OSError("the table of listening ports is read only on Windows")
     import struct
@@ -1922,6 +1947,8 @@ def tcp_sockets() -> list[tuple[str, int, int]]:
 def processes_named(program: str, parents: bool = False) -> list:
     """The ids of the processes running a program of this file name (as Windows lists
     them); with `parents`, (id, parent's id) pairs. OSError when the list cannot be read."""
+    if sys.platform == "darwin":
+        return mac.matching_pids(program, parents)
     if sys.platform != "win32":
         raise OSError("processes are listed only on Windows")
     from ctypes import wintypes
@@ -2045,6 +2072,8 @@ def _looked_at(pid: int) -> tuple[Optional[tuple[int, str]], bool]:
     does not run; (None, False) when it could not be looked at (access denied, ...)."""
     if not pid:
         return None, True
+    if sys.platform == "darwin":
+        return mac.inspect_pid(pid)
     if sys.platform != "win32":
         return None, False
     from ctypes import wintypes
@@ -4303,6 +4332,8 @@ def _supervised(row: dict, known: Sequence[VmPaths | None]) -> VmPaths | None:
     )
     program = os.path.normcase(vm.python_exe)
     ran = {os.path.normcase(argv[0]), os.path.normcase(str(row.get("ExecutablePath") or ""))}
+    if sys.platform == "darwin" and all(os.path.isabs(p) for p in ran):
+        ran = set(map(os.path.realpath, ran))
     if ran != {program} or len(ports) != 1:
         raise ValueError
     return replace(vm, ssh_port=int(ports[0]))

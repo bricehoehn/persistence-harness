@@ -180,8 +180,7 @@ class Host:
         self._gone_at = time.monotonic()
         self._heard = -HOLD_SECONDS * 2
         self._news = notices.News()
-        looks = bool(self.product.get("update_address"))
-        self.updates = updates.Updates(looks, self._run_at_work, self._look_now_please)
+        self.updates = updates.Updates(updates.possible(self.product), self._run_at_work, self._look_now_please)
         self.updates.window = lambda: time.monotonic() - self._heard < HOLD_SECONDS * 2
         self._wake = threading.Event()
         self._look_now = threading.Event()

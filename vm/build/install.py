@@ -40,6 +40,7 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent)]
 private = importlib.import_module("private")
 winproc = importlib.import_module("winproc")
+whpx = importlib.import_module("whpx")
 write_initrd = importlib.import_module("make_initrd").write_initrd
 
 SYSTEM32 = Path(os.environ.get("SYSTEMROOT", r"C:\Windows")) / "System32"
@@ -191,9 +192,8 @@ def installer_command(build: Build) -> list[str]:
     work, logs = build.work.as_posix(), (build.machine / "logs").as_posix()
     disk = f"file={work}/clean.qcow2,if=virtio,format=qcow2,cache=writeback,discard=unmap"
     say = "auto=true priority=critical language=en country=US locale=en_US.UTF-8 keymap=us"
-    # Hide VMX, which can make WHPX pause the VM.
     machine = (
-        "-name guest-build -nodefaults -no-user-config -machine q35 -accel whpx -cpu max,-vmx"
+        f"-name guest-build -nodefaults -no-user-config -machine q35 -accel whpx -cpu {whpx.CPU}"
         f" -smp {CPUS} -m {MEMORY_MB} -rtc base=utc -no-reboot"
         " -nic none -device VGA,xres=1280,yres=800 -display none"
     )
@@ -208,12 +208,6 @@ def installer_command(build: Build) -> list[str]:
     ]
 
 
-def _unexpected_vp_exit(log: Path) -> bool:
-    with contextlib.suppress(OSError):
-        return b"Unexpected VP exit code" in log.read_bytes()
-    return False
-
-
 def _run_installer(build: Build, cancelled: Callable[[], bool]) -> None:
     """Run it to its end. It cannot outlive this program (Job Object)."""
     log = build.machine / "logs" / "install-qemu.log"
@@ -224,19 +218,15 @@ def _run_installer(build: Build, cancelled: Callable[[], bool]) -> None:
             seen, moved = None, time.monotonic()
             while True:
                 code = process.wait(1)
-                if _unexpected_vp_exit(log):
-                    if code is None:
-                        process.abort()
-                    raise BuildError(
-                        "QEMU reported an Unexpected VP exit code under WHPX. See install-qemu.log."
-                    )
                 if code is not None:
+                    if reason := whpx.pause_reason(log):
+                        raise BuildError(reason)
                     break
                 size = (build.work / "clean.qcow2").stat().st_size
                 if size != seen:
                     seen, moved = size, time.monotonic()
-                why = "Cancelled." if cancelled() else ""
-                if time.monotonic() - moved > STALL_SECONDS:
+                why = "Cancelled." if cancelled() else whpx.pause_reason(log)
+                if not why and time.monotonic() - moved > STALL_SECONDS:
                     why = "The installer stood still; see logs\\install-serial.log"
                 if why:
                     process.abort()

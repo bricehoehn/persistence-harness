@@ -16,6 +16,8 @@ public unicast IPv4 addresses, through the PC's main network adapter. It refuses
     refuse loopback and the private addresses this PC has today (the firewall's
     127.0.0.0/8 entry does not filter this proxy's own loopback, so these checks are
     what closes it);
+  - the relays through which the harness speaks with AIs in other harnesses, by name and by
+    address (relay_wall.py); everything, while it is not known which they are;
   - every IPv6 address, port 25, and any destination whose route would leave
     through another adapter (such as a VPN's route to it);
   - everything, while the way out to the internet leaves through any adapter but the main
@@ -306,7 +308,7 @@ def cut_off(writer: asyncio.StreamWriter) -> None:
     writer.transport.abort()
     if held is not None:
         with suppress(OSError):
-            held.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("hh", 1, 0))
+            held.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii" if sys.platform == "darwin" else "hh", 1, 0))
             held.close()
 
 
@@ -316,6 +318,12 @@ _TCP_INFO = 0xD8000027
 def confirmed(writer: asyncio.StreamWriter) -> Optional[int]:
     """How many bytes sent on this connection the far side has confirmed. What Windows still holds
     is not among them, nor what is under way. None: the connection is over, or cannot be asked."""
+    if sys.platform == "darwin":
+        try:
+            sock = writer.get_extra_info("socket")
+            return 0 if sock.getsockopt(socket.SOL_SOCKET, 0x1024) else sys.maxsize
+        except OSError:
+            return None
     info, got = ctypes.create_string_buffer(88), ctypes.c_ulong(0)
     failed = ctypes.windll.ws2_32.WSAIoctl(
         ctypes.c_size_t(writer.get_extra_info("socket").fileno() & (2**64 - 1)),
@@ -1290,9 +1298,20 @@ def check_port(port: int) -> None:
 
 
 class Rule:
-    def __init__(self, extra: list[str], uplink: Uplink):
+    def __init__(self, extra: list[str], uplink: Uplink, relays=None):
         self.blocked = ALWAYS_BLOCKED + [ipaddress.ip_network(n) for n in extra]
         self.uplink = uplink
+        self.relays = relays
+
+    def check_name(self, host: str) -> None:
+        """Refused for a name that is, whatever its addresses, not for this machine."""
+        if self.relays is None:
+            return
+        if self.relays.problem:
+            raise Refused(self.relays.problem, shown=NO_CONNECTION, category="for now")
+        if self.relays.is_name(host):
+            raise Refused(f"{host} is the relay of the harness's own connection to another AI",
+                          shown=f"not allowed: {host} cannot be reached from here")
 
     def check(self, ip_text: str, port: int) -> str:
         """The address to connect to, or Refused."""
@@ -1306,6 +1325,9 @@ class Rule:
             raise Refused(f"{ip} is not a public internet address")
         if ip in self.uplink.own:
             raise Refused(f"{ip} is an address of this PC itself",
+                          shown=f"not allowed: {ip} cannot be reached from here")
+        if self.relays is not None and self.relays.is_address(str(ip)):
+            raise Refused(f"{ip} is the relay of the harness's own connection to another AI",
                           shown=f"not allowed: {ip} cannot be reached from here")
         self.uplink.check_way_out()
         self.uplink.check_known()
@@ -1711,6 +1733,14 @@ class Proxy:
 
 
 
+        try:
+            if self.rule.relays is not None:
+                await asyncio.to_thread(self.rule.relays.ready)
+            self.rule.check_name(host)
+        except Refused as e:
+            await refuse(403, 2, e.shown, "refused", logged=f"not allowed: {e}",
+                         category=e.category)
+            return None
         if not _is_address(host):
             if port in BLOCKED_PORTS:
                 try:
@@ -2028,9 +2058,14 @@ async def keep_tunnel(args, local_port: int, log: Log, job: int) -> None:
     in this program's kill-on-close job, so it can never outlive this program. What ssh
     prints as errors is read as it comes and only its start and end are kept (read_said):
     a server that makes it print without end cannot fill this program's memory."""
-    import winproc
+    if sys.platform == "darwin":
+        import macproc as winproc
+    else:
+        import winproc
     wait = 2
     while True:
+        if sys.platform == "darwin" and os.getppid() == 1:
+            raise RuntimeError("The proxy supervisor is gone.")
         started = time.monotonic()
         proc = await asyncio.create_subprocess_exec(*tunnel_command(args, local_port),
                                                     stdin=subprocess.DEVNULL,
@@ -2066,13 +2101,33 @@ async def keep_switch(proxy: Proxy, answer: Callable[[bool], None]) -> None:
         await asyncio.sleep(SWITCH_SECONDS)
 
 
-async def keep_uplink(uplink: Uplink, log: Log) -> None:
+async def keep_uplink(uplink: Uplink, log: Log, relays=None) -> None:
     while True:
         await asyncio.sleep(REFRESH_EVERY)
         try:
             await asyncio.to_thread(uplink.refresh)
         except Exception as e:
             log.note({"event": "uplink-check-failed", "error": str(e)})
+        if relays is not None:
+            await asyncio.to_thread(relays.ready, True)
+
+
+def relay_wall(uplink: Uplink):
+    """The relays of the harness (relay_wall.py), looked up as the names of this machine are."""
+    from relay_wall import RelayWall, store
+
+    def lookup(name: str) -> list[str]:
+        uplink.check_way_out()
+        for server in PUBLIC_DNS:
+            try:
+                return dns_a(name, server, uplink.local)[0]
+            except Refused:
+                return []
+            except OSError:
+                continue
+        return []
+
+    return RelayWall(store(), lookup)
 
 
 async def end_with(qemu, log: Log, proxy: Optional["Proxy"] = None) -> None:
@@ -2088,7 +2143,11 @@ async def end_with(qemu, log: Log, proxy: Optional["Proxy"] = None) -> None:
 
 async def serve(args) -> None:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    import winproc
+    if sys.platform == "darwin":
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "macos"))
+        import macproc as winproc
+    else:
+        import winproc
     qemu = winproc.open_process(args.qemu_pid)
     log = Log(args.log_dir)
     forget_port(args.log_dir, log)
@@ -2100,6 +2159,9 @@ async def serve(args) -> None:
 
     import tempfile
     tempfile.tempdir = str(args.log_dir)
+    if sys.platform == "darwin":
+        global adapter_facts, interface_for
+        adapter_facts, interface_for = winproc.adapter_facts, winproc.interface_for
     uplink = Uplink(args.cafile, on_change=log.note)
     try:
         uplink.refresh()
@@ -2117,7 +2179,8 @@ async def serve(args) -> None:
     limiter = Limiter(args.caps, record=log.write_carried, zone=args.shown_timezone)
     limiter.zone_file = args.zone_file
     counted = limiter.replay(log.carried(DAY))
-    proxy = Proxy(Rule(args.block, uplink), uplink, log, limiter, switch=switch)
+    relays = relay_wall(uplink)
+    proxy = Proxy(Rule(args.block, uplink, relays), uplink, log, limiter, switch=switch)
     server = await asyncio.start_server(proxy.handle, "127.0.0.1", args.port, limit=MAX_HEAD)
     port = server.sockets[0].getsockname()[1]
     created = winproc.created(winproc.k32.GetCurrentProcess())
@@ -2129,7 +2192,7 @@ async def serve(args) -> None:
     except OSError as e:
         log.note({"event": "port-not-recorded", "error": str(e)})
     jobs =[keep_switch(proxy, lambda on: record_answer(args.log_dir, created, switch.id, on)),
-            keep_uplink(uplink, log), end_with(qemu, log, proxy),
+            keep_uplink(uplink, log, relays), end_with(qemu, log, proxy),
             keep_listening(server, proxy, port, log),
             flush_refusals(proxy)]
     if args.tunnel:
@@ -2254,6 +2317,8 @@ def selftest() -> None:
 
 def windows_ssh() -> str:
     """Windows' own ssh, wherever Windows is, as harness/config.py and config.ps1 write it."""
+    if sys.platform == "darwin":
+        return "/usr/bin/ssh"
     usual = r"C:\Windows\System32"
     found = ctypes.create_unicode_buffer(32768)
     size = ctypes.windll.kernel32.GetSystemDirectoryW(found, len(found))

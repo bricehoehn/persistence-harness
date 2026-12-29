@@ -75,13 +75,22 @@ class Trial(Folder):
     def test_vp_exit_is_a_crash_though_qemu_still_runs(self):
         # The guest is paused then, and QEMU itself goes on: only its words tell.
         process = Started(None)
+        # It is no missing part of Windows either, so setup must not ask to switch one on.
         self.starts(machine, process, VP)
-        self.assertIn("Unexpected VP exit code", machine.trial(self.root))
-        self.assertTrue(process.aborted)
+        with self.assertRaisesRegex(machine.MachineError, "Unexpected VP exit code 4.*trial.log"):
+            machine.trial(self.root)
+        self.assertTrue(process.aborted and process.closed)
 
     def test_vp_exit_with_an_exit(self):
         self.starts(machine, Started(1), VP)
-        self.assertIn(machine.VP_ERROR, machine.trial(self.root))
+        with self.assertRaisesRegex(machine.MachineError, "Unexpected VP exit code"):
+            machine.trial(self.root)
+
+    def test_vp_exit_in_other_words_or_long_ago_in_the_log(self):
+        for said in (b"Unexpected VP exit code\r\n", VP + b"warning: something else\r\n" * 2000):
+            self.starts(machine, Started(None), said)
+            with self.assertRaisesRegex(machine.MachineError, "Unexpected VP exit code"):
+                machine.trial(self.root)
 
     def test_another_end_gives_qemus_own_words(self):
         self.starts(machine, Started(1), b"whpx: no accelerator found\r\n")
@@ -165,6 +174,11 @@ class Installer(Folder):
         with self.assertRaisesRegex(self.install.BuildError, "Unexpected VP exit code"):
             self.run_it(process, VP)
         self.assertTrue(process.aborted and process.closed)
+
+    def test_vp_exit_with_an_exit(self):
+        for code in (0, 1):
+            with self.assertRaisesRegex(self.install.BuildError, "Unexpected VP exit code"):
+                self.run_it(Started(code), VP)
 
     def test_other_ends(self):
         with self.assertRaisesRegex(self.install.BuildError, "ended with 7"):
