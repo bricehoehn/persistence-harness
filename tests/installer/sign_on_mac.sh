@@ -48,7 +48,10 @@ cmp update.json.sig "my downloads/update.json.sig"
 # A key with a passphrase asks for it in the window of the Terminal.
 cp openssh locked; ssh-keygen -q -p -N "a made-up phrase" -f locked >/dev/null; rm "my downloads/update.json.sig"
 PICK1="$work/locked" PICK2="$work/my downloads/update.json" expect -c 'set timeout 30; spawn bash clicked.command
-expect { "passphrase" { send "a made-up phrase\r" } default { exit 1 } }; expect eof; exit [lindex [wait] 3]'
+expect "passphrase" {} default { exit 1 }
+sleep 1; send "a made-up phrase\r"
+expect eof {} timeout { puts "it does not go on"; exec pkill -9 ssh-keygen; exit 1 }
+exit [lindex [wait] 3]'
 cmp update.json.sig "my downloads/update.json.sig"
 
 cp update.json update.json.sig modulus.txt "$out"
