@@ -48,7 +48,6 @@ jobs:
           retention-days: 1
 
   windows:
-    needs: mac
     runs-on: windows-latest
     timeout-minutes: 40
     steps:
@@ -62,10 +61,6 @@ jobs:
         with:
           path: downloads
           key: runtime-${{ hashFiles('app/release/lock.txt') }}
-      - uses: actions/download-artifact@v7
-        with:
-          name: signed-on-the-mac
-          path: ${{ runner.temp }}/mac
       # From Microsoft's package at nuget.org, checked by its SHA-256. Unpacked, not installed.
       - name: Get the WebView2 package
         shell: pwsh
@@ -139,9 +134,11 @@ jobs:
           printf '%s' "$NOTES" > "$RUNNER_TEMP/notes.txt"
           python -B app/release/update_text.py "$RUNNER_TEMP"/fork/release/*setup.exe "$RUNNER_TEMP/release" --notes "$RUNNER_TEMP/notes.txt"
           python -B app/release/update_text.py "$RUNNER_TEMP"/new/release/*setup.exe "$RUNNER_TEMP/next" --product "$RUNNER_TEMP/1.0.2.json" --notes "$RUNNER_TEMP/notes.txt"
-      - name: Host.exe takes what the Mac signed
-        shell: powershell
-        run: ./tests/installer/mac_signature.ps1 -Version (Get-ChildItem "$env:RUNNER_TEMP\fork\tree\app-*").FullName -Mac "$env:RUNNER_TEMP\mac"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: host
+          path: ${{ runner.temp }}/fork/tree/app-*/*.exe
+          retention-days: 1
       - name: Try it beside the original
         shell: powershell
         env:
@@ -165,10 +162,31 @@ jobs:
           path: ${{ runner.temp }}/release
           retention-days: 1
 
+  # The window's program of the installer itself reads the signature made on the Mac.
+  signature:
+    needs: [mac, windows]
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          name: signed-on-the-mac
+          path: ${{ runner.temp }}/mac
+      - uses: actions/download-artifact@v7
+        with:
+          name: host
+          path: ${{ runner.temp }}/host
+      - name: Host.exe takes what the Mac signed
+        shell: powershell
+        run: ./tests/installer/mac_signature.ps1 -Version (Get-ChildItem "$env:RUNNER_TEMP\host" -Recurse -Filter Host.exe).DirectoryName -Mac "$env:RUNNER_TEMP\mac"
+
   # The very files that were tried above.
   draft:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
-    needs: windows
+    needs: [windows, signature]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
