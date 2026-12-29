@@ -583,14 +583,23 @@ def only_one():
     return held
 
 
-def watch(any_hour: bool = False) -> int:
-    """Look every few seconds until night mode is turned off (or, in "try", Ctrl+C)."""
+def watch(any_hour: bool = False, wanted=None, pause=time.sleep, program=None) -> int:
+    """Look every few seconds until night mode is turned off (or, in "try", Ctrl+C). The installed
+    program calls it too (app/night_mode.py): it says itself whether night mode is `wanted`."""
     held = only_one()
     if held is None:
         print("Night mode is already running. To try it here, run night-off.cmd first.")
         return 1
-    folder = night_folder()
-    flag, kept = folder / "on", folder / "memory.json"
+    try:
+        return _watch(any_hour, wanted or (night_folder() / "on").exists, pause,
+                      program or Program(hw.data_folder()))
+    finally:
+        import ctypes
+        ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(held))
+
+
+def _watch(any_hour: bool, wanted, pause, program) -> int:
+    kept = night_folder() / "memory.json"
     try:
         settings = read_settings()
     except (ValueError, KeyError, AttributeError) as error:
@@ -607,7 +616,6 @@ def watch(any_hour: bool = False) -> int:
         kept.with_suffix(".new").write_text(json.dumps(memory), "utf-8")
         kept.with_suffix(".new").replace(kept)
 
-    program = Program(hw.data_folder())
     night = Night(program, settings, memory, save, any_hour)
     card = open_card()
     log("night mode is watching" + (" (trying it: any hour, Ctrl+C ends)" if any_hour else
@@ -615,8 +623,8 @@ def watch(any_hour: bool = False) -> int:
     said, ending, off_since = "", False, None
     while True:
         try:
-            time.sleep(TICK)
-            off = ending or not (any_hour or flag.exists())
+            pause(TICK)
+            off = ending or not (any_hour or wanted())
             if not off:
                 off_since = None
             else:
@@ -624,7 +632,7 @@ def watch(any_hour: bool = False) -> int:
                 if not (memory.get("ours") or memory.get("held")):
                     break
                 if time.monotonic() - off_since > OFF_GIVE_UP:
-                    log("COULD NOT stop the run. Use stop-for-gaming.cmd.")
+                    log("COULD NOT stop the run. Stop it by hand.")
                     return 1
             card = card or open_card(say=False)
             game, use = sample(card, settings, bool(memory.get("ours")))

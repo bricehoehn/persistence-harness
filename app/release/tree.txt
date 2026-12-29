@@ -50,3 +50,6 @@ app/static/*
 app/docs/HOW-TO.md
 app/docs/how-to/pictures/*.png
 app/docs/FOR-AN-AI-HELPER.md
+# Night mode: its rules are those of a copy that runs from its folder (app/night_mode.py).
+from-source/night.py
+from-source/harness_window.py

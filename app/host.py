@@ -58,6 +58,7 @@ from . import (
     first_run,
     hardware,
     models,
+    night_mode,
     notices,
     own,
     remote,
@@ -400,6 +401,8 @@ class Host:
         self._write(file)
         self.remote.restore()
         threading.Thread(target=self._watch, daemon=True).start()
+        if place.INSTALLED:
+            night_mode.NightMode(self.data, lambda: own.settings(self.data).get(own.NIGHT) is True, _say).start()
         while not self._done:
             self._wake.clear()
             if self._adding:

@@ -1,9 +1,18 @@
-name: Windows installer (test build)
+name: Windows installer
 
-# Makes a test installer of the fork on a Windows machine of GitHub and tries it there. It publishes nothing:
-# no release, no update text, no key. The file lies at this run for a day, then GitHub deletes it.
+# Builds the fork's installer on a Windows machine of GitHub and tries it there: beside an installer with the
+# original's name, and through an update signed with a throwaway key. On a pull request that is all.
+# "Run workflow" on main also puts the tried installer into a DRAFT release. Nobody but the owner sees it, and
+# installed copies hear of it only when the owner has signed update.json and pressed Publish.
+# No secret key is here, in GitHub's secrets or anywhere else a machine could reach.
 on:
+  pull_request:
+    paths: [app/**, harness/**, ui/**, vm/**, scripts/**, from-source/**, descriptions/**, tests/installer/**, .github/workflows/installer.yml]
   workflow_dispatch:
+    inputs:
+      notes:
+        description: What is new (people see it in the program before they press Update now)
+        required: true
   push:
     branches: [claude/windows-installer]
 
@@ -20,7 +29,26 @@ env:
   INNO: 7.1.1
 
 jobs:
-  installer:
+  # The owner signs on a Mac. The same file, with a throwaway key.
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - run: bash tests/installer/sign_on_mac.sh "$RUNNER_TEMP/signed"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: signed-on-the-mac
+          path: ${{ runner.temp }}/signed
+          retention-days: 1
+
+  windows:
+    needs: mac
     runs-on: windows-latest
     timeout-minutes: 40
     steps:
@@ -34,6 +62,10 @@ jobs:
         with:
           path: downloads
           key: runtime-${{ hashFiles('app/release/lock.txt') }}
+      - uses: actions/download-artifact@v7
+        with:
+          name: signed-on-the-mac
+          path: ${{ runner.temp }}/mac
       # From Microsoft's package at nuget.org, checked by its SHA-256. Unpacked, not installed.
       - name: Get the WebView2 package
         shell: pwsh
@@ -58,22 +90,58 @@ jobs:
         run: |
           python app/release/runtime.py "$env:RUNNER_TEMP\builder" downloads
           "PYTHONPATH=$env:RUNNER_TEMP\builder\.venv\Lib\site-packages" >> $env:GITHUB_ENV
+      - name: Make a throwaway key and the products to try
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP"
+          openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out throwaway.pem
+          openssl rsa -in throwaway.pem -noout -modulus > throwaway.txt
+          MSYS_NO_PATHCONV=1 openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=localhost -addext subjectAltName=DNS:localhost -keyout page.key -out page.crt
+          python - <<'P'
+          import base64, json, pathlib
+          key = base64.b64encode(bytes.fromhex(pathlib.Path("throwaway.txt").read_text().strip().removeprefix("Modulus="))).decode()
+          for number in ("1.0.1", "1.0.2"):
+              pathlib.Path(f"{number}.json").write_text(json.dumps({
+                  "name": "Luda Update Test", "short": "Test", "id": "LudaUpdateTest", "version": number, "publisher": "ludahomelab",
+                  "address": "https://localhost:8443", "update_address": "https://localhost:8443/releases/latest/download/update.json",
+                  "update_keys": [key], "chatgpt_plan": True, "claude_code": True}))
+          P
       # In Windows' own PowerShell: a newer one hands its module folders on, and the builder's scripts then lack theirs.
       # A private list needs one word at least. The rules in check_personal.py itself count either way.
       - name: Build
         shell: powershell
         run: |
-          $list = "$env:RUNNER_TEMP\list.txt"
-          Set-Content $list 'ours word no-private-word-is-named-here' -Encoding ascii
-          $common = '--terms', $list, '--downloads', 'downloads', '--webview2', "$env:RUNNER_TEMP\webview2-$env:WEBVIEW2", '--inno', "$env:RUNNER_TEMP\innosetup-$env:INNO"
-          python -B app/release/build.py @common --product app/release/fork-product.json --out "$env:RUNNER_TEMP\fork"
-          $code = $LASTEXITCODE
-          if (Test-Path "$env:RUNNER_TEMP\fork\work\personal.txt") { Get-Content "$env:RUNNER_TEMP\fork\work\personal.txt" }
-          if ($code) { exit $code }
-          # The original's name and number, only to try both side by side here. It is not kept.
-          python -B app/release/build.py @common --out "$env:RUNNER_TEMP\original"
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          Get-Content "$env:RUNNER_TEMP\fork\release\SHA256SUMS.txt"
+          $at = $env:RUNNER_TEMP
+          Set-Content "$at\list.txt" 'ours word no-private-word-is-named-here' -Encoding ascii
+          $common = "-B app/release/build.py --terms $at\list.txt --downloads downloads --webview2 $at\webview2-$env:WEBVIEW2 --inno $at\innosetup-$env:INNO --out $at"
+          $jobs = [ordered]@{ fork = '--public --unsigned'; original = '--product app/product.json'; old = "--product $at\1.0.1.json"; new = "--product $at\1.0.2.json" }
+          $running = foreach ($one in $jobs.Keys) {
+              $process = Start-Process python -ArgumentList "$common\$one $($jobs[$one])" -NoNewWindow -PassThru -RedirectStandardOutput "$at\$one.out" -RedirectStandardError "$at\$one.err"
+              $null = $process.Handle
+              @{ Name = $one; Process = $process }
+          }
+          $bad = 0
+          foreach ($one in $running) {
+              $one.Process.WaitForExit()
+              "== $($one.Name): $($one.Process.ExitCode)"
+              Get-Content "$at\$($one.Name).out", "$at\$($one.Name).err"
+              if (Test-Path "$at\$($one.Name)\work\personal.txt") { Get-Content "$at\$($one.Name)\work\personal.txt" }
+              if ($one.Process.ExitCode) { $bad++ }
+          }
+          if ($bad) { exit 1 }
+      - name: Make the update texts
+        shell: bash
+        env:
+          PYTHONPATH: ""
+          NOTES: ${{ inputs.notes || 'A trial.' }}
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          printf '%s' "$NOTES" > "$RUNNER_TEMP/notes.txt"
+          python -B app/release/update_text.py "$RUNNER_TEMP"/fork/release/*setup.exe "$RUNNER_TEMP/release" --notes "$RUNNER_TEMP/notes.txt"
+          python -B app/release/update_text.py "$RUNNER_TEMP"/new/release/*setup.exe "$RUNNER_TEMP/next" --product "$RUNNER_TEMP/1.0.2.json" --notes "$RUNNER_TEMP/notes.txt"
+      - name: Host.exe takes what the Mac signed
+        shell: powershell
+        run: ./tests/installer/mac_signature.ps1 -Version (Get-ChildItem "$env:RUNNER_TEMP\fork\tree\app-*").FullName -Mac "$env:RUNNER_TEMP\mac"
       - name: Try it beside the original
         shell: powershell
         env:
@@ -81,10 +149,55 @@ jobs:
         run: |
           $setup = { param($at) (Get-ChildItem "$env:RUNNER_TEMP\$at\release\*setup.exe").FullName }
           ./tests/installer/side_by_side.ps1 -Original (& $setup original) -Fork (& $setup fork)
+      - name: Update an installed version
+        shell: powershell
+        env:
+          PYTHONPATH: ""
+        run: |
+          $at = $env:RUNNER_TEMP
+          $null = Import-Certificate "$at\page.crt" -CertStoreLocation Cert:\LocalMachine\Root
+          $env:PATH += ';C:\Program Files\Git\usr\bin'
+          python -B tests/installer/update.py (Get-ChildItem "$at\old\release\*setup.exe").FullName "$at\next" "$at\1.0.2.json" "$at\throwaway.pem" "$at\page.crt" "$at\page.key"
+          exit $LASTEXITCODE
       - uses: actions/upload-artifact@v7
-        if: always()
         with:
-          name: test-installer
-          path: ${{ runner.temp }}/fork/release
+          name: installer
+          path: ${{ runner.temp }}/release
           retention-days: 1
-          if-no-files-found: ignore
+
+  # The very files that were tried above.
+  draft:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: windows
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: installer
+          path: files
+      - name: Make the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NOTES: ${{ inputs.notes }}
+        run: |
+          version=$(jq -r .version files/update.json)
+          state=$(gh api "repos/$GH_REPO/releases" --paginate --jq ".[] | select(.tag_name == \"v$version\") | if .draft then \"draft \\(.id)\" else \"published\" end")
+          case "$state" in
+            "") ;;
+            draft\ *) gh api -X DELETE "repos/$GH_REPO/releases/${state#draft }" ;;
+            *) echo "::error::Version $version is published already. Raise the number in app/release/fork-product.json first."; exit 1 ;;
+          esac
+          {
+            printf '%s\n\n' "$NOTES"
+            echo "For Windows 11. The file is not signed for Windows, so it warns you: choose \"More info\", then \"Run anyway\". A PC with Smart App Control on blocks it."
+            echo
+            echo "A changed version of [Persistence Harness](https://github.com/bricehoehn/persistence-harness) by Brice Hoehn, with work of ludahomelab and kajjeb. Brice Hoehn did not make it and does not support it."
+            echo
+            echo "SHA-256 of the installer: \`$(jq -r .sha256 files/update.json)\`"
+          } > notes.md
+          gh release create "v$version" files/* --draft --target "$GITHUB_SHA" --title "Luda Persistence Harness $version" --notes-file notes.md
+          echo "The draft is on the releases page. Before Publish it needs update.json.sig, made on the Mac." >> "$GITHUB_STEP_SUMMARY"

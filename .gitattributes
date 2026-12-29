@@ -4,3 +4,4 @@ BUILD.txt export-subst
 *.ps1 text eol=crlf
 *.sh text eol=lf
 vm/build/preseed.cfg text eol=lf
+*.command text eol=lf

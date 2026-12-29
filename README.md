@@ -1,5 +1,10 @@
 # Persistence Harness
 
+> **This is a changed version (a fork)** of [Persistence Harness by Brice Hoehn](https://github.com/bricehoehn/persistence-harness),
+> with work of ludahomelab and kajjeb. Its own Windows installer, "Luda Persistence Harness", is on
+> [its releases page](https://github.com/ludahomelab/persistence-harness/releases) once the first one is out. It installs
+> beside the original, with a data folder of its own. The links and downloads below are the original's.
+
 A program that lets an AI model go on by itself, with a memory of what it does. The
 model runs on your own PC. You can also use a cloud model, with a key of your own,
 with your ChatGPT plan or through your own Claude Code. You can write to it, watch
