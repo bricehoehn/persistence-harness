@@ -5,6 +5,8 @@
 1. Raise `version` in `app/release/fork-product.json`. It counts by itself, always upwards, and is never below the
    original's number in `app/product.json`. The notes say which version of the original is in it.
 2. Open a pull request. "Windows installer" and "Tests" have to pass.
+   When it changes how signing works, the jobs `mac` and `signature` have to pass too, and GitHub may be slow to find
+   a Mac. Otherwise both read "skipped", and a release never waits for them.
 
 ## The release (the owner)
 
