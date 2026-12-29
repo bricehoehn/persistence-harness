@@ -1,0 +1,10 @@
+{
+  "name": "Luda Persistence Harness",
+  "short": "Harness",
+  "id": "LudaPersistenceHarness",
+  "version": "1.2.1",
+  "publisher": "ludahomelab",
+  "address": "https://github.com/ludahomelab/persistence-harness",
+  "chatgpt_plan": true,
+  "claude_code": true
+}

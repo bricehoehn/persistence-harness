@@ -1,0 +1,81 @@
+name: Windows installer (test build)
+
+# Makes a test installer of the fork on a Windows machine of GitHub and tries it there. It publishes nothing:
+# no release, no update text, no key. The file lies at this run for a day, then GitHub deletes it.
+on:
+  workflow_dispatch:
+  push:
+    branches: [claude/windows-installer]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installer-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  WEBVIEW2: 1.0.4402.50
+  WEBVIEW2_SHA256: ce932a5fc2e49a050839434eec3d31f8ff0b7cb8e2ffcc79cb541b256f4b1f2b
+  INNO: 7.1.1
+
+jobs:
+  installer:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - uses: actions/cache@v6
+        with:
+          path: downloads
+          key: runtime-${{ hashFiles('app/release/lock.txt') }}
+      # From Microsoft's package at nuget.org, checked by its SHA-256. Unpacked, not installed.
+      - name: Get the WebView2 package
+        shell: pwsh
+        run: |
+          $file = "$env:RUNNER_TEMP\webview2.zip"
+          Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/$env:WEBVIEW2/microsoft.web.webview2.$env:WEBVIEW2.nupkg" -OutFile $file
+          if ((Get-FileHash $file).Hash -ne $env:WEBVIEW2_SHA256) { throw 'WebView2: another SHA-256' }
+          Expand-Archive $file "$env:RUNNER_TEMP\webview2-$env:WEBVIEW2"
+      # Inno Setup from Windows' own package list, as its maker's download page says. The list holds its SHA-256.
+      - name: Get Inno Setup
+        shell: pwsh
+        run: |
+          $to = "$env:RUNNER_TEMP\innosetup-$env:INNO"
+          winget install --id JRSoftware.InnoSetup.7 -e -s winget --version $env:INNO --silent --disable-interactivity --location $to
+          if ($LASTEXITCODE) { throw "winget ended with $LASTEXITCODE" }
+          $signed = Get-AuthenticodeSignature "$to\ISCC.exe"
+          "$($signed.Status) $($signed.SignerCertificate.Subject)"
+          if ($signed.Status -ne 'Valid') { throw 'ISCC.exe is not signed' }
+      # A private list needs one word at least. The rules in check_personal.py itself count either way.
+      - name: Build
+        shell: pwsh
+        run: |
+          $list = "$env:RUNNER_TEMP\list.txt"
+          Set-Content $list 'ours word no-private-word-is-named-here' -Encoding utf8NoBOM
+          $common = '--terms', $list, '--downloads', 'downloads', '--webview2', "$env:RUNNER_TEMP\webview2-$env:WEBVIEW2", '--inno', "$env:RUNNER_TEMP\innosetup-$env:INNO"
+          python -B app/release/build.py @common --product app/release/fork-product.json --out "$env:RUNNER_TEMP\fork"
+          $code = $LASTEXITCODE
+          if (Test-Path "$env:RUNNER_TEMP\fork\work\personal.txt") { Get-Content "$env:RUNNER_TEMP\fork\work\personal.txt" }
+          if ($code) { exit $code }
+          # The original's name and number, only to try both side by side here. It is not kept.
+          python -B app/release/build.py @common --out "$env:RUNNER_TEMP\original"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Get-Content "$env:RUNNER_TEMP\fork\release\SHA256SUMS.txt"
+      - name: Try it beside the original
+        shell: pwsh
+        run: |
+          $setup = { param($at) (Get-ChildItem "$env:RUNNER_TEMP\$at\release\*setup.exe").FullName }
+          ./tests/installer/side_by_side.ps1 -Original (& $setup original) -Fork (& $setup fork)
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: test-installer
+          path: ${{ runner.temp }}/fork/release
+          retention-days: 1
+          if-no-files-found: ignore
