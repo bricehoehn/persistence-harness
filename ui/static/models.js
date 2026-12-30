@@ -74,7 +74,9 @@ async function showModels(notice = "") {
 async function showModelFiles(notice = "") {
   const said = el("div", { id: "models-said", role: "status", class: "answer", text: notice }), folders = el("div", { id: "model-folders" }), list = el("ul", { id: "model-files", class: "cards" }, el("li", { class: "muted", text: "…" }));
   const path = el("input", { id: "model-folder", type: "text", autocomplete: "off", spellcheck: "false", placeholder: "D:\\Models", "aria-label": "Folder on this PC" });
-  const form = el("form", { class: "row", onsubmit: (e) => { e.preventDefault(); if (path.value.trim()) open(path.value.trim()); } }, path, el("button", { type: "submit", class: "primary", text: "Open folder" }));
+  let canChoose = false;                          // (the PC says so in the list: not on a Mac, nor on another device)
+  const opener = el("button", { type: "submit", class: "primary", text: "Open folder" });
+  const form = el("form", { class: "row", onsubmit: (e) => { e.preventDefault(); if (path.value.trim()) open(path.value.trim()); else if (canChoose) choose(); } }, path, opener);
   const page = el("section", { id: "model-files-page", class: "wide-page" }, backButton("Models", () => showModels()), el("h3", { class: "with-info" }, "Add your own model", infoButton("which files", "Model files with the ending .gguf or .strata on a drive of this PC. Only their names and sizes are read, only in the folders you open here, and never deleted by the program.")),
     form, folders, said, list);
   const change = async (body) => {
@@ -82,6 +84,18 @@ async function showModelFiles(notice = "") {
     catch (e) { sayAt(said, refusal(e), true); return false; }
   };
   const open = async (folder) => { if (await change({ open: folder })) path.value = ""; };
+  // (a browser does not tell a page where a folder lies: Windows' own dialog does, at the PC only)
+  async function choose() {
+    if (opener.disabled) return;
+    opener.disabled = true;
+    sayAt(said, "Choose the folder in the window that opens on this PC.");
+    try {
+      const { folder } = await post("/api/models/choose", {});
+      sayAt(said, "");
+      if (folder && page.isConnected) await open(folder);
+    } catch (e) { sayAt(said, refusal(e), true); }
+    finally { opener.disabled = false; }
+  }
   function showFolders({ opened, suggested }) {
     folders.replaceChildren(...opened.map((one) => el("div", { class: "row" }, el("span", { class: "any-wrap", text: one.path }), el("button", { type: "button", class: "small-button", text: "Remove", "aria-label": `Remove ${one.path}`, onclick: () => change({ close: one.id }) }))),
       ...suggested.filter((one) => !opened.some((o) => o.path === one)).map((one) => el("button", { type: "button", text: `Open ${one}`, onclick: () => open(one) })));
@@ -95,7 +109,11 @@ async function showModelFiles(notice = "") {
     } catch (e) { list.replaceChildren(el("li", { class: "problem", text: e.message })); }
   }
   managementPage(page);
-  try { showFolders((await readModels()).folders); } catch (e) { sayAt(said, e.message, true); }
+  try {
+    const now = await readModels();
+    if ((canChoose = now.can_choose === true)) path.placeholder = "Folder path, or leave empty to choose";
+    showFolders(now.folders);
+  } catch (e) { sayAt(said, e.message, true); }
   await look();
 }
 
