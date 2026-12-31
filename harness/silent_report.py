@@ -26,7 +26,7 @@ from .stats import open_read_only
 from .tools import END, END_CONTEXT, READ_MAIL
 
 _SCHEDULE = {"set_alarm", "set_watch"}
-_CONTROL = _SCHEDULE | {"pause", END, END_CONTEXT, READ_MAIL, "send_mail"}
+_CONTROL = _SCHEDULE | {"pause", END, END_CONTEXT, READ_MAIL, "send_mail", "send_message"}
 _STAMP = r"\d{4}-\d\d-\d\d \d\d:\d\d(?::\d\d)? UTC(?:[+-]\d+(?::\d\d)?)?"
 _WAKE = re.compile(
     r"\[now\]\ntime: [^\n]+\n(?:time since your last reply: [^\n]+\n)?"
@@ -223,7 +223,7 @@ def _contact(db):
             meta = json.loads(raw or "{}")
             notices += bool(
                 (meta.get("now") and meta.get("inbox_new"))
-                or (meta.get("shown") and re.match(r"post: [\d,]+ (?:new|not read)(?:\n|$)", text))
+                or (meta.get("shown") and re.match(r"post: [\d,]+ (?:new|not read|unread messages?)(?:\n|$)", text))
             )
     count, first = db.execute(
         "SELECT count(*),min(ts) FROM items WHERE source=? AND kind=?", (A.OWNER, A.MAIL_IN)

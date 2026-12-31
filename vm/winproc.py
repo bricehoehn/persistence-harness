@@ -6,6 +6,11 @@
                     with stdout/stderr going to a file; returns a Process
   Process.wait()    wait for it (by handle, so a reused pid can never confuse it)
   created(handle)   a process's creation time (with its pid, what identifies it for good)
+  image(handle)     the program file a process runs
+
+    python -I winproc.py programs <machine folder> <program> <pid>...
+        for each process Windows tells the program file of: "<pid> own" when the file lies in the
+        machine's folder, "<pid> shared" when it is <program>, "<pid> other" when it is neither
 
 Low integrity: the process keeps the owner's account but Windows' mandatory
 integrity control stops it writing to anything not labelled low (the owner's
@@ -16,8 +21,10 @@ from __future__ import annotations
 import ctypes
 import os
 import subprocess
-from contextlib import ExitStack, nullcontext
+import sys
+from contextlib import ExitStack, nullcontext, suppress
 from ctypes import wintypes
+from pathlib import Path
 
 k32 = ctypes.WinDLL("kernel32", use_last_error=True)
 adv = ctypes.WinDLL("advapi32", use_last_error=True)
@@ -155,6 +162,22 @@ def created(handle: int) -> int | None:
     return (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
 
 
+k32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
+                                           ctypes.POINTER(wintypes.DWORD)]
+
+
+def image(handle: int) -> str:
+    """The program file of a process, by handle. QUERY_LIMITED_INFORMATION is enough, which Windows
+    also grants for a process that runs as administrator."""
+    size = wintypes.DWORD(32768)
+    name = ctypes.create_unicode_buffer(size.value)
+    _check(
+        k32.QueryFullProcessImageNameW(handle, 0, name, ctypes.byref(size)),
+        "QueryFullProcessImageName",
+    )
+    return name.value
+
+
 def open_process(pid: int) -> Process:
     """A handle to a running process, to wait on it (SYNCHRONIZE | QUERY_LIMITED_INFORMATION)."""
     h = _check(k32.OpenProcess(0x00101000, False, pid), f"OpenProcess {pid}")
@@ -277,3 +300,24 @@ def spawn(
                 child.close()
         raise
     return child
+
+
+def whose(path: str, root: str, shared: str) -> str:
+    """Compared as files, not as names: a folder can be written in more than one way."""
+    if any(os.path.samefile(folder, root) for folder in Path(path).parents):
+        return "own"
+    return "shared" if os.path.samefile(path, shared) else "other"
+
+
+def main(root: str, shared: str, *pids: str) -> None:
+    for pid in pids:
+        with suppress(OSError):
+            process = open_process(int(pid))
+            try:
+                print(pid, whose(image(process.handle), root, shared))
+            finally:
+                process.close()
+
+
+if __name__ == "__main__" and sys.argv[1:2] == ["programs"]:
+    main(*sys.argv[2:])

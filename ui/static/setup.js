@@ -372,10 +372,10 @@ function model() {
     [changer("have", "mine", "Use my own model"), changer("model-change", "model")], [mine, others, eyes, S.open === "mine" || S.open === "model" ? fault("model") : null, problems("model")]);
 }
 function drive() {
-  const s = step("places"), taken = s.values?.folder || s.proposed || "", opened = S.open === "places";
+  const s = step("places"), taken = s.values?.folder || s.proposed || "", opened = S.open === "places", there = /^[A-Za-z]:/.test(taken);
   const use = () => take("places", { folder: String(value("places", "folder", taken)).trim() });
-  return row("places", "Drive", "Where the large files go: the model and the AI's own computer.", [el("span", { text: `${taken.slice(0, 2)} ${known(s.free_gb) ? `(${gb(Math.floor(s.free_gb))} free)` : ""}` }),
-    el("span", { class: "note", text: `${s.need_gb ? `Needs ${gb(s.need_gb)}. ` : ""}In ${taken}` })], changer("places-change", "places"),
+  return row("places", "Drive", "Where the large files go: the model and the AI's own computer.", [el("span", { text: there ? `${taken.slice(0, 2)} ${known(s.free_gb) ? `(${gb(Math.floor(s.free_gb))} free)` : ""}` : "No drive chosen" }),
+    el("span", { class: "note", text: `${s.need_gb ? `Needs ${gb(s.need_gb)}. ` : ""}${there ? `In ${taken}` : ""}` })], changer("places-change", "places"),
     [opened ? el("div", { "data-enter": "places-use" }, field("places-folder", "Folder", input("places", "folder", taken), "A drive inside your PC, not a USB stick or a network drive. Only plain English letters."),
       el("div", { class: "inline" }, pick("places", "folder", "folder", use), button("places-use", "Use this folder", use, "primary")), fault("places")) : null, problems("places")]);
 }

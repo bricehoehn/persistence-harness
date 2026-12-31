@@ -67,6 +67,26 @@ function wantMail(id) {
   loadMail();
 }
 
+// ---- what two models write to each other: in the colour of the one that wrote it, which goes by its place of the two
+
+const theOther = (words) => words.replace("the other model", (as) => Half.twin?.whose || as);
+// (`came`: it is from the other one)
+const byWriter = (came) => (Half.twin ? ` between by-${came ? Half.twin.place : Half.place}` : "");
+const writerOf = (item) => (item.kind === "peer_in" ? byWriter(true) : item.kind === "peer_out" || (item.group === "did" && item.tool === "send_message") ? byWriter(false) : "");
+
+// The two were given other names: what stands in the stream says them.
+function sayNames() {
+  for (const entry of entries().children) {
+    if (entry._signs) addSigns(entry, []);
+    if (entry._steps) addSteps(entry, []);
+  }
+  for (const node of entries().querySelectorAll(".between")) {
+    const label = node.querySelector(".label"), step = node.querySelector(".said-step span");
+    label.textContent = label.title = labelOf(node._between);
+    if (step) step.textContent = `${stepSaid(node._between)[0]}: `;
+  }
+}
+
 // ---- above the box: what waits, what is on its way, and what was not sent
 
 // Whether one that was sent from here is there: by the number the page gave it. A PC that keeps no numbers has only the
@@ -196,7 +216,7 @@ function lookForSeen() {
 
 const unreadHere = () => [...mailKnown.values()].filter((m) => m.unread && !seenSaid.has(m.id)).map((m) => m.id).sort((a, b) => a - b);
 function noteSeen() {
-  if (S.view !== "stream" || !$("drawer").hidden || !$("sidebar-backdrop").hidden || sidebarPreview()) return;
+  if (Half.hidden || S.view !== "stream" || !$("drawer").hidden || !$("sidebar-backdrop").hidden || sidebarPreview()) return;
   if (document.hidden || !document.hasFocus() || !$("overlay").hidden || !S.info || !S.info.live) return;
   const panel = $("stream").getBoundingClientRect(), newest = $("newer");
   const news = $("news").getBoundingClientRect();

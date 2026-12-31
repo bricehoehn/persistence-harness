@@ -25,6 +25,7 @@ from . import (
     machine_start,
     mailbox,
     model_takeup,
+    peer_messages,
 )
 from . import naming, save_hold, wake
 from .file_carrier import Carrier, clear_unnamed
@@ -679,6 +680,7 @@ class Harness(Turnover, Replies, CloudHold, Outages, Actions, Waiting, StateKeep
         if posted:
             self._log(f"messages of the model's recorded before the stop were put in the outbox: "
                       f"items {', '.join(map(str, posted))}")
+        peer_messages.at_start(self.s.data_dir.parent, self.archive, self._log)
         self.health.tick(force=True)
         context_takeup.begin(self)
         if self.server and not self.control.pc_in_use():
@@ -997,6 +999,8 @@ class Harness(Turnover, Replies, CloudHold, Outages, Actions, Waiting, StateKeep
                     self.switched.set()
                 self._pc_was_on = on
                 self._mail_seen_outside()
+                if self.peer is not None and self.peer.arrived():
+                    self.switched.set()
                 if self.indexer is not None and not self._worker_allowed():
                     self.indexer.loop_busy(True)
                 if self.watch_checks is not None:
@@ -1305,6 +1309,8 @@ class Harness(Turnover, Replies, CloudHold, Outages, Actions, Waiting, StateKeep
         if not self.store.get("unreachable_since") and not self.store.get("outage_since"):
             self.live.state("processing")
         mailbox.file_delivered(self.s, self.store)
+        if self.peer:
+            self.peer.taken(self.store)
         self._run_watches_here()
         began = self.clock()
         self.store.set("heartbeat", began)
@@ -1548,8 +1554,11 @@ class Harness(Turnover, Replies, CloudHold, Outages, Actions, Waiting, StateKeep
         from .pause_history import present
 
         rows = self.db.execute(
-            "SELECT role, content FROM messages WHERE context_no=? ORDER BY seq", (ctx,))
+            "SELECT seq, role, content FROM messages WHERE context_no=? ORDER BY seq",
+            (ctx,)).fetchall()
         messages = [{"role": r["role"], "content": json.loads(r["content"])} for r in rows]
+        if self.s.handover == "staged" and self.store.get("recap_tries"):
+            self._as_first_asked(ctx, [r["seq"] for r in rows], messages)
         messages = model_takeup.shown(self, messages)
         if getattr(self.s, "quiet_rollover", False) and not self.s.history_as_sent:
             return present(self.db, ctx, messages, self.s.shown_timezone)
@@ -1622,8 +1631,9 @@ class Harness(Turnover, Replies, CloudHold, Outages, Actions, Waiting, StateKeep
         """Every wait of the loop goes through here. A stop asked for by hand ends it.
         `on_switch` (a wait of `Waiting._wait`, which cleared `switched` before it looked at
         anything): whatever sets `switched` ends it too (the PC switch turned on, a new message in
-        the outside mailbox, a watch that succeeded). Any other wait clears `switched` first, so
-        one set earlier never cuts it short; one set during it ends that one sleep early."""
+        the outside mailbox or on the channel, a watch that succeeded). Any other wait clears
+        `switched` first, so one set earlier never cuts it short; one set during it ends that one
+        sleep early."""
         if not on_switch:
             self.switched.clear()
         self.health.tick()

@@ -648,7 +648,7 @@ def program(
 
 def count_line(unread: int) -> Optional[str]:
     """How many messages are not read, whenever they arrived."""
-    return f"post: {unread:,} not read" if unread else None
+    return f"post: {unread:,} unread message{'' if unread == 1 else 's'}" if unread else None
 
 
 

@@ -220,7 +220,7 @@ def _no_machine(run: Lost, machine: RunMachine | None) -> str:
     if why := machine.problem():
         return why
     settings = tomllib.loads(_small(run.folder / backup.SETTINGS_FOLDER / LIFE_FILE).decode())
-    if machine.named_by(settings):
+    if machine.of(settings).named_by(settings):
         return ""
     root = Path(settings.get("vm_qmp_address") or "?").parent.parent
     return (

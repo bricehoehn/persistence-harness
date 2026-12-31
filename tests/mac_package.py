@@ -1,4 +1,4 @@
-"""Exercise a mounted 1.2.2 package with a disposable home and no live model."""
+"""Exercise a mounted package with a disposable home and no live model."""
 import argparse
 import json
 from pathlib import Path

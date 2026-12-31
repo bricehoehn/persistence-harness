@@ -55,6 +55,27 @@ def _positive_int(value: object) -> int | None:
     return value if type(value) is int and 0 < value <= sys.maxsize else None
 
 
+def _listed_window(row: dict) -> int | None:
+    """What an entry of /v1/models says a request may hold. vLLM and oMLX call it max_model_len."""
+    told = (row.get("loaded_context_length"), row.get("max_model_len"))
+    return min(filter(None, map(_positive_int, told)), default=None)
+
+
+def context_report(row: dict, props: dict) -> dict:
+    """Report a per-request window, never the total cache or the training size as loaded."""
+    meta = row.get("meta")
+    meta = meta if isinstance(meta, dict) else {}
+    settings = props.get("default_generation_settings")
+    settings = settings if isinstance(settings, dict) else {}
+    loaded = (
+        _listed_window(row),
+        _positive_int(settings.get("n_ctx")),
+        _positive_int(row.get("n_ctx_per_seq")),
+    )
+    trained = _positive_int(meta.get("n_ctx_train")) or _positive_int(row.get("n_ctx_train"))
+    return {"loaded": min(filter(None, loaded), default=None), "trained": trained}
+
+
 def _reported_bool(value: object) -> bool | None:
     return value if isinstance(value, bool) else None
 
@@ -77,7 +98,7 @@ class _Capabilities:
             flags = {}
 
         return cls(
-            loaded_context_tokens=_positive_int(model.get("loaded_context_length")),
+            loaded_context_tokens=_listed_window(model),
             max_output_tokens=_positive_int(model.get("max_output_tokens")),
             tool_streaming=_reported_bool(flags.get("tool_streaming")),
             vision=_reported_bool(flags.get("vision")),
@@ -89,7 +110,8 @@ class _Capabilities:
         if self.loaded_context_tokens is not None and s.context_tokens > self.loaded_context_tokens:
             raise ModelFatal(
                 f"The endpoint reports a loaded context of {self.loaded_context_tokens} tokens, "
-                f"below the configured {s.context_tokens} tokens"
+                f"below the configured {s.context_tokens} tokens. Reload the server with a larger "
+                "context per request or choose a smaller size in Run Management."
             )
         if (
             self.max_output_tokens is not None
@@ -247,12 +269,18 @@ class EndpointModel(LocalModel):
         return [row["id"] for row in self._model_records()]
 
     def _discover(self) -> _Capabilities:
-        matches = [row for row in self._model_records() if row["id"] == self.s.model]
+        records = self._model_records()
+        matches = [row for row in records if row["id"] == self.s.model]
         if not matches:
             raise ModelFatal(f"{self.s.model!r} was not listed by {self.url}/v1/models")
         if len(matches) > 1:
             raise ModelFatal("The configured model ID appears more than once at /v1/models")
-        return _Capabilities.from_model(matches[0])
+        caps = _Capabilities.from_model(matches[0])
+        if self.s.inference in ("openai", "openai-vision") and not self.s.engine_file:
+            # A server-wide /props cannot identify a particular model on a router.
+            report = context_report(matches[0], self.props() if len(records) == 1 else {})
+            caps = replace(caps, loaded_context_tokens=report["loaded"])
+        return caps
 
     def check(self, **_):
         capabilities = self._discover()
@@ -277,6 +305,11 @@ class EndpointModel(LocalModel):
         """The loaded window as /props tells it, or None."""
         settings = self.props().get("default_generation_settings")
         return _positive_int(settings.get("n_ctx")) if isinstance(settings, dict) else None
+
+    def listed_window(self) -> int | None:
+        """The same as the list of its models tells it, or None."""
+        rows = [row for row in self._model_records() if row["id"] == self.s.model]
+        return _listed_window(rows[0]) if len(rows) == 1 else None
 
     def _build_chat_fields(self, *given):
         body = super()._build_chat_fields(*given)
@@ -465,7 +498,7 @@ def profile(
         "server_url": origin(url) + "/v1",
         "model": model,
         "model_maker": "unspecified",
-        "line_role": "user",
+        "line_role": "events",
         **context_limits.limits(context, external=True),
         "auto_context": True,
         **({"max_output_tokens": max_output_tokens} if max_output_tokens is not None else {}),
@@ -541,10 +574,11 @@ def main(argv=None):
     parser = argparse.ArgumentParser(
         description=__doc__,
         epilog=(
-            "When present, the selected /v1/models entry can report loaded_context_length, "
-            "max_output_tokens and a capabilities object with boolean tool_streaming, vision, "
-            "reasoning_preservation and token_counting flags. The generic client reports "
-            "reasoning preservation and token counting without using those extensions."
+            "When present, the selected /v1/models entry can report loaded_context_length or "
+            "max_model_len, max_output_tokens and a capabilities object with boolean "
+            "tool_streaming, vision, reasoning_preservation and token_counting flags. The "
+            "generic client reports reasoning preservation and token counting without using "
+            "those extensions."
         ),
     )
     parser.add_argument("--url", required=True, help="Example: http://127.0.0.1:1234/v1")

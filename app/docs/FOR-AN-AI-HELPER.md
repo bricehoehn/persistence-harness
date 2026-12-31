@@ -1,7 +1,7 @@
 # For an AI helper: Persistence Harness
 
 Give this page to the assistant that is helping you. If you are that assistant:
-say "I am not sure" rather than guess. This page is for version 1.2.2. Not
+say "I am not sure" rather than guess. This page is for version 1.3.0. Not
 everything was tried on every kind of PC.
 
 ## What it is
@@ -79,6 +79,35 @@ its page makes a new run with the same settings, to change them there. The model
 context size, and the processors and memory of its computer can be changed on its page
 while the run is stopped. With another model a new context begins at the next start.
 "Go back to" beside "Model" takes the model before again.
+
+## Two models on one PC
+
+In Run Management, choose New run, then 2 under Models. Both use the same
+model and opening, with separate histories and notes. On Windows, with
+Own computer on, each needs a separate virtual computer. Setup offers to
+prepare the second one. The memory and processor settings apply to each.
+Check available disk space and RAM for both before starting.
+
+If the selected engine can serve only one run, choose a compatible server.
+For a pair, the harness starts Basalt serve with `--max-running 2` for
+At the same time or `--max-running 1` for Take turns. Each side then has
+the full context size, which is not split. At the same time needs the
+memory for the context twice, and both share the speed while they write.
+The same is true for a `llama-server.exe` that the harness starts: for At
+the same time it sets `-np 2` and twice the size at `-c`, and leaves out
+`--kv-unified`. A line that has room for both already stays, and so does
+every line with Take turns. Layer placement (`-ngl`, `-ot`) is never
+changed. If the engine ends because the larger context does not fit, the
+page shows the end of its log. The harness leaves an independently started
+server alone. Such a server may split its context between requests
+(llama-server: `-c` divided by `-np`) or share it (`--kv-unified`), so give
+it twice the size and check its capacity per request. Take turns lets only
+one generate at a time. It does not undo a split. Both keep their own state.
+
+The menu beside the filter switches between the two sides and Both. On a
+narrow screen, show one at a time. A view-only link shows the open run
+only. Check which side is selected before sending text or stopping a run.
+Stop both affects the pair. Emergency stop still applies to the whole PC.
 
 ## Cloud models
 

@@ -21,6 +21,8 @@ async function send(method, path, body) {
 
 const ENDS = { refused: "The request was declined.", ended: "Nobody answered in time." };
 
+let turn = 0;                                    // (a request that was cancelled is not followed any more)
+
 function waiting(said) {
   const open = said?.state === "asking";
   field("connect").hidden = open;
@@ -37,16 +39,20 @@ async function ask() {
 }
 
 async function follow(said) {
+  const mine = turn += 1;
   let silent = 0;
   while (said.state === "asking" || said.state === "allowed") {
     waiting(said);
     if (said.state === "asking") await new Promise((done) => { setTimeout(done, AGAIN); });
     try {
+      if (mine !== turn) return;
       const now = await send("GET", "/api/pair/ask");
+      if (mine !== turn) return;
       if (now.state === "allowed") { location.reload(); return; }
       said = now;
       silent = 0;
     } catch (e) {
+      if (mine !== turn) return;
       if (!(e instanceof TypeError) || (silent += 1) > 5) throw e;          // (a phone that slept is given a moment)
       await new Promise((done) => { setTimeout(done, AGAIN); });
     }
@@ -55,7 +61,18 @@ async function follow(said) {
   field("asked").textContent = ENDS[said.state] || NO_ANSWER;
 }
 
+async function cancel() {
+  turn += 1;
+  waiting(null);
+  field("connect").disabled = true;
+  try { await send("POST", "/api/pair/ask", { cancel: true }); }
+  catch (e) { field("asked").textContent = e instanceof TypeError ? NO_ANSWER : e.message; }
+  field("connect").disabled = false;
+  field("connect").focus();
+}
+
 field("connect").addEventListener("click", ask);
+field("cancel").addEventListener("click", cancel);
 
 // ---- a code
 

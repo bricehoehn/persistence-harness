@@ -195,7 +195,7 @@ async function wellNodes() {
 
 // While that page is open it is drawn again when something in it changed.
 async function followState() {
-  if (S.followed) return;
+  if (S.followed || noRun()) return;
   S.followed = true;
   try {
     const nodes = await wellNodes(), panel = $("panel"), text = (all) => [...all].map((n) => n.textContent).join("|");
@@ -332,9 +332,11 @@ async function recordNodes() {
 }
 
 // This run as it was set up, and the limits of a message.
-function runFacts() {
+async function runFacts() {
+  // (the run itself has only the name that its engine knows the model by)
+  const row = hasRuns() && (await readRuns().catch(() => null))?.runs.find((one) => one.open);
   const info = S.info, limits = info.limits, mib = (n) => `${num(Math.round(n / 1048576 * 10) / 10)} MB`;
-  return [factsTable([["Name", info.name], ["Folder", info.folder], ["Model", info.model], ["Computer", info.world === "vm" ? "its own" : "none"],
+  return [factsTable([["Name", info.name], ["Folder", info.folder], ["Model", (row && row.model?.name) || info.model], ["Computer", info.world === "vm" ? "its own" : "none"],
     ["Context", [`${num(info.context?.window)} tokens`, info.context?.ends].filter(Boolean).join(" · ")],
     ["Stop", `waits at most ${stopWaits()} for a reply`],
     ...(messagesDisabled() ? [["Messages", "never"]] : [

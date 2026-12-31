@@ -136,49 +136,109 @@ def _with_pause(raw, seconds):
     return edited.encode()
 
 
-def change_begun(
-    life, *, record, pause=None, size=None, machine=None, context=None, listed=None, model=None
-):
+def _with_together(raw, on):
+    """The same settings of one of two with the other choice how they share the engine."""
+    text = raw.decode("utf8")
+    line = re.compile(r"(?m)^together(\s*=\s*)(?:true|false)(?=\s*(?:#|$))")
+    edited, found = line.subn(rf"together\g<1>{str(on).lower()}", text)
+    _check(found == 1 and tomllib.loads(edited) == {**tomllib.loads(text), "together": on})
+    return edited.encode()
+
+
+def change_begun(life, *, record, machine=None, **wanted):
     """What the owner may change of a run after its first start: the longest pause at any time (a
     run that works takes it over with its next context, turnover), and the processors and memory of
     its `machine` (its folder) only while the run is stopped, as the size of its `context` too
-    (`listed`: context_resize.prepared), and another `model` (model_swap.Wanted). `record`: as in
-    MachineSettings.
+    (`listed`: context_resize.prepared), and another `model` (model_swap.Wanted), and whether it
+    answers `together` with the other one of its pair. `record`: as in MachineSettings.
     MachineSettingsConflict: it works, or is being started. SizeError: no such context. Nothing was
     changed then."""
-    path, stopped = life / LIFE_FILE, (size, context, model) != (None, None, None)
+    change_all([(life, record, machine)], **wanted)
+
+
+def change_all(lives, **wanted):
+    """The same for several runs, all or none: (its folder, record, machine) of each. Everything
+    that can be refused is refused before the first file is replaced, and what fails after that
+    puts the settings of all of them back, and what their archives say of the change with them."""
     with contextlib.ExitStack() as held:
-        if size is not None:
-            _validate(size)
-        if stopped:
-            try:
-                held.enter_context(LifeLock(life / "data" / "harness.lock", wait=0))
-            except LifeBusy:
-                raise MachineSettingsConflict("This run is working. Stop it first.") from None
-        if machine is not None and stopped:
-            vm = power.VmPaths.at(machine)
+        machines = set()
+        changes = [_ready(held, machines, *one, **wanted) for one in lives]
+        done = []
+        try:
+            for change in changes:
+                done.append(change)
+                change()
+        except Exception:
+            for change in reversed(done):
+                with suppress(Exception):
+                    change(back=True)
+            raise MachineSettingsError("The settings of this run could not be changed.") from None
+
+
+def _ready(
+    held,
+    machines,
+    life,
+    record,
+    machine,
+    *,
+    pause=None,
+    size=None,
+    context=None,
+    listed=None,
+    model=None,
+    together=None,
+):
+    """Thought through, with what it needs `held` (each of the `machines` once), and made when it is
+    called."""
+    path = life / LIFE_FILE
+    stopped = (size, context, model, together) != (None, None, None, None)
+    if size is not None:
+        _validate(size)
+    if stopped:
+        try:
+            held.enter_context(LifeLock(life / "data" / "harness.lock", wait=0))
+        except LifeBusy:
+            raise MachineSettingsConflict("This run is working. Stop it first.") from None
+    if machine is not None and stopped:
+        vm = power.VmPaths.at(machine)
+        if machine not in machines:
             if not held.enter_context(power.machine_transition(vm, seconds=1.0)):
                 raise MachineSettingsConflict("A start is under way. Try again in a moment.")
-            if why := run_disks.in_use(vm, life):
-                raise MachineSettingsConflict(why)
-        try:
-            identity, raw = _read(path)
-            wanted = raw if pause is None else _with_pause(raw, pause)
-            wanted = wanted if size is None else _rewrite(wanted, size)
-            change = context and context_resize.prepared(life, wanted, context, listed)
-            change = model_swap.prepared(life, wanted, model) if model else change
-            wanted = change.raw if change else wanted
-            if wanted == raw:
-                return
-            with _stage(path, wanted) as (temp, _), record(wanted):
-                _check(_read(path) == (identity, raw))
-                if change:
+            machines.add(machine)
+        if why := run_disks.in_use(vm, life):
+            raise MachineSettingsConflict(why)
+    try:
+        identity, raw = _read(path)
+        wanted = raw if pause is None else _with_pause(raw, pause)
+        wanted = wanted if size is None else _rewrite(wanted, size)
+        wanted = wanted if together is None else _with_together(wanted, together)
+        change = context and context_resize.prepared(life, wanted, context, listed)
+        change = model_swap.prepared(life, wanted, model) if model else change
+        wanted = change.raw if change else wanted
+    except SizeError:
+        raise
+    except Exception:
+        raise MachineSettingsError("The settings of this run could not be changed.") from None
+
+    kept = None
+
+    def make(back=False):
+        nonlocal kept
+        if wanted == raw:
+            return
+        old, new = (wanted, raw) if back else (raw, wanted)
+        if not back or _read(path)[1] != raw:
+            with _stage(path, new) as (temp, _), record(new):
+                _check(_read(path)[1] == old and (back or _read(path)[0] == identity))
+                if change and not back:
+                    kept = change.kept()
                     change.note()
                 held_retry(lambda: temp.replace(path))
-        except SizeError:
-            raise
-        except Exception:
-            raise MachineSettingsError("The settings of this run could not be changed.") from None
+        if back and kept is not None:
+            change.put_back(kept)
+
+    return make
 
 
 def _read(path):

@@ -11,9 +11,10 @@ The machine must be stopped: a disk snapshot taken while the guest is writing
 would be like pulling the plug at that moment. Run stop.ps1 first, then
 start.ps1 afterwards. Where every run has a disk of its own, -ForLife <run's folder> says whose
 disk is meant, and any other disk in the machine is refused. (A snapshot with the running memory, QEMU's savevm, is
-also possible but was not made the default; see README.txt.)
+also possible but was not made the default; see README.txt.) -Second: the disk of this copy's
+second machine (config.ps1).
 #>
-param([string]$Name, [switch]$List, [switch]$Delete, [switch]$Exact, [string]$ForLife)
+param([string]$Name, [switch]$List, [switch]$Delete, [switch]$Exact, [string]$ForLife, [switch]$Second)
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\config.ps1"
 . "$PSScriptRoot\disks.ps1"

@@ -41,7 +41,7 @@ NOT_BEGUN = "{n} pending calls had not begun and were not run"
 PICTURES = "pending_tool_pictures"
 DELAYED = "delayed"
 SOURCES = {A.MACHINE: "from your machine", A.WEB: "from the web"}
-SERIAL = {"desktop", "web_search", "search", "set_watch", "read_mail", "send_mail"}
+SERIAL = {"desktop", "web_search", "search", "set_watch", "read_mail", "send_mail", "send_message"}
 
 
 def resource(name):
@@ -146,8 +146,10 @@ def dispatch(h, ctx, use):
 
 
 def wake(h, now):
-    """Check the original mailbox/alarm conditions and any completed tools."""
+    """Check the original mailbox/alarm conditions, the connected run and any completed tools."""
     if (h.s.mailbox and mailbox.new_mail(h.s, h.store)) or h._alarm_due(now):
+        return True
+    if h.peer and h.peer.waits(h.store):
         return True
     pool = getattr(h, "background", None)
     return bool(pool and pool.ready())

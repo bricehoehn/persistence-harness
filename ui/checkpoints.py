@@ -52,7 +52,7 @@ _LOOKS = 4
 RETRY_SECONDS = 6 * 3600
 
 NOT_HELD = "Files that its computer was writing at that moment may be incomplete in it."
-_BACK = "The run goes back to this checkpoint. As it is now it is saved first."
+_BACK = "As it is now it is saved first."
 _ANEW = " Its computer starts anew: its files are as they were, programs that were open are not."
 
 

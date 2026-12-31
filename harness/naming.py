@@ -175,8 +175,11 @@ KEPT = Saved(
 
 UNSAID_LINES = {
 
-    "keep": ("[Write what you want to keep for what comes next. The text of your reply is saved "
-             "whole, and what comes next begins with it.]"),
+    "keep": ("[Write what you want to keep for what comes next. Only text works in this reply, no "
+             "tools. All of it is saved, and the next context begins with it.]"),
+    # A run begun before Settings.keep_text_only.
+    "keep_before": ("[Write what you want to keep for what comes next. The text of your reply is "
+                    "saved whole, and what comes next begins with it.]"),
 
     "count": "{used:,} of {size:,} tokens",
 

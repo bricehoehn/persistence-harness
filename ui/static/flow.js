@@ -62,22 +62,18 @@ class Player {
   }
 }
 
-// Whether a box stays at its newest line. Any move up by the reader lets go at once, however
-// small; only coming back down to the end takes hold again.
+// Whether a box stays at its newest line. A move up by the reader lets go at once; only coming
+// back down to the end takes hold again.
 class Stay {
   constructor() { this.on = true; this.last = 0; }
 
   scrolled(top, height, shown) {
     const left = height - top - shown;
+    // (a point or two is a finger that trembles: it adds up until it is a move)
+    if (this.on && top < this.last && top > this.last - 5) return true;
     if (top < this.last - 0.5) { if (left > 1) this.on = false; }
     else if (left <= 8) this.on = true;
     this.last = top;
-    return this.on;
-  }
-
-  // (the wheel is heard before the box has moved)
-  wheel(dy, height, shown) {
-    if (dy < 0 && height > shown + 1) this.on = false;
     return this.on;
   }
 }

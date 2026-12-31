@@ -1,4 +1,6 @@
-"""The one machine of this copy, for runs that have a disk of their own (run_disks).
+"""The machine of this copy, for runs that have a disk of their own (run_disks). A copy can have a
+second one, beside the first and fully separate from it (place.second): two runs then work at the
+same time, each on its own. Which one a run has is said by its own settings and never changes.
 
 Only the installed application makes this and gives it to its viewer. It says how a new run's
 life.toml names the machine, and makes that run's disk. Everything comes from the place file and
@@ -22,6 +24,7 @@ _BUILD = (
     'Open Settings, then "Repair" under "Application": it sets the computer up, or says what is'
     " missing. Or make the run without one."
 )
+_BUILD_SECOND = "The second computer has to be set up first."
 
 
 def _named(here: place.Place) -> dict:
@@ -42,9 +45,16 @@ def _named(here: place.Place) -> dict:
 
 
 class RunMachine:
-    def __init__(self, settings: dict | None = None, *, here: Callable = lambda: place.HERE):
-        """`settings`: what else a new run with a machine gets (its search sites, for example)."""
-        self._place = here()
+    def __init__(
+        self,
+        settings: dict | None = None,
+        *,
+        here: Callable = lambda: place.HERE,
+        build: str = _BUILD,
+    ):
+        """`settings`: what else a new run with a machine gets (its search sites, for example).
+        `build`: what to do while this machine is not there."""
+        self._place, self._build = here(), build
         self._more = dict(settings or {})
         if self._more.keys() & (_named_keys() | {"lock_settings", "post_setup"}):
             raise ValueError("These settings are not the application's to give.")
@@ -52,6 +62,47 @@ class RunMachine:
     @property
     def root(self) -> Path | None:
         return self._place.machine
+
+    @property
+    def second(self) -> "RunMachine":
+        """The second machine, as it is at this moment. Without a root while there is none."""
+        there = place.second(self._place)
+        return RunMachine(self._more, here=lambda: there, build=_BUILD_SECOND)
+
+    @property
+    def all(self) -> tuple["RunMachine", ...]:
+        """This one, and the second if there is one."""
+        return tuple(one for one in (self, self.second) if one.root is not None)
+
+    def of(self, profile: dict) -> "RunMachine":
+        """The machine that the settings of a run name: this one, unless they name the second. That
+        one is `lost` while it cannot be used, and this one never stands in for it."""
+        named = profile.get("vm_qmp_address")
+        if self.root is None or not isinstance(named, str):
+            return self
+        root, beside = Path(named).parent.parent, place.beside(self.root)
+        if place.same_folder(root, self.root) or not place.same_folder(root, beside):
+            return self
+        found = self.second
+        return found if found.root or found.lost else self._unknown(f"{place.SECOND} is missing")
+
+    def of_run(self, life: Path) -> "RunMachine":
+        """As above, for the run in this folder. With two machines, `lost` while its settings cannot
+        be read: then it is not known which of them it has."""
+        try:
+            return self.of(tomllib.loads((life / LIFE_FILE).read_text("utf-8")))
+        except (OSError, ValueError):
+            second = self.second
+            alone = second.root is None and not second.lost
+            return self if alone else self._unknown("the settings of the run could not be read")
+
+    def _unknown(self, why: str) -> "RunMachine":
+        nowhere = place.Place(folder=self._place.folder, problem=why)
+        return RunMachine(self._more, here=lambda: nowhere)
+
+    def apart(self, other: "RunMachine") -> bool:
+        """Whether these are known to be two different machines."""
+        return None not in (self.root, other.root) and not place.same_folder(self.root, other.root)
 
     @property
     def lost(self) -> bool:
@@ -65,11 +116,11 @@ class RunMachine:
         if self._place.problem:
             return f"It is not known where the machine is: {self._place.problem}."
         if self.root is None:
-            return "No machine is set up on this PC. " + _BUILD
+            return "No machine is set up on this PC. " + self._build
         if any(not (self.root / "keys" / name).is_file() for name in _KEYS):
-            return "The keys of the machine are missing. " + _BUILD
+            return "The keys of the machine are missing. " + self._build
         if not (self.root / "disks" / run_disks.CLEAN).is_file():
-            return "The clean disk of the machine is missing. " + _BUILD
+            return "The clean disk of the machine is missing. " + self._build
         return ""
 
     def settings(self) -> dict:

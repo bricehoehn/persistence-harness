@@ -17,6 +17,7 @@
 <script src="/static/whole.js"></script>
 <script src="/static/theme.js"></script>
 <link rel="stylesheet" href="/static/style.css">
+<script src="/static/halves.js" defer></script>
 <script src="/static/base.js" defer></script>
 <script src="/static/flow.js" defer></script>
 <script src="/static/notices.js" defer></script>
@@ -178,7 +179,7 @@
     <div id="views-row">
       <div role="tablist" id="views" aria-label="What to look at">
         <button role="tab" id="tab-stream" data-view="stream" type="button" aria-controls="view-stream">Messages<span id="mail-count" class="count" hidden></span></button>
-        <button role="tab" id="tab-screen" data-view="screen" type="button" aria-controls="view-screen">Screen</button>
+        <button role="tab" id="tab-screen" data-view="screen" type="button" aria-controls="view-screen" hidden>Screen</button>
       </div>
       <details id="filter-box">
         <summary class="button icon-button" title="Filter" aria-label="Filter"><svg class="icon" aria-hidden="true"><use href="#i-filter"/></svg><span id="filter-count"></span></summary>
@@ -201,8 +202,9 @@
     <div id="view-box">
       <div id="view-stream" class="view" role="tabpanel" aria-labelledby="tab-stream">
         <div id="stream" tabindex="0" role="log" aria-label="Messages, thinking and steps" aria-live="off">
-          <div id="stream-top" class="small muted"></div>
+          <div id="stream-top" class="small muted">Loading…</div>
           <div id="entries"></div>
+          <div id="coming" hidden></div>
         </div>
         <button id="newer" type="button" class="newer" hidden><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg><span id="newer-words">Newest</span></button>
       </div>

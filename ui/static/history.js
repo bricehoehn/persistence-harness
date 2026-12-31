@@ -16,6 +16,8 @@ const eventList = (rows) => el("ul", { class: "event-list" }, ...rows);
 // One entry: what it is, then when and where in small, then anything more.
 const eventRow = (what, where, ...more) => el("li", {}, el("div", {}, what), el("div", { class: "small muted" }, ...[where].flat()),
   ...more.filter(Boolean).map((part) => part instanceof Node ? part : el("div", { class: "small", text: part })));
+// (one between two models: in the colour of the one that wrote it)
+const inColour = (row, colour) => { if (colour) row.className = colour.trim(); return row; };
 // Parts of one line, with a dot between them.
 const dotted = (...parts) => parts.filter(Boolean).flatMap((part, i) => i ? [" · ", part] : [part]);
 
@@ -114,7 +116,13 @@ const EVENT_KINDS = { message: "Messages", message_state: "Message receipts", co
 const STOPPED_PARTS = { pc: ["Thinking stopped", "Thinking resumed"], outage: ["Model server unavailable", "Model server available again"],
   machine: ["Computer unavailable", "Computer available again"], files: ["Memory files unavailable", "Memory files available again"] };
 
+// (what a tool works with, in the words of the page)
+const ERROR_FROM = { notes_add: "the notes", search: "its memory", read: "its memory", read_page: "a web page", web_search: "the web search", desktop: "its screen", read_mail: "its messages", send_mail: "its messages" };
+const errorPart = (tool) => tool ? ERROR_FROM[SAME_STEP[tool] || tool] || named(tool) : "a tool";
+
 function eventWords(e) {
+  if (e.what === "to_other_model") return theOther("To the other model");
+  if (e.what === "from_other_model") return theOther("From the other model");
   if (e.type === "message") return e.what === "from_model" ? "Message from the model" : e.from_outside ? "Your message to the model" : "Message to the model";
   if (e.type === "message_state") return { listed: "Message seen by the model", read: "Message read by the model" }[e.what] || "Message not sent";
   if (e.type === "context") return { began: `Context ${e.context} began`, asked: "Last reply of the context asked for",
@@ -123,7 +131,7 @@ function eventWords(e) {
   if (e.type === "notes") return String(e.via).startsWith("owner-restore:") ? "Notes: an earlier version put back" : e.from_outside ? "Notes changed from outside the run" : "Notes changed by the model";
   if (e.type === "reply_cut") return "Reply cut short";
   if (e.type === "guard") return "Repetition stopped";
-  if (e.type === "error") return e.tool ? `Error from ${e.tool}` : "Error from a tool";
+  if (e.type === "error") return `Error from ${errorPart(e.tool)}`;
   if (e.type !== "stop") return "Record of the harness";
   const part = STOPPED_PARTS[e.cause];
   if (part && (e.what === "began" || e.what === "ended")) return part[e.what === "began" ? 0 : 1];
@@ -139,8 +147,8 @@ async function timelineNodes(after = 0) {
   const path = `/api/timeline?${after ? `after=${after}&` : ""}`, first = await api(path.slice(0, -1), 20000);
   if (first.waiting) return [el("p", { class: "muted", text: NOTHING_YET })];
   return [...notKept(first.unavailable), ...pagedList(first, path, "Earlier events", (page) => page.events.map((e) =>
-    eventRow(eventWords(e), dotted(known(e.ts, when), e.context && `context ${e.context}`, itemLink(e.item, `item ${e.item}`),
-      e.about && itemLink(e.about, `message in item ${e.about}`)), e.text)), "No events recorded.")];
+    inColour(eventRow(eventWords(e), dotted(known(e.ts, when), e.context && `context ${e.context}`, itemLink(e.item, `item ${e.item}`),
+      e.about && itemLink(e.about, `message in item ${e.about}`)), e.text), /_other_model$/.test(e.what) ? byWriter(e.what === "from_other_model") : "")), "No events recorded.")];
 }
 
 // What is new since item `since`: each kind counted, then all of it in order.
@@ -162,7 +170,12 @@ async function awayPage() {
   return [el("p", { text: `Nothing new since then. ${since ? `Alerts from item ${since} on, perhaps of earlier visits too:` : "Alerts:"}` }), ...historyNodes(history, since)];
 }
 
-const siteTime = (c) => el("td", {}, el("span", { class: "no-wrap", title: c.time, text: c.time ? String(c.time).slice(5, 19).replace("T", " ") : "–" }));
+const classed = (name, head, rows) => { const made = table(head, rows); made.className = name; return made; };
+function siteTime(c) {
+  const ts = Date.parse(String(c.time).replace(/([+-]\d\d)(\d\d)$/, "$1:$2")) / 1000;
+  return el("td", {}, el("span", { class: "no-wrap", title: c.time, text: ts ? when(ts) : c.time || "–" }));
+}
+const siteBytes = (n) => typeof n === "number" ? diskSize(n) : n ?? "";
 
 Object.assign(PANELS, {
   // (what is new since the last visit stands above all events, folded: the Live view says it in one line)
@@ -250,15 +263,16 @@ Object.assign(PANELS, {
         if (asked !== revision) return;
         if (before) throw e;
         box.textContent = e.message;
+        readLater(e, () => { if (asked === revision && box.isConnected) load(asked); });
         return;
       }
       if (asked !== revision) return;
       if (!before) box.replaceChildren();
-      if (r.records.length) box.append(table(["time", "website", "result", "bytes sent", "bytes received"], r.records.map((c) => c.switched ? el("tr", { class: "muted" }, siteTime(c), el("td", { colspan: "4", text: `Internet turned ${c.switched}` })) : [
+      if (r.records.length) box.append(classed("sites", ["time", "website", "result", "sent", "received"], r.records.map((c) => c.switched ? el("tr", { class: "muted" }, siteTime(c), el("td", { colspan: "4", text: `Internet turned ${c.switched}` })) : [
         siteTime(c).firstElementChild,
         el("span", { class: "any-wrap", text: c.host ?? "–" }, el("wbr"), c.port != null ? `:${c.port}` : ""),
         el("div", {}, el("span", { class: c.allowed ? "" : c.off ? "muted" : "refused", text: c.allowed ? "allowed" : "refused" }), c.why ? el("div", { class: "small muted", text: c.why }) : null),
-        c.bytes_out ?? "", c.bytes_in ?? ""])));
+        siteBytes(c.bytes_out), siteBytes(c.bytes_in)])));
       else box.append(el("p", { class: "muted", text: r.nothing_yet ? "Nothing has been recorded yet: this run has not been started."
         : before || r.before ? "No matches in this period." : filter.value ? "No matches." : "No websites yet." }));
       if (r.note) box.append(el("p", { class: "small muted", text: r.note }));
@@ -278,7 +292,7 @@ Object.assign(PANELS, {
   async alarms() {
     const { alarms } = await api("/api/alarms");
     if (!alarms.length) return [el("p", { class: "muted", text: "The model has not set any alarms." })];
-    return [table(["due", "note", "set at", "came due"],
+    return [classed("alarms", ["due", "note", "set at", "came due"],
       alarms.map((a) => [when(a.due_ts), a.note, when(a.set_ts), a.fired_ts ? when(a.fired_ts) : "not yet"]))];
   },
 

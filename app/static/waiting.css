@@ -1,12 +1,13 @@
 /* Of the page that stands in while the run's page is away: the look of ui/static/style.css, small, as that file is not served then. */
-:root { color-scheme: light dark; --back: #ffffff; --text: #171717; --edge: #dedede; --hover: #eaeaea; --focus: #a86400; --stop: #b3261e; }
+:root { color-scheme: light dark; --back: #ffffff; --text: #171717; --edge: #dedede; --hover: #eaeaea; --focus: #a86400; --danger: #a4231c; --danger-back: #fbe9e7; }
 @media (prefers-color-scheme: dark) {
-  :root { --back: #212121; --text: #ececec; --edge: #808080; --hover: #353535; --focus: #ffcf4d; --stop: #d63a30; }
+  :root { --back: #212121; --text: #ececec; --edge: #808080; --hover: #353535; --focus: #ffcf4d; --danger: #ff8a80; --danger-back: #3b1d1b; }
 }
 body { font: 15px/1.5 "Segoe UI", system-ui, sans-serif; max-width: 32em; margin: 12vh auto; padding: 0 20px; background: var(--back); color: var(--text); }
 h1 { font-size: 22px; }
 button { font: inherit; color: inherit; min-height: 44px; padding: 8px 16px; margin: 0 8px 8px 0; background: var(--back); border: 1px solid var(--edge); border-radius: 8px; cursor: pointer; }
 button:hover { background: var(--hover); }
 button:disabled { opacity: .5; cursor: default; }
-#emergency { background: var(--stop); border-color: var(--stop); color: #ffffff; }
+:is(#emergency, #yes) { color: var(--danger); border-color: var(--danger); }
+:is(#emergency, #yes):hover { background: var(--danger-back); }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }

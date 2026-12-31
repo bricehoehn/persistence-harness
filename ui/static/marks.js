@@ -35,7 +35,7 @@ async function loadMarks() {
 // was opened with. `done` is told what is saved now (null: removed) and can name what gets the focus.
 function openMark(id, from, done, removing = false) {
   if (S.markOpen) {
-    if (S.markOpen.id === id || S.markOpen.unsaved()) return S.markOpen.stay(id);
+    if (S.markOpen.id === Half.run + id || S.markOpen.unsaved()) return S.markOpen.stay(Half.run + id);
     S.markOpen.close();
   }
   let revision = 0, saved = "", busy = false;
@@ -132,7 +132,8 @@ function openMark(id, from, done, removing = false) {
   }
 
   note.addEventListener("input", remember);
-  S.markOpen = { id, unsaved, close, stay(asked) { if (asked !== id) say("Save or cancel this note first."); note.focus(); } };
+  const whole = Half.run + id;                                         // (two models can have entries of the same number)
+  S.markOpen = { id: whole, unsaved, close, stay(asked) { if (asked !== whole) say("Save or cancel this note first."); note.focus(); } };
   $("main").append(form);
   note.focus();
   // (what is saved is read again: another device can have changed it since the page was loaded)
@@ -153,12 +154,12 @@ function markRow(mark) {
     if (!list.firstElementChild) showTab("bookmarks", true);
     return $("panel");
   }, removing);
-  const row = eventRow(mark.found ? mark.label : "This item is not in the archive any more",
+  const row = inColour(eventRow(mark.found ? theOther(mark.label) : "This item is not in the archive any more",
     mark.found ? dotted(when(mark.ts), mark.ctx && `context ${mark.ctx}`, itemLink(item, `item ${item}`)) : `item ${item}`,
     mark.found && el("div", { class: "small muted excerpt", text: mark.text }),
     mark.note && el("pre", { class: "mark-text", text: mark.note }),
     el("div", { class: "row" },
       mark.found && el("button", { type: "button", class: "mark-edit", text: mark.note ? "Edit note" : "Add note", "aria-label": `${mark.note ? "Edit" : "Add"} note, item ${item}`, onclick: open(false) }),
-      el("button", { type: "button", text: "Remove", "aria-label": `Remove the bookmark of item ${item}`, onclick: open(true) })));
+      el("button", { type: "button", text: "Remove", "aria-label": `Remove the bookmark of item ${item}`, onclick: open(true) }))), writerOf(mark));
   return row;
 }

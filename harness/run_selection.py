@@ -32,6 +32,7 @@ from .run_draft import (
     DraftStore,
     DraftValues,
     RunDraft,
+    Two,
     _insert,
 )
 from .run_library import _identity, _route, check_store
@@ -45,6 +46,7 @@ from .run_prepare import (
     _layout,
     _model_template,
     _prepared_id,
+    _prepared_ids,
     _settings_text,
 )
 from .tool_policy import ToolPolicy
@@ -56,6 +58,7 @@ _OPTION_LINE = re.compile(b"^" + re.escape(_OPTIONS_MARK.encode()) + b"(.*)$", r
 _PREFIX = {"prepared": "run-", "branch": "branch-"}
 _SCHEMA = 2
 OWN_DISK = object()
+GOES_ON = object()
 _RUN = """SELECT r.run_key, r.name, r.kind, c.version, c.checkpoint_id, r.description,
                  r.revision, r.trashed
           FROM runs r LEFT JOIN choices c ON c.version=(
@@ -98,13 +101,53 @@ class RegisteredRun:
 @dataclass(frozen=True)
 class Listed:
     """A run for the owner's list: where it lies, and how it stands with the trash. `deleting`: it
-    is being deleted for good, which goes on until all of it is gone. `problem`: what holds it up."""
+    is being deleted for good, which goes on until all of it is gone. `problem`: what holds it up.
+    `pair`: what it belongs to, if it is one of two."""
 
     run: RegisteredRun
     folder: Path
     trashed_at: float | None = None
     deleting: bool = False
     problem: str = ""
+    pair: "Pair | None" = None
+
+
+@dataclass(frozen=True)
+class Pair:
+    """Two runs that were made together and are one thing for the owner: one name, one row, one way
+    into the trash and out of it. `first_name`, `second_name`: what he calls the two, or nothing.
+    Only his page says any of this. No file, message or tool of a run does. `together`: both answer
+    at the same time, else in turns."""
+
+    pair_id: str
+    name: str
+    first: str
+    second: str
+    first_name: str = ""
+    second_name: str = ""
+    together: bool = True
+    revision: int = 1
+
+    @property
+    def runs(self) -> tuple[str, str]:
+        return self.first, self.second
+
+    def other(self, run_id: str) -> str:
+        return self.second if run_id == self.first else self.first
+
+    def told(self) -> dict:
+        """For the owner's page. One without a name is shown by its place there."""
+        names = zip(self.runs, (self.first_name, self.second_name), strict=True)
+        return {
+            "id": self.pair_id,
+            "name": self.name,
+            "revision": self.revision,
+            "together": self.together,
+            "members": [
+                {"run": run, "name": name, "place": place}
+                for place, (run, name) in enumerate(names, 1)
+            ],
+        }
 
 
 @dataclass(frozen=True)
@@ -283,7 +326,7 @@ def _world_allowed(profile, machine, registration) -> bool:
     return (
         profile["world"] == "vm"
         and machine is not None
-        and (registration is None or machine.named_by(profile))
+        and (registration is None or machine.of(profile).named_by(profile))
     )
 
 
@@ -325,6 +368,12 @@ def _inspect(folder: Path, *, stopped: bool, registration=None, machine=None):
     if _POLICY_MARK.encode() in raw:
         signature = "policy-v1:" + signature
     return signature, _digest(archive) if archive else None, profile, opening, binding, raw
+
+
+def _works(folder: Path) -> bool:
+    """Its harness has it. One that is only on its way there, or to its end, is neither at work
+    nor stopped."""
+    return _held(folder / "data" / "harness.lock")
 
 
 def _size(profile: dict) -> MachineProfile | None:
@@ -455,7 +504,57 @@ def _not_deleting(db, key) -> None:
         raise SelectionConflict("This run is being deleted.")
 
 
+def _pairs(db, where="1", *values) -> list[Pair]:
+    rows = db.execute(f"SELECT * FROM pairs WHERE {where}", values).fetchall()
+    return [Pair(*row[:6], bool(row[6]), row[7]) for row in rows]
+
+
+def _pair_of(db, key) -> Pair | None:
+    return next(iter(_pairs(db, "? IN (first, second)", key)), None)
+
+
+def _alone(db, *keys) -> None:
+    """What belongs to a pair is renamed, moved and deleted with the other one or not at all."""
+    if any(_pair_of(db, key) for key in keys):
+        raise SelectionConflict("This run is one of two and is changed only together with the other.")
+
+
+def _known_pair(db, pair_id, revision) -> Pair:
+    if type(revision) is not int or not 1 <= revision < 2**53:
+        raise SelectionError("Invalid pair revision.")
+    found = _pairs(db, "pair_id=? AND revision=?", _key(pair_id), revision)
+    if not found:
+        raise SelectionConflict("The two have changed or are missing.")
+    return found[0]
+
+
+def _put_pair(db, name, runs, names, together) -> Pair:
+    """Of two registered runs that belong to no other pair and are not in the trash."""
+    _names(names)
+    if len(runs) != 2 or _key(runs[0]) == _key(runs[1]) or type(together) is not bool:
+        raise SelectionError("A pair is made of two runs.")
+    _alone(db, *runs)
+    if any(_metadata(db, key).trashed or key == no_run.KEY for key in runs):
+        raise SelectionConflict("One of the two cannot be used.")
+    pair = Pair(secrets.token_hex(16), name, *runs, *names, together)
+    db.execute(
+        "INSERT INTO pairs VALUES (?,?,?,?,?,?,?,?)",
+        (pair.pair_id, name, *runs, *names, together, pair.revision),
+    )
+    db.execute("UPDATE runs SET name=? WHERE run_key IN (?,?)", (name, *runs))
+    return pair
+
+
+def _names(names) -> None:
+    if len(names) != 2:
+        raise SelectionError("A pair has two names.")
+    for name in names:
+        if name != "":
+            _label(name)
+
+
 def _discard_source(db, current_id, discard):
+    _alone(db, current_id, discard.target_id)
     source = _managed(db, current_id, discard.source_revision)
     target = _managed(db, discard.target_id, discard.target_revision)
     if target.kind != "prepared" or target.archived:
@@ -555,6 +654,12 @@ class RunSelection:
                 "CREATE TABLE IF NOT EXISTS trash (run_key TEXT PRIMARY KEY, trashed_at REAL, "
                 "deleting INTEGER NOT NULL, problem TEXT NOT NULL, found_due REAL)"
             )
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS pairs (pair_id TEXT PRIMARY KEY, name TEXT NOT NULL, "
+                "first TEXT NOT NULL UNIQUE, second TEXT NOT NULL UNIQUE, "
+                "first_name TEXT NOT NULL, second_name TEXT NOT NULL, "
+                "together INTEGER NOT NULL CHECK(together IN (0,1)), revision INTEGER NOT NULL)"
+            )
             if initialize_as is None and self._registered_text is not None:
                 self._mend(db)
             (initial_id,) = db.execute("SELECT run_id FROM choices WHERE version=1").fetchone()
@@ -601,7 +706,7 @@ class RunSelection:
                 now, _, profile, *_, raw = _inspect(folder, stopped=False, machine=self._machine)
                 if now == registered or now.rpartition(":")[0] != registered.rpartition(":")[0]:
                     continue
-                run_disks.disk_of(self._machine.root, folder)
+                run_disks.disk_of(self._machine.of(profile).root, folder)
                 if _only_resized(self._registered_text(kind, key, raw), raw, profile):
                     db.execute("UPDATE runs SET signature=? WHERE run_key=?", (now, key))
 
@@ -678,27 +783,52 @@ class RunSelection:
     ) -> RegisteredRun:
         """Host only, immediately after a successful preparation or branch operation."""
         _label(name, description)
-        folder = self._folder(run_id, kind)
+        draft = approval.get("approved_draft")
+        if draft is not None and (
+            kind != "prepared" or draft.values.two or run_id != _prepared_id(draft)
+        ):
+            raise SelectionConflict("The prepared draft has changed.")
         with self._connect() as db:
-            registration = _Registration(**approval)
-            draft = registration.approved_draft
-            if draft is not None and (kind != "prepared" or run_id != _prepared_id(draft)):
-                raise SelectionConflict("The prepared draft has changed.")
-            signature, archive, *_, raw = _inspect(
-                folder, stopped=True, registration=registration, machine=self._machine
-            )
-            if draft is None and kind == "prepared" and _POLICY_MARK.encode() in raw:
-                raise SelectionConflict("The tool restrictions were not approved.")
-            if (archive is not None) != (kind == "branch"):
-                raise SelectionUnavailable("The run does not match the registration.")
-            if not db.execute(
-                "INSERT OR IGNORE INTO runs (run_key,name,kind,signature,archive,description) "
-                "VALUES (?,?,?,?,?,?)",
-                (run_id, name, kind, signature, archive, description),
-            ).rowcount:
-                raise SelectionConflict("This run is already registered.")
+            folder = self._register(db, run_id, name, kind, description, approval)
         _place_for_copies(folder, name)
         return RegisteredRun(run_id, name, kind, description=description)
+
+    def _register(self, db, run_id, name, kind, description, approval) -> Path:
+        folder, registration = self._folder(run_id, kind), _Registration(**approval)
+        signature, archive, *_, raw = _inspect(
+            folder, stopped=True, registration=registration, machine=self._machine
+        )
+        approved = registration.approved_draft is not None
+        if not approved and kind == "prepared" and _POLICY_MARK.encode() in raw:
+            raise SelectionConflict("The tool restrictions were not approved.")
+        if (archive is not None) != (kind == "branch"):
+            raise SelectionUnavailable("The run does not match the registration.")
+        if not db.execute(
+            "INSERT OR IGNORE INTO runs (run_key,name,kind,signature,archive,description) "
+            "VALUES (?,?,?,?,?,?)",
+            (run_id, name, kind, signature, archive, description),
+        ).rowcount:
+            raise SelectionConflict("This run is already registered.")
+        return folder
+
+    def register_two(self, parent: Path, name: str, draft: RunDraft, approvals) -> Pair:
+        """Both runs that were prepared of this draft and the record of the two, or nothing.
+        `approvals`: for each, what `register` is given with it, but for the draft."""
+        description, two, keys = draft.values.description, draft.values.two, _prepared_ids(draft)
+        _label(name, description)
+        if not two or not self.matches_parent(parent, kind="prepared"):
+            raise SelectionConflict("The publication folder does not match.")
+        with self._connect() as db:
+            folders = [
+                self._register(
+                    db, key, name, "prepared", description, {**approval, "approved_draft": draft}
+                )
+                for key, approval in zip(keys, approvals, strict=True)
+            ]
+            pair = _put_pair(db, name, keys, two.names, two.together)
+        for folder in folders:
+            _place_for_copies(folder, name)
+        return pair
 
     def current(self) -> Selection:
         with self._connect(read=True) as db:
@@ -750,6 +880,7 @@ class RunSelection:
         if type(revision) is not int or not 1 <= revision < 2**53:
             raise SelectionError("Invalid run revision.")
         with self._connect() as db:
+            _alone(db, _key(run_id))
             if not db.execute(
                 "UPDATE runs SET name=?, description=?, revision=revision+1 "
                 "WHERE run_key=? AND revision=? AND trashed=0",
@@ -757,6 +888,85 @@ class RunSelection:
             ).rowcount:
                 raise SelectionConflict("The run has changed or is missing.")
             return _metadata(db, run_id)
+
+    def make_pair(
+        self, name: str, first: str, second: str, *, names=("", ""), together: bool = True
+    ) -> Pair:
+        """Host only, and only for two runs that were just made for this."""
+        _label(name)
+        with self._connect() as db:
+            return _put_pair(db, name, (first, second), names, together)
+
+    def pair_of(self, run_id: str) -> Pair | None:
+        """The pair that this run is one of, if it is."""
+        with self._connect(read=True) as db:
+            return _pair_of(db, _key(run_id))
+
+    def pairs(self) -> list[Pair]:
+        with self._connect(read=True) as db:
+            return _pairs(db)
+
+    def edit_pair(
+        self,
+        pair_id: str,
+        revision: int,
+        *,
+        name: str | None = None,
+        description: str | None = None,
+        names: tuple[str, str] | None = None,
+        together: bool | None = None,
+    ) -> Pair:
+        """What is given is changed, the rest stays. Both runs carry the name and the note."""
+        with self._connect() as db:
+            pair = _known_pair(db, pair_id, revision)
+            runs = [_metadata(db, key) for key in pair.runs]
+            if any(run.trashed for run in runs):
+                raise SelectionConflict("The two are in the trash.")
+            name = pair.name if name is None else name
+            description = runs[0].description if description is None else description
+            names = (pair.first_name, pair.second_name) if names is None else tuple(names)
+            together = pair.together if together is None else together
+            _label(name, description)
+            _names(names)
+            if type(together) is not bool:
+                raise SelectionError("Invalid choice.")
+            db.execute(
+                "UPDATE pairs SET name=?, first_name=?, second_name=?, together=?, "
+                "revision=revision+1 WHERE pair_id=?",
+                (name, *names, together, pair_id),
+            )
+            db.execute(
+                "UPDATE runs SET name=?, description=?, revision=revision+1 WHERE run_key IN (?,?)",
+                (name, description, *pair.runs),
+            )
+            return _pair_of(db, pair.first)
+
+    def move_pair(self, pair_id: str, revision: int, trashed: bool, *, authorize) -> None:
+        """Both into the trash or out of it, as `move` does it with one run."""
+        with self._connect() as db:
+            for row in self._both(db, pair_id, revision, authorize, trashed=not trashed):
+                _move(db, row)
+
+    def begin_pair_deletion(self, pair_id: str, revision: int, *, authorize) -> None:
+        """From here on both are deleted for good, as `begin_deletion` says it of one run."""
+        with self._connect() as db:
+            for row in self._both(db, pair_id, revision, authorize):
+                self._to_delete(db, row)
+
+    def _both(self, db, pair_id, revision, authorize, *, trashed=None) -> list[RegisteredRun]:
+        """The two, if they may be moved now. Both are looked at before anything is written."""
+        pair = _known_pair(db, pair_id, revision)
+        if _current(db).run_id in pair.runs:
+            raise SelectionConflict("The open run cannot be moved to the trash.")
+        rows = [_metadata(db, key) for key in pair.runs]
+        for row in rows:
+            stands = row.trashed if trashed is None else trashed
+            _managed(db, row.run_id, row.revision, trashed=stands)
+            _not_deleting(db, row.run_id)
+        if authorize() is not True:
+            raise SelectionConflict("The run or authorization has changed.")
+        db.execute("UPDATE pairs SET revision=revision+1 WHERE pair_id=?", (pair_id,))
+        return rows
 
     def list_runs(
         self, *, before: str | None = None, limit: int = 25, trashed: bool = False
@@ -795,7 +1005,8 @@ class RunSelection:
             db.execute("DELETE FROM settings_saves WHERE run_key=?", (key,))
         if "strata_config" in profile:
             _strata_digest(Path(profile["strata_config"]), profile["strata_sha256"])
-        if key == current and pinned is None and archive is not None:
+        begins = pinned is None and archive is not None
+        if begins and (key == current or _pair_of(db, key)):  # (one of two begins without a look)
             if pin:
                 db.execute("UPDATE runs SET archive=? WHERE run_key=?", (archive, key))
         elif archive != pinned:
@@ -809,12 +1020,14 @@ class RunSelection:
             query = _RUN + " WHERE r.run_key!=? ORDER BY r.rowid DESC"
             rows = db.execute(query, (no_run.KEY,)).fetchall()
             left = {key: rest for key, *rest in db.execute("SELECT * FROM trash")}
+            pairs = {key: pair for pair in _pairs(db) for key in pair.runs}
         found = []
         for row in rows:
             run = _registered(row, current)
             since, deleting, problem, _ = left.get(run.run_id, (None, 0, "", None))
             folder = self._place_of(run.run_id, run.kind)
-            found.append(Listed(run, folder, since, bool(deleting), problem))
+            pair = pairs.get(run.run_id)
+            found.append(Listed(run, folder, since, bool(deleting), problem, pair))
         return found
 
     def changed(self, run_id: str) -> str:
@@ -836,6 +1049,7 @@ class RunSelection:
         with self._connect() as db:
             if _current(db).run_id == _key(run_id):
                 raise SelectionConflict("The open run cannot be moved to the trash.")
+            _alone(db, run_id)
             row = _managed(db, run_id, revision, trashed=not trashed, first=self._application)
             _not_deleting(db, run_id)
             if authorize() is not True:
@@ -843,28 +1057,34 @@ class RunSelection:
             _move(db, row)
 
     def overdue(self, now: float) -> set[str]:
-        """One look at the trash (trash.py): the runs that are to be deleted now."""
+        """One look at the trash (trash.py): the runs that are to be deleted now. Of two that
+        belong together both or none."""
         with self._connect() as db:
-            return set(overdue(db, "trash", "run_key", now))
+            due = set(overdue(db, "trash", "run_key", now))
+            return due - {key for p in _pairs(db) if not due.issuperset(p.runs) for key in p.runs}
 
     def begin_deletion(self, run_id: str, revision: int, *, authorize) -> None:
         """From here on it is deleted for good (run_removal). Never the run that is open."""
         with self._connect() as db:
             if _current(db).run_id == _key(run_id):
                 raise SelectionConflict("The open run cannot be deleted.")
+            _alone(db, run_id)
             row = _metadata(db, run_id)
             _managed(db, run_id, revision, trashed=row.trashed, first=self._application)
             _not_deleting(db, run_id)
             if authorize() is not True:
                 raise SelectionConflict("The run or authorization has changed.")
-            if not row.trashed:
-                _move(db, row)
+            self._to_delete(db, row)
 
-            db.execute(
-                "INSERT INTO trash VALUES (?,NULL,1,'',NULL) "
-                "ON CONFLICT(run_key) DO UPDATE SET deleting=1, problem=''",
-                (run_id,),
-            )
+    @staticmethod
+    def _to_delete(db, row) -> None:
+        if not row.trashed:
+            _move(db, row)
+        db.execute(
+            "INSERT INTO trash VALUES (?,NULL,1,'',NULL) "
+            "ON CONFLICT(run_key) DO UPDATE SET deleting=1, problem=''",
+            (row.run_id,),
+        )
 
     def deletion_problem(self, run_id: str, words: str) -> None:
         with self._connect() as db:
@@ -873,7 +1093,8 @@ class RunSelection:
             )
 
     def forget(self, run_id: str) -> None:
-        """The last step of a deletion: nothing of the run is left."""
+        """The last step of a deletion: nothing of the run is left. The other one of a pair is being
+        deleted as well, and goes on by itself."""
         with self._connect() as db:
             _key(run_id)
             if not db.execute(
@@ -882,6 +1103,7 @@ class RunSelection:
                 raise SelectionConflict("This run is not being deleted.")
             for table in ("trash", "settings_saves", "runs"):
                 db.execute(f"DELETE FROM {table} WHERE run_key=?", (run_id,))
+            db.execute("DELETE FROM pairs WHERE ? IN (first, second)", (run_id,))
 
     def folders(self) -> dict[str, tuple[str, Path]]:
         """Every registered run by its ID, also one in Trash: its name, and where it lies. Host
@@ -932,6 +1154,9 @@ class RunSelection:
                     raise SelectionIncompatible(
                         "The selected model profile is unavailable."
                     ) from None
+            pair = _pair_of(db, run_id)
+            if pair and not any_model:  # (a draft of the old editor is for one)
+                raise SelectionIncompatible("Copy this run in Run Management.")
             pause = profile.get("max_sleep_seconds", Settings.max_sleep_seconds)
             options = _options(original, profile)
             policy = _policy(original, profile)
@@ -950,6 +1175,7 @@ class RunSelection:
                         context_hidden=profile.get("context_size_hidden", False),
                         end_early=profile.get("voluntary_handover", False),
                         internet=profile.get("world") != "vm" or internet_switch.stands(folder),
+                        two=pair and Two(pair.first_name, pair.second_name, pair.together),
                     ),
                     raw,
                     binding,
@@ -1017,6 +1243,7 @@ class RunSelection:
         with self._connect() as db:
             current_id, version = current
             _check_choice(db, current_id, version, key)
+            _alone(db, key)
             row = _managed(db, key, revision, trashed=not trashed, first=self._application)
             _not_deleting(db, key)
 
@@ -1062,7 +1289,8 @@ class RunSelection:
         authorize,
         before_commit=None,
     ) -> Selection:
-        """Host authorization attests both stops and the exact source recovery checkpoint.
+        """Host authorization attests the exact source recovery checkpoint of a stopped run. One
+        that works is only not shown any more, or shown from now on: GOES_ON for the source.
 
         Return the verified checkpoint ID, or True only for a clean unstarted source. A run with a
         machine keeps its own disk (run_disks): the stopped run is its own saved state, OWN_DISK.
@@ -1075,21 +1303,28 @@ class RunSelection:
         with self._connect(before_commit=before_commit) as db:
             _check_choice(db, current_id, version, target_id)
             dropping = _discard_source(db, current_id, discard) if discard else None
-            source = self._resolve(db, current_id, current_id, stopped=True)
-            target = self._resolve(db, target_id, current_id, stopped=True)
-            marks = _marks(source[0]), _marks(target[0])
+
+            def look(key):
+                found = self._resolve(db, key, current_id, stopped=False)
+                works = not dropping and _works(found[0])
+                if not works:
+                    found = self._resolve(db, key, current_id, stopped=True)
+                return found, works, None if works else _marks(found[0])
+
+            seen = look(current_id), look(target_id)
+            (source, works, _), (target, _, _) = seen
             proof = authorize(source[0], target[0])
-            if (source[1] is None and proof is True) or (
+            if works:
+                if proof is not GOES_ON:
+                    raise SelectionConflict("A selected run is active.")
+                proof = None
+            elif (source[1] is None and proof is True) or (
                 source[2].get("world") == "vm" and proof is OWN_DISK
             ):
                 proof = None
             elif source[1] is None or type(proof) is not str or not _KEY.fullmatch(proof):
                 raise SelectionUnavailable("Stopped runs and a verified recovery are required.")
-            if (
-                source != self._resolve(db, current_id, current_id, stopped=True)
-                or target != self._resolve(db, target_id, current_id, stopped=True)
-                or marks != (_marks(source[0]), _marks(target[0]))
-            ):
+            if seen != (look(current_id), look(target_id)):
                 raise SelectionConflict("A selected archive has changed.")
             db.execute(
                 "INSERT INTO choices VALUES (?,?,?,?)", (version + 1, target_id, current_id, proof)

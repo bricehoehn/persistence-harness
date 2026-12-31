@@ -12,6 +12,7 @@ viewer or a resume of the run, and another one for a folder made or begun anew.
 """
 
 import hashlib
+import re
 
 from .transition import PROGRESS, STOPS
 
@@ -20,6 +21,7 @@ START_HEADER = "X-Window-Start"
 NAME_HEADER = "X-Window-Name"
 FIELD = "for_run"
 PARAMETER = "run"
+_NUMBER = re.compile("[0-9a-f]{32}")
 READS = frozenset(
     (
         "/api/poll",
@@ -44,6 +46,12 @@ UNKNOWN = "The run could not be confirmed. Nothing was changed."
 
 def _digest(*parts) -> str:
     return hashlib.sha256("\0".join(map(str, parts)).encode("utf-8")).hexdigest()[:16]
+
+
+def is_number(named) -> bool:
+    """Whether this names a run by its number in the list of runs. Only the page of two connected
+    runs does that, and then says in FIELD, for a read too, which run it was loaded with."""
+    return bool(named) and len(named) == 1 and type(named[0]) is str and bool(_NUMBER.fullmatch(named[0]))
 
 
 def bound_read(path: str) -> bool:

@@ -6,12 +6,12 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
 from typing import Optional
 
 from . import archive as A
-from . import mailbox, model_takeup, wake
+from . import mailbox, model_takeup, peer_messages, wake
 from .actions import END_FIRST, END_FIRST_LAST, NOT_RUN_STOPPED, PAUSE_DEFERRED, PICTURE
 from .control import write_alert
 from .guard import ReplyWatcher, count_clause, stop_note, thinking_note
@@ -164,7 +164,7 @@ class Replies:
 
         return messages, tools, used, recap, view
 
-    def _prepare_turn(self, ctx):
+    def _prepare_turn(self, ctx, turn):
         if self.stopping.is_set():
             raise StopRequested()
         if done := model_takeup.before_request(self, ctx):
@@ -179,6 +179,20 @@ class Replies:
                 if model_takeup.given_up(self, at_once=True):
                     return "unavailable"
                 return self._unavailable(NOT_STARTED, failure)
+        # Queue before reading the clock, mail and token budget. Never hold a database
+        # transaction while waiting for the other member to finish a generation.
+        waited = False
+        if self.s.together is False:
+            from . import shared_engine
+
+            try:
+                waited = turn.enter_context(shared_engine.reply_turn(
+                    self.s, self._no_new_reply, lambda: self.live.state("waiting", reply_turn=True)
+                ))
+            except shared_engine.Unclear as error:
+                return self._unavailable(NO_ANSWER, str(error))
+            if waited:
+                self.live.state("processing")
         with self.store.tx():
 
 
@@ -199,7 +213,9 @@ class Replies:
                 extra,
                 replaced=OUTAGE_NOTE,
                 replaced_text=told if isinstance(told, str) else None,
-                message=self._message_first(ctx),
+                message=self._message_first(ctx)
+                or self._peer_first(ctx)
+                or (waited and self._takes_messages(ctx)),
             )
             if extra:
                 self.store.set("outage_told", extra[0])
@@ -243,7 +259,7 @@ class Replies:
             thinking_tokens = max(room - self._entry_tokens(), room // 4)
         return room, thinking_tokens, reach
 
-    def _send_turn(self, ctx, system, messages, tools, budget):
+    def _send_turn(self, ctx, system, messages, tools, budget, turn):
         used, view, room, thinking_tokens, reach = budget
         if self._no_new_reply():
 
@@ -269,7 +285,8 @@ class Replies:
 
             self.model_state.asking()
         try:
-            with self._under_way("reply"):
+            # Release before any retry delay, including after a failed stream.
+            with turn.pop_all(), self._under_way("reply"):
                 if self._no_new_reply():
 
 
@@ -357,7 +374,11 @@ class Replies:
         return {"input_tokens": used, "context": ctx, **({"tool_choice": "none"} if last else {})}
 
     def _call_model(self, ctx: int) -> str:
-        waiting = self._prepare_turn(ctx)
+        with ExitStack() as turn:
+            return self._ask_on_turn(ctx, turn)
+
+    def _ask_on_turn(self, ctx, turn):
+        waiting = self._prepare_turn(ctx, turn)
         if waiting:
             return waiting
         system = self._request_system(ctx)
@@ -377,6 +398,7 @@ class Replies:
         except NeedsOwner as e:
             return self._owner_needed(e)
         except ModelUnavailable as e:
+            turn.close()
             if self.control.pc_in_use():
                 return self._stopped_for_pc()
             return self._unavailable(NO_ANSWER, str(e))
@@ -386,7 +408,7 @@ class Replies:
             return allowance
         room, thinking_tokens, reach = allowance
         return self._send_turn(
-            ctx, system, messages, tools, (used, view, room, thinking_tokens, reach)
+            ctx, system, messages, tools, (used, view, room, thinking_tokens, reach), turn
         )
 
     def _stopped_for_pc(self) -> str:
@@ -457,6 +479,7 @@ class Replies:
             self._begun = True
             with suppress(sqlite3.Error):
                 mailbox.note_reply_begun(self.store)
+                peer_messages.reply_begun(self.store)
         return Verdict(FOR_MESSAGE) if self._may_cut and self._sent_now() else None
 
     def _cut_for_message(
@@ -502,25 +525,39 @@ class Replies:
                 used = self._request_tokens(ctx, system, messages, self._last_tools(ctx))
         if not recap:
             return messages, used, None
-        view = _FinalView()
-        if len(messages) > 1:
-
-
-            ends = {
-                b["id"]
-                for b in messages[-2]["content"]
-                if b["type"] == "tool_use" and b["name"] == END
-            }
-            for block in messages[-1]["content"]:
-                if block.get("tool_use_id") in ends and block.get("content") == self._end_first():
-                    view.corrected = block["tool_use_id"]
-                    block["content"] = self._end_first(last=True)
-                    used = self._request_tokens(ctx, system, messages, self._last_tools(ctx))
-                    break
+        view = _FinalView(corrected=self._correct_first_end(messages))
+        if view.corrected:
+            used = self._request_tokens(ctx, system, messages, self._last_tools(ctx))
         messages, used = self._reserve_last_reply(ctx, system, messages, used, view)
         if self.s.alarm_item_fallback and used > self._final_input_limit():
             messages, used = self._fit_alarm_wakes(ctx, system, messages, used, view)
         return messages, used, view
+
+    def _correct_first_end(self, messages: list) -> str | None:
+        """The answer to a first end call in the last message says that no second can follow."""
+        if len(messages) < 2:
+            return None
+        ends = {
+            b["id"] for b in messages[-2]["content"] if b["type"] == "tool_use" and b["name"] == END
+        }
+        for block in messages[-1]["content"]:
+            if block.get("tool_use_id") in ends and block.get("content") == self._end_first():
+                block["content"] = self._end_first(last=True)
+                return block["tool_use_id"]
+        return None
+
+    def _as_first_asked(self, ctx: int, seqs: list[int], messages: list) -> None:
+        """Asked once more for its text to keep, the model sees what came before as in the request
+        that asked first (_settling)."""
+        self._correct_first_end(messages[:-2])
+        view = self.store.get(f"compact_view:{ctx}")
+        if not view:
+            return
+        sent = self.archive.get(view).meta
+        at = seqs.index(sent["seq"])
+        messages[at]["content"] = sent["content"]
+        call = messages[at - 1]
+        call["content"] = [b for b in call["content"] if b.get("id") not in sent["omitted"]]
 
     def _final_input_limit(self) -> int:
         return self.s.context_tokens - self.s.context_safety_tokens - self.s.handover_reserve_tokens
@@ -1041,6 +1078,7 @@ class Replies:
             self.usage.finish(call_id, usage, seconds=reply.seconds, stamp_id=stamp_id)
             self.health.note_reply(usage)
             mailbox.note_reply_begun(self.store)
+            peer_messages.reply_begun(self.store)
             self.store.set("last_reply_ts", self.clock())
             self.store.set("rejected_streak", 0)
             first_item = self.archive.last_id() + 1

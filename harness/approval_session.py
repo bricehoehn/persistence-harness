@@ -9,6 +9,7 @@ import re
 import secrets
 import threading
 from contextlib import ExitStack, suppress
+from dataclasses import replace
 from pathlib import Path
 
 from .approvals import ApprovalChannel
@@ -140,10 +141,22 @@ class ApprovalSession:
         server = self._server
         if not self.is_bound_to(server) or not eligible(server.life.s):
             return None
-        registry = self._host.registry_for(server)
+        opened = server.shown
+        registry = self._host.registry_for(opened)
         if registry is None or registry._path.parent != self._root:
             return None
-        return registry.current_run(server.life.folder)[0]
+        choice = registry.current_run(opened.life.folder)[0]
+        if opened is server:
+            return choice
+        # The other one of a pair (ui/beside.py), for as long as it is that of the open run.
+        pair = registry.pair_of(choice.run_id)
+        if (
+            not pair
+            or pair.other(choice.run_id) != server.run_id
+            or registry.resolve(server.run_id) != server.life.folder
+        ):
+            return None
+        return replace(choice, run_id=server.run_id)
 
     def _active(self):
         return self._process is not None and self._process.poll() is None

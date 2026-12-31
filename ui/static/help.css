@@ -10,6 +10,7 @@
 .help img { display: block; max-width: 100%; height: auto; margin: 8px 0; border: 1px solid var(--line); border-radius: 8px; }
 .help table { width: 100%; border-collapse: collapse; margin-bottom: 12px; }
 .help th, .help td { text-align: left; vertical-align: top; padding: 6px 8px 6px 0; border-bottom: 1px solid var(--line); }
+.help :is(th, td):not(:last-child) { overflow-wrap: break-word; }
 .help code { font-family: var(--mono); font-size: .92em; }
 .help a { color: var(--accent); }
 .help button { white-space: normal; text-align: left; }

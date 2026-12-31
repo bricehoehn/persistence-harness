@@ -44,13 +44,16 @@ const whereTo = (name) => (!S.elsewhere ? "" : name !== S.info.name
 // Start asks only after an emergency stop. A stop says what it does, calmly; only the emergency stop is red.
 const POWER = {
   start: {
-    what: () => "An emergency stop is in effect. Start ends it for this run" + (S.info.world === "vm" ? ": its computer and its internet come back, and it goes on." : ", and it goes on."),
+    what: (both = false) => {
+      const [run, its, go] = both ? ["both", "their computers and their", "they go"] : ["this run", "its computer and its", "it goes"];
+      return `An emergency stop is in effect. Start ends it for ${run}${S.info.world === "vm" ? `: ${its} internet come back` : ""}, and ${go} on.`;
+    },
     yes: "Start", path: "/api/power/start",
   },
   stop: {
     what: () => {
       const name = stopTarget() || S.info.name, computer = S.elsewhere || S.info.world === "vm";
-      return `Stop ${name}? The reply being written may end first, for at most ${stopWaits()}. Then everything is saved` +
+      return `Stop ${name === S.info.name ? its() : name}? The reply being written may end first, for at most ${stopWaits()}. Then everything is saved` +
         (computer ? " and its computer is shut down. What stands unsaved in a program there is lost." : ".") + ` You can go on later with Start.${whereTo(name)}`;
     },
     yes: "Stop", path: "/api/power/stop",
@@ -85,19 +88,27 @@ function showPower(st) {
   if (live && !st.running && $("power-start").hidden !== false) S.startShown = performance.now();
   $("power-start").hidden = !live || !!st.running || noRun();
   $("power-start").disabled = !live || st.running || st.state === "starting" || busy || changing;
-  $("power-start").title = p.emergency && !st.running ? "Ends the emergency stop and starts this run" : `Starts ${S.info.name}`;
+  $("power-start").title = p.emergency && !st.running ? "Ends the emergency stop and starts this run" : `Starts ${its()}`;
   $("pc-continue").hidden = !held;
   syncPcButton(st);
   $("power-stop").hidden = !live || !st.running;
   $("power-stop").disabled = !live || !st.running;
   $("power-stop").title = under ? "It is stopping" : "";
   $("power-emergency").disabled = !live;
+  Halves.power();
+}
+// What follows from Watch only.
+function observed() {
+  if (S.status) showPower(S.status);
+  if (!observationBlocked() && $("sent-line").textContent.startsWith(NOT_SENT)) setText("sent-line", "");
+  messageChanged();
 }
 
 // Keep diagnostic text in this page only. Progress updates replace the same entry.
 function setPowerLine(request, problem, summary) {
   if (S.powerRequest === request && $("power-summary").textContent === summary) return;
   S.powerRequest = request;
+  if (Half.whose) $("power-said").dataset.whose = request.kind === "emergency" ? "" : Half.label;
   setText("power-summary", summary);
   // (what goes as asked is seen at the button and under the name, but a stop of another run is seen nowhere here)
   $("power-said").hidden = !summary || !(problem || request.calm || (request.other && request.done && request.kind !== "start"));
@@ -285,7 +296,6 @@ function offerModel() {
 
 // A stop that got no answer at all, as from a tab the viewer has left: said as not confirmed, with what
 // still works. The request may have arrived all the same.
-const unanswered = (error) => error.name === "TypeError" || error.message === NO_ANSWER;
 function stopUnanswered(name, error) {
   const moved = S.left || !!Moved.trouble(error);
   return `${name} NOT confirmed: no answer to this page. `

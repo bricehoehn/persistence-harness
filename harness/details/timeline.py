@@ -53,7 +53,8 @@ _ENDED_RUN = (ENDED_RECORD, "the running was ended here: end was called")
 _ENDED = re.compile(r"context [0-9]+ (?:was ended|ended with|could not be run)")
 _STARTED = "harness started"
 _EVENTS = (
-    f"(kind IN ('{A.SYSTEM}', '{A.MAIL_IN}', '{A.MAIL_OUT}', '{A.JOURNAL}', '{A.NOTE_EDIT}') "
+    f"(kind IN ('{A.SYSTEM}', '{A.MAIL_IN}', '{A.MAIL_OUT}', '{A.JOURNAL}', '{A.NOTE_EDIT}', "
+    f"'{A.PEER_IN}', '{A.PEER_OUT}') "
     f"OR kind='{A.WAKE}' AND instr(meta, '\"opening\"') "
     f"OR kind='{A.OBSERVATION}' AND instr(meta, '\"is_error\": true'))"
 )
@@ -181,6 +182,10 @@ def _event(row: sqlite3.Row) -> dict[str, Any] | None:
         via = str(meta.get("via"))
         outside = via in OUTSIDE_NOTE_CHANGES or via.startswith("owner-restore:")
         return {"type": "notes", "via": via, "from_outside": outside}
+    if kind in (A.PEER_IN, A.PEER_OUT):
+        came = kind == A.PEER_IN
+        what = "from_other_model" if came else "to_other_model"
+        return {"type": "message", "what": what, "from_outside": came}
     to_model = kind == A.MAIL_IN
     return {
         "type": "message",

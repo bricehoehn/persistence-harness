@@ -1,6 +1,8 @@
 """What the head of a GGUF model file says about a context: how large the model was made for, and
-what each token of one takes in memory. Only looks, and reads no further than it has to."""
+what each token of one takes in memory. A .basalt file has the same figures in its
+description. Only looks, and reads no further than it has to."""
 
+import json
 import mmap
 import struct
 from dataclasses import dataclass
@@ -10,6 +12,7 @@ from pathlib import Path
 _PLAIN = {0: "B", 1: "b", 2: "H", 3: "h", 4: "I", 5: "i", 6: "f", 7: "?", 10: "Q", 11: "q", 12: "d"}
 _TEXT, _LIST = 8, 9
 _MOST_VALUES = 100_000
+_MOST_PARTS, _MOST_WORDS = 511, 64 << 20
 _WORDS = "tokenizer."
 
 
@@ -67,10 +70,29 @@ class Reader:
         return None
 
 
+def _described(data) -> Head:
+    """Of a .basalt file: a table of parts, one of them its description. `sizes`: the bytes of each."""
+    (count,) = struct.unpack_from("<I", data, 12)
+    parts = {}
+    for at in range(64, 64 + 128 * min(count, _MOST_PARTS), 128):
+        name = data[at : at + 64].rstrip(b"\0").decode("ascii")
+        parts[name] = struct.unpack_from("<QQ", data, at + 64)
+    start, size = parts["meta"]
+    if size > _MOST_WORDS:
+        raise ValueError
+    said = json.loads(data[start : start + size])
+    said = said.get("gguf_kv") if isinstance(said, dict) else None
+    if not isinstance(said, dict):
+        raise ValueError
+    return Head(said, {name: size for name, (_start, size) in parts.items()})
+
+
 @lru_cache(maxsize=256)
 def _head(path: Path, _stamp: tuple) -> Head:
     values = {}
     with path.open("rb") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as data:
+        if data[:8] == b"BASALTMF":
+            return _described(data)
         if data[:4] != b"GGUF":
             raise ValueError
         read = Reader(data)

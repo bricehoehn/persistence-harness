@@ -118,9 +118,17 @@ class LlamaServer:
         self._log_start = 0
         self.record_path = settings.data_dir / RECORD_FILE
 
+    @property
+    def log_path(self) -> Path:
+        return self.s.server_log_path
+
     def command(self) -> list[str]:
         """The command line, built from the settings. It never holds the key."""
         s = self.s
+        if s.together is not None:
+            raise ServerFailed(
+                "This engine reserves one private slot. For two runs use a shared local server."
+            )
         clash = sorted({a.split("=")[0] for a in s.server_args} & OWN_FLAGS)
         if clash:
             raise ServerFailed(f"server_args must not contain {', '.join(clash)}: "
@@ -409,11 +417,18 @@ class LlamaServer:
         server at the port is left alone, and the start is refused."""
         if self.running():
             return
-        cmd = self.command()
-        label = "Strata" if self.s.strata_config else self.label
+        self._until_ready(self._launch())
+
+    @property
+    def _label(self) -> str:
+        return "Strata" if self.s.strata_config else self.label
+
+    def _launch(self) -> subprocess.Popen:
+        """The program, started and recorded. It is not ready yet."""
+        cmd, label = self.command(), self._label
         cwd = self.lora()[1]
         self.check_port()
-        log_path = self.s.server_log_path
+        log_path = self.log_path
         log_path.parent.mkdir(parents=True, exist_ok=True)
         if self.s.save_model_state:
             from .model_state import state_dir
@@ -461,6 +476,10 @@ class LlamaServer:
             if self._proc is not proc:
                 raise ServerFailed(f"{label} was stopped while it was starting")
             self._write_record(proc.pid)
+        return proc
+
+    def _until_ready(self, proc: subprocess.Popen) -> None:
+        label = self._label
         deadline = time.monotonic() + self.start_seconds()
         while self._health() != 200:
             if self._proc is not proc:
@@ -548,8 +567,9 @@ class LlamaServer:
             _kill(proc)
             if proc.stdin is not None:
                 proc.stdin.close()
+        self._forget(proc)
 
-
+    def _forget(self, proc: subprocess.Popen) -> None:
         with self._record_lock:
             with self._process_lock:
                 if self._winding is proc:
@@ -619,15 +639,15 @@ class LlamaServer:
     def _tail(self) -> str:
         """The end of what the server wrote since this start."""
         try:
-            with open(self.s.server_log_path, "rb") as f:
+            with open(self.log_path, "rb") as f:
                 f.seek(self._log_start)
                 text = f.read().decode("utf-8", "replace")
         except OSError:
             return ""
         lines = text.strip().splitlines()[-LOG_TAIL_LINES:]
         if not lines:
-            return f" It wrote nothing to {self.s.server_log_path}."
-        return f" The end of its log ({self.s.server_log_path}):\n" + "\n".join(lines)
+            return f" It wrote nothing to {self.log_path}."
+        return f" The end of its log ({self.log_path}):\n" + "\n".join(lines)
 
 
 def _listening_pid(port: int) -> Optional[int]:

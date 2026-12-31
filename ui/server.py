@@ -98,7 +98,7 @@ from . import (
 from .life import Life, WindowError
 from .screen import ScreenUnavailable
 from .text import to_json
-from .transition import STOP_MODEL, Transition
+from .transition import EMERGENCY, STOP_MODEL, Transition
 
 HOST = "127.0.0.1"
 DEFAULT_PORT = 8770
@@ -106,6 +106,7 @@ STATIC = Path(__file__).resolve().parent / "static"
 STATIC_FILES = {
     **{f"{name}.js": "text/javascript; charset=utf-8" for name in access.PAGE_SCRIPTS},
     "whole.js": "text/javascript; charset=utf-8",
+    "second.js": "text/javascript; charset=utf-8",
     "theme.js": "text/javascript; charset=utf-8",
     "change.js": "text/javascript; charset=utf-8",
     "connection.js": "text/javascript; charset=utf-8",
@@ -121,6 +122,20 @@ STATIC_FILES = {
     "icon-512.png": "image/png",
     "icon-maskable.png": "image/png",
 }
+# The files of the Live view, in their order: second.js holds them once more, for the other of two models.
+LIVE_SCRIPTS = (
+    "base", "change", "stream", "steps", "marks", "writing", "state", "screen", "messages", "composer", "files", "commands",
+    "power", "history", "health", "statistics", "storage", "automation", "checkpoints", "microphone", "reload", "app",
+)
+LIVE_SCRIPTS_HERE = "// [[the files of the Live view]]"
+
+
+def second_script() -> str:
+    """second.js as the page gets it."""
+    text = {name: (STATIC / f"{name}.js").read_text(encoding="utf-8") for name in ("second", *LIVE_SCRIPTS)}
+    return text["second"].replace(LIVE_SCRIPTS_HERE, "\n".join(text[name] for name in LIVE_SCRIPTS))
+
+
 LIVE_HOLD_MAX = 60
 LIVE_LOOK = 0.03
 LIVE_IDLE_LOOK = 0.15
@@ -338,6 +353,10 @@ class WindowServer(ThreadingHTTPServer):
     machine: machine.Machine | None = None
     runs: runs.Runs | None = None
     _checkpoints: tuple[checkpoints.CheckpointView, Callable[[Handler], bool], Path] | None = None
+    # The host's, for a run that belongs to a pair: `members`(run id, path) gives the server that
+    # answers for it, or None, and `beside` is that of the other one (ui/beside.py).
+    members: Callable[[str, str], WindowServer | None] | None = None
+    beside: WindowServer | None = None
 
     def __init__(
         self,
@@ -396,6 +415,15 @@ class WindowServer(ThreadingHTTPServer):
     @property
     def life(self) -> Life:
         return self._life
+
+    @property
+    def shown(self) -> WindowServer:
+        """The server of the open run: this one, except for the other one of a pair."""
+        return self
+
+    def showing(self, folder: Path) -> WindowServer | None:
+        """What answers for the run of this folder here: the open one or the other one of its pair."""
+        return next((x for x in (self, self.beside) if x and x.life.folder == folder), None)
 
     def handover_to(self, replacement, commit, *, owner=None, timeout=5.0) -> bool | None:
         """Host only. Supply an already listening staged viewer with its own key.
@@ -925,6 +953,17 @@ class Handler(BaseHTTPRequestHandler):
             self._refuse(*refused)
         return bool(refused)
 
+    def _of_run(self, path: str, named: str) -> bool:
+        """The rest of this request is about the run it names, by its number in the list: the open
+        one or the other one of its pair, looked up anew each time. Else it is answered here."""
+        members = self.server.members
+        found = members(named, path) if members and self._known and not self._view else None
+        if found is None:
+            self._refuse(409, identity.OTHER_RUN)
+            return False
+        self.server = found
+        return True
+
     def _note_action(self, path: str) -> None:
         """After the answer is out, so nothing waits for it."""
         what = access.ACTIONS.get(path)
@@ -985,10 +1024,13 @@ class Handler(BaseHTTPRequestHandler):
 
 
     def do_GET(self) -> None:
+        opened = self.server
         try:
             self._get()
         except HungUp:
             self.close_connection = True
+        finally:
+            self.server = opened
 
     def _get(self) -> None:
         self._known = False
@@ -1025,6 +1067,14 @@ class Handler(BaseHTTPRequestHandler):
         if not self._let_in(url.path):
             return None
         try:
+            if identity.is_number(q.get(identity.PARAMETER)):
+                if not self._of_run(url.path, *q.pop(identity.PARAMETER)):
+                    return None
+                q[identity.PARAMETER] = q.pop(identity.FIELD, [""])
+                if not identity.bound_read(url.path):
+                    del q[identity.PARAMETER]
+            elif not identity.bound_read(url.path) and identity.PARAMETER in parse_qs(url.query, True):
+                return self._refuse(409, identity.OTHER_RUN)
             if not identity.bound_read(url.path) or not self._read_refused(q):
                 self._get_page(url.path, q)
         except Exception as e:
@@ -1172,6 +1222,9 @@ class Handler(BaseHTTPRequestHandler):
                 session = self._approval_session()
                 if session and (pending := self._pending_approval(session, choices)):
                     result["approval_pending"] = pending.request_id
+            found = self.server.runs
+            if found and found.starting.working and self.server.owner_run(self):
+                result = {**result, "start_goes_on": True}
         if path == "/api/life":
             drafts = self.server.draft_store(self)
             library = self.server.prompt_library(self)
@@ -1199,6 +1252,7 @@ class Handler(BaseHTTPRequestHandler):
             }
             if choices is not None and (app := application.of(self.server.life)):
                 result["app"] = app.info(self.server.life)
+                result["pair"] = choices.pair_of(self.server.shown)
             if application.of(self.server.life):
                 result["help"] = True
             if device := self._from_afar():
@@ -1445,7 +1499,7 @@ class Handler(BaseHTTPRequestHandler):
         def needed(key: str) -> bool:
             try:
                 if choices := server.run_choices(self):
-                    return choices.needs(server, key)
+                    return choices.needs(server.shown, key)
                 if server._needed:
                     return server._needed(key)
             except Exception:
@@ -1780,7 +1834,7 @@ class Handler(BaseHTTPRequestHandler):
     def _static(self, name: str) -> None:
         if name not in STATIC_FILES:
             return self._refuse(404, "there is nothing here")
-        body = (STATIC / name).read_bytes()
+        body = second_script().encode("utf-8") if name == "second.js" else (STATIC / name).read_bytes()
         if name.endswith(".webmanifest"):
             body = _named(body.decode("utf-8"), lambda value: json.dumps(value)[1:-1]).encode("utf-8")
         self._send(200, body, STATIC_FILES[name])
@@ -1894,11 +1948,14 @@ class Handler(BaseHTTPRequestHandler):
         sizes = self.headers.get_all("Content-Length") or ["0"]
         known = len(sizes) == 1 and sizes[0].isdecimal() and "Transfer-Encoding" not in self.headers
         self._unread = int(sizes[0]) if known else None
+        opened = self.server
         try:
             answer()
             self._drop_body()
         except HungUp:
             self.close_connection = True
+        finally:
+            self.server = opened
 
     def _drop_body(self) -> None:
         """A request can be refused before its body is read. What is left of it would be taken for
@@ -1968,6 +2025,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._refuse(400, "that request was not understood")
         named = body.pop(identity.FIELD, None)
         self._page_id = access.page_number(body.pop(access.PAGE_FIELD, None))
+        # (an emergency stop is for everything, whichever run it names)
+        if (run := body.pop(identity.PARAMETER, None)) is not None and url.path not in EMERGENCY:
+            if not identity.is_number([run]):
+                return self._refuse(409, identity.OTHER_RUN)
+            if not self._of_run(url.path, run):
+                return None
         if url.path not in identity.ALWAYS and self._page_refused(named):
             return None
         guard = self.server._observation
@@ -2072,7 +2135,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise WindowError("Start the run first.")
             life = self.server.life
             if path == "/api/power/start":
-                runs.startable(self.server)
+                runs.startable(self.server.shown)
             result = route(life, body)
             if path in identity.ALWAYS:
                 run_id = self.server.identity.known()

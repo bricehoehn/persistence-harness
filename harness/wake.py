@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Optional, Sequence
 
 from . import archive as A
+from . import peer_messages
 from .archive import Item
 from .journal import JournalEntry
 from .naming import ENTRY_CUT_OFF, SAVED, Saved, canonical, tool
@@ -220,6 +221,8 @@ def describe_source(item: Item, notes_path: str = NOTES_PATH, fixed: bool = Fals
         return f"a version of {notes_path} changed from outside"
     if item.source == A.WEB:
         return f"you read this at {item.origin}" if item.origin else "you read this on a web page"
+    if item.kind == A.PEER_IN:
+        return peer_messages.ARRIVED_LABEL
     if item.source == A.OWNER:
 
         if item.kind == A.MAIL_IN:
@@ -254,13 +257,14 @@ def describe_source(item: Item, notes_path: str = NOTES_PATH, fixed: bool = Fals
     if renamed and item.kind == A.JOURNAL:
         return saved_label(item, renamed)
     return {A.JOURNAL: "from your journal", A.ACTION: "you did",
-            A.MAIL_OUT: "you sent"}.get(item.kind, "you wrote")
+            A.MAIL_OUT: "you sent", A.PEER_OUT: peer_messages.SENT_LABEL}.get(item.kind, "you wrote")
 
 
 
 _ACTION_LINES = {
     "shell": ("ran", "command"), "web_search": ("searched the web for", "query"),
     "read_page": ("opened", "url"), "send_mail": ("sent mail", "text"),
+    peer_messages.TOOL: ("sent a message", "text"),
     "search": ("searched the archive for", "query"),
 }
 
@@ -346,6 +350,7 @@ def alarms_line(due: Sequence[str], pending: int, next_due: Optional[float], tz:
 NOW_LINE = "[now]\n"
 CONTEXT_LINE = "context: "
 _MAIL_START = MAIL_HEADING[: MAIL_HEADING.index("{")]
+_MESSAGE_STARTS = (_MAIL_START, peer_messages.HEADING[: peer_messages.HEADING.index("{")])
 
 
 def split_mail(text: str) -> tuple[str, str]:
@@ -364,7 +369,7 @@ def split_mail(text: str) -> tuple[str, str]:
             return text, ""
         at = found + 1
     gap = text.find("\n\n", at)
-    if gap < 0 or not text.startswith(_MAIL_START, gap + 2):
+    if gap < 0 or not text.startswith(_MESSAGE_STARTS, gap + 2):
         return text, ""
     return text[:gap], text[gap + 2:]
 
@@ -372,12 +377,38 @@ def split_mail(text: str) -> tuple[str, str]:
 HIDE_PENDING_ALARMS = -1
 
 
+_TIME = r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}"
+_ZONE = r" UTC(?:[-+][0-9]{1,2}(?::[0-9]{2})?)?"
+_CLOCK = re.compile(
+    rf"^\[now\]\ntime: {_TIME}{_ZONE}"
+    r"(?:\ntime since your last reply: (?:[0-9]+[sm]|[0-9]+h [0-9]{2}m|[0-9]+d [0-9]+h))?"
+    r"(?:\nmail: (?:none|[0-9]+ (?:new|unread))|\npost: [0-9,]+ (?:not read|unread messages?))?"
+    rf"(?:\nalarms: (?:none set|[1-9][0-9]* set, next due {_TIME}(?::[0-9]{{2}})?{_ZONE}))?"
+    r"(?=\n|\Z)", re.MULTILINE
+)
+
+
+def clock_parts(text: str) -> tuple[str, str, str]:
+    """Only fixed clock fields can be system text. History, alarm names,
+    watch labels, notices and correspondence may contain arbitrary words."""
+    match = _CLOCK.search(text)
+    if not match:
+        return text, "", ""
+    return text[:match.start()].rstrip("\n"), match[0], text[match.end():].lstrip("\n")
+
+
+def mark_event(text: str) -> str:
+    """Identify an automatic time block on transports that require a user turn."""
+    return _CLOCK.sub(lambda m: "[automatic event]\n" + m[0], text, count=1)
+
+
 def now_block(now: float, since_last: Optional[float], mail: Sequence[Item],
               alarms: Sequence[str], notices: Sequence[str], tz: str,
               pending_alarms: int = 0, next_alarm: Optional[float] = None,
               unread: Optional[int] = None, context: Optional[str] = None,
               watches: Sequence[str] = (), mailbox: bool = True,
-              inbox_line: Optional[str] = None, next_seconds: bool = False) -> str:
+              inbox_line: Optional[str] = None, next_seconds: bool = False,
+              peers: Sequence[Item] = ()) -> str:
     """The time line. `unread` (mail_delivery "notice"): how many messages are waiting
     unread, said in place of the new ones, which are then not shown. `context`: where the
     context stands, one line after the alarms (Settings.handover "staged", once the model's last reply
@@ -386,7 +417,8 @@ def now_block(now: float, since_last: Optional[float], mail: Sequence[Item],
     the lines of set_watch (watches.Watches.take_lines), each a whole line, after the alarms.
     `mailbox` False (Settings.mailbox): no mail line, and no message shown. `inbox_line`
     (Settings.door "app": post.count_line): said in the mail line's place.
-    With HIDE_PENDING_ALARMS, show only alarms that came due."""
+    With HIDE_PENDING_ALARMS, show only alarms that came due. `peers`: the messages of the
+    connected run (peer_messages.py), shown whatever the door of the owner's, and in no count."""
 
     lines = [NOW_LINE.strip(), f"time: {fmt_ts(now, tz)}"]
     if since_last is not None:
@@ -411,4 +443,6 @@ def now_block(now: float, since_last: Optional[float], mail: Sequence[Item],
         lines.append("")
         lines.append(MAIL_HEADING.format(item=m.id, time=fmt_ts(m.ts, tz)))
         lines.append(m.text)
+    for m in peers:
+        lines += ["", peer_messages.shown(m, tz)]
     return "\n".join(lines)

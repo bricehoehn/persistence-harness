@@ -26,6 +26,7 @@ async function setupDictation() {
   } });
   button.hidden = false;
   button.addEventListener("click", () => {
+    if (Half.other?.dictating()) Half.other.endDictation();               // (one microphone)
     if (!dictating()) setText("sent-line", "");
     const { model, language } = S.dictation, known = chosenSpeech()?.languages || [];
     if (!dictating() && !model) return openDictation("Dictation needs a speech model on this PC. Nothing you say leaves your devices.");
@@ -55,8 +56,10 @@ function intoText(text) {
 
 // ---- Settings, Dictation
 
+const endDictation = () => dictation?.end(), dropDictation = () => dictation.drop();
+
 let dictationNotice = "";
-function openDictation(words) { dictationNotice = words; openDrawer("dictation"); }
+function openDictation(words) { if (Half.run) return Half.other.openDictation(words); dictationNotice = words; openDrawer("dictation"); }
 
 async function dictationPage() {
   const said = el("div", { id: "dictation-said", role: "status" }), body = el("div"), page = el("div", { id: "dictation-page" }, el("p", { class: "muted", text: "Write a message by speaking, with the microphone beside the text box. What you say is turned into text on this PC, goes nowhere else and is not kept." }), said, body);

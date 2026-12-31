@@ -24,11 +24,13 @@ function readAutomation(now) {
     : now.held === 1 ? `A scheduled message is on hold. ${now.reason}` : `${num(now.held)} scheduled messages are on hold.`;
   showCard("planned-note", words && `${now.problem || ""}${now.key}`, "scheduled messages", words, "", showOpenRun);
   S.plannedRevision = now.revision;
-  $("automation-page")?.changed?.(now.revision);
+  $(PLANNED_PAGE)?.changed?.(now.revision);
 }
+const CHECK_PLAN = `check-plan${Half.run && "-other"}`;
+const PLANNED_PAGE = `automation-page${Half.run && "-other"}`;           // (the lists of both of two models stand on one page)
 
 async function plannedPage() {
-  const first = await api(`/api/automation?${fromHere()}`, 10000), page = el("div", { id: "automation-page" });
+  const first = await api(`/api/automation?${fromHere()}`, 10000), page = el("div", { id: PLANNED_PAGE });
   page.append(...(first.planned ? plannedNodes(first.planned, page) : [el("p", { class: "muted", text: "Nothing can be scheduled in this run." })]));
   return [page];
 }
@@ -222,7 +224,7 @@ async function checkPlanNodes() {
   const said = el("div", { id: "check-plan-said", role: "status", class: "small" });
   try { now = await api(`/api/automation/checks?${fromHere()}`, 10000); }
   catch (e) { return [el("p", { class: "small muted", text: `Automatic check: ${e.message}` })]; }
-  const every = el("select", { id: "check-plan", onchange: save }, ...now.choices.map((n) => el("option", { value: n, text: CHECK_EVERY[n] || counted(n, "day") })));
+  const every = el("select", { id: CHECK_PLAN, onchange: save }, ...now.choices.map((n) => el("option", { value: n, text: CHECK_EVERY[n] || counted(n, "day") })));
   every.value = String(now.every_days);
   async function save() {
     every.disabled = true;
@@ -240,6 +242,6 @@ async function checkPlanNodes() {
     every.disabled = false;
     every.focus();
   }
-  return [setting(el("span", { class: "with-info" }, el("label", { for: "check-plan", text: "Automatic check" }),
+  return [setting(el("span", { class: "with-info" }, el("label", { for: CHECK_PLAN, text: "Automatic check" }),
     infoButton("the automatic check", "The same check as the button makes, only while the program is open. A check that could not be made is tried again after 6 hours.")), every), said];
 }

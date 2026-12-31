@@ -79,12 +79,16 @@ class Look:
 
 
 
-    def ask(self, content, tokens: int = 64, *, first: float = READ_SECONDS, cut: int = 0) -> dict:
+    def ask(
+        self, content, tokens: int = 64, *, first: float = READ_SECONDS, cut: int = 0, before=()
+    ) -> dict:
         """What came: text, the names of the fields it came in, and the reported size. `cut`: the
-        connection is closed after this many pieces."""
+        connection is closed after this many pieces. `before`: messages in front of it; without
+        `content` they are all."""
+        last = [] if content is None else [{"role": "user", "content": content}]
         body = {
             "model": self.asks["model"],
-            "messages": [{"role": "user", "content": content}],
+            "messages": [*before, *last],
             "max_tokens": tokens,
             "temperature": 0,
             "stream": True,
@@ -216,6 +220,26 @@ class Look:
             self.asks["vision"] = False
             self.say("Pictures", LIMIT, "It did not see a test picture, so none are sent to it.")
 
+    def events(self) -> None:
+        """Whether a system message after the first one is taken and read: the time comes in one,
+        apart from the owner's words. Some templates refuse it, others leave it out."""
+        first = {"role": "system", "content": "Answer with the secret word you are told, only that."}
+        words = {"role": "system", "content": f"The secret word is {WORD}. Say it now."}
+        talk = [{"role": "user", "content": "Wait."}, {"role": "assistant", "content": "I wait."}]
+        try:
+            for before in ([first, words], [first, *talk, words]):
+                if WORD not in self.ask(None, 1024, before=before)["content"].lower():
+                    break
+            else:
+                self.found["events"] = True
+        except (ModelFatal, ModelUnavailable, httpx.HTTPError, ValueError):
+            pass
+        if self.found.get("events"):
+            self.say("Times", GOOD, "The time is sent apart from your messages.")
+        else:
+            text = "This model does not read the time apart from messages, so it comes like one."
+            self.say("Times", LIMIT, text)
+
     def cutting(self) -> None:
         """A stop, and the owner's use of the PC, cut a reply in the middle."""
         self.ask("Count from 1 to 500, one number in each line.", 2048, cut=5)
@@ -245,10 +269,11 @@ class Look:
         wanted = self.asks["context"]
         with (client := self.client()).http:
             told = client.window() if self.found.get("answers") else None
+            most = client.listed_window() if told is None else None
         if told is not None:
             self._holds(min(told, wanted), "It says so itself")
         else:
-            self._holds(self._measured(wanted), "Measured with a long text")
+            self._holds(self._measured(min(most or wanted, wanted)), "Measured with a long text")
         self._sizes()
 
     def _holds(self, real: int, how: str) -> None:
@@ -331,6 +356,7 @@ class Look:
         self.tools()
         self.thinking()
         self.pictures()
+        self.events()
         self.window()
         self.cutting()
         self.marks()

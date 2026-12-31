@@ -147,6 +147,7 @@ class Change:
     raw: bytes
 
     names = _ENGINE
+    noted = (BEGUN_WITH, CONTEXT_RESIZE)
 
     @property
     def values(self) -> dict:
@@ -158,6 +159,29 @@ class Change:
     def more(self, _store: Store, pending: dict | None) -> dict:
         """What the note says beside the size. `pending`: a change that the run has not taken up."""
         return {name: pending[name] for name in ("swap", "names") if name in (pending or {})}
+
+    def kept(self) -> dict:
+        """What note() writes over, as it is now."""
+        if not self.before.db_path.is_file():
+            return {}
+        store = Store(self.before.db_path)
+        try:
+            return {name: store.get(name) for name in self.noted}
+        finally:
+            store.close()
+
+    def put_back(self, kept: dict) -> None:
+        """For a change that was not made."""
+        if not kept:
+            return
+        store = Store(self.before.db_path)
+        try:
+            with store.tx():
+                for name, value in kept.items():
+                    if store.get(name) != value:
+                        store.set(name, value)
+        finally:
+            store.close()
 
     def note(self) -> None:
         """Into the archive, before the settings file is changed."""
@@ -203,6 +227,8 @@ class Change:
 def largest(s: Settings, listed: dict | None = None) -> int:
     """The largest size this run can be given: the one its model was made for. Where that is not
     known, the largest it was tried with or has."""
+    if context_size.external(vars(s)):
+        return context_limits.MAX_WINDOW
     said = context_size.most(vars(s))
     return max(said, s.context_tokens, 0 if said else (listed or {}).get("context_tokens", 0))
 

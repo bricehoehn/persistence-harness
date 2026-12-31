@@ -21,17 +21,17 @@ async function renameRun(name) {
   try {
     const { id, revision } = (await readRuns()).runs.find((row) => row.open);
     const saved = await post("/api/runs/save", { id, revision, settings: { name: wanted } }, 20000);
-    S.info.name = saved.settings.name.value;                          // (with a number, where another run has the name)
+    (S.info.pair || S.info).name = saved.settings.name.value;         // (with a number, where another run has the name)
     showName();
-    return `Renamed to ${S.info.name}.`;
+    return `Renamed to ${runName()}.`;
   } catch (e) { return refusal(e); }
 }
 function setupName() {
   const button = $("life-name");
   button.addEventListener("click", () => {
     if (!canRename() || button.hidden) return;
-    const input = el("input", { id: "name-field", type: "text", maxlength: 120, autocomplete: "off", "aria-label": "Run name", value: S.info.name });
-    const said = el("div", { id: "name-said", class: "small problem", role: "alert" }), before = S.info.name;
+    const input = el("input", { id: "name-field", type: "text", maxlength: 120, autocomplete: "off", "aria-label": "Run name", value: runName() });
+    const said = el("div", { id: "name-said", class: "small problem", role: "alert" }), before = runName();
     let done = false;
     const close = (refocus) => { if (done) return; done = true; form.remove(); button.hidden = false; if (refocus) button.focus(); };
     const save = async (refocus) => {
@@ -40,13 +40,13 @@ function setupName() {
       input.readOnly = true;
       const words = await renameRun(input.value);
       input.readOnly = false;
-      if (S.info.name !== before) return close(refocus);
+      if (runName() !== before) return close(refocus);
       said.textContent = words;
       input.focus();
     };
     const form = el("form", { id: "name-form", onsubmit: (e) => { e.preventDefault(); return save(true); }, onkeydown: onEscape(() => close(true)) },
       input, el("button", { type: "submit", class: "primary small-button", text: "Save" }), said);
-    input.value = S.info.name;
+    input.value = runName();
     button.hidden = true;
     button.parentNode.insertBefore(form, button);
     input.focus();
@@ -73,27 +73,31 @@ const TRASH_ABOUT = "It stays in Trash for 7 days, then it is permanently delete
 // Every run has the same buttons at the same places, whatever it does. One that cannot be used now is grey.
 function runCard(row) {
   const dot = el("span", { class: "dot", "aria-hidden": "true" }), state = el("span", {}), steps = el("div");
-  const facts = [row.model?.name, contextWords(row.context_used, row.context_tokens), !row.open && lastUsed(row.last_used)].filter(Boolean);
-  const word = startWord(row), why = el("div", { class: row.state === "needs attention" ? "notice" : "small muted", text: whyNot(row) });
-  const start = el("button", { type: "button", class: word === "Start" ? "run-start primary" : "run-switch", text: word, "aria-label": `${word === "Start" ? "Start" : "Switch to"} ${row.name}`,
-    disabled: !!row.cannot?.start, title: row.cannot?.start, onclick: () => startRun(row) });
+  const facts = [row.model?.name, (row.pair || row.models === 2) && "2 models", contextWords(row.context_used, row.context_tokens), !row.open && lastUsed(row.last_used)].filter(Boolean);
+  // (it goes on beside the open one: it can be opened, not started. While a start takes hold of it, it can be neither.)
+  const works = !row.open && row.state === "running" && !!row.cannot?.start && !row.cannot.trash;
+  const word = works ? "Open" : startWord(row), why = el("div", { class: row.state === "needs attention" ? "notice" : "small muted", text: works ? "" : whyNot(row) });
+  const start = el("button", { type: "button", class: word === "Start" ? "run-start primary" : "run-switch", text: word, "aria-label": `${word === "Switch" ? "Switch to" : word} ${row.name}`,
+    disabled: !works && !!row.cannot?.start, title: works ? "Shows it" : row.cannot?.start, onclick: () => startRun(row, works ? { start: false } : {}) });
   const trash = el("button", { type: "button", class: "run-to-trash", text: "Move to Trash", "aria-label": `Move ${row.name} to Trash`, disabled: !!row.cannot?.trash, title: row.cannot?.trash || TRASH_ABOUT, onclick: () => trashRun(row) });
+  const note = row.note && el("div", { class: "small muted", text: row.note });
   const card = el("li", { class: `card run-card${row.open ? " open" : ""}` },
     el("div", { class: "card-head" }, dot, el("button", { type: "button", class: "card-name", text: row.name, title: "Its settings", onclick: () => showRun({ id: row.id }) }), row.open && el("span", { class: "tag", text: "Open" }),
       el("span", { class: "card-actions" }, el("button", { type: "button", text: "Settings", "aria-label": `Settings of ${row.name}`, onclick: () => showRun({ id: row.id }) }), start, trash)),
     el("div", { class: "muted" }, state, facts.map((words) => ` · ${words}`).join("")),
-    row.note && el("div", { class: "small muted", text: row.note }), why, steps);
+    note, why, steps);
   let drawn = "";
-  // (the open one says what the head of the page says)
+  // (the open one says what the head of the page says, except of two models: their state is that of both)
   card.sync = () => {
-    const head = row.open && row.started && S.status ? headline(S.status) : { words: RUN_WORDS[row.state] || named(row.state), dot: RUN_DOTS[row.state] || "still" };
+    const head = row.open && row.started && S.status && !row.pair ? headline(S.status) : { words: RUN_WORDS[row.state] || named(row.state), dot: RUN_DOTS[row.state] || "still" };
     if (state.textContent !== head.words) state.textContent = head.words;
+    if (note) note.hidden = head.words === "Stopping…" || row.note === `${head.words}.`;
     dot.className = `dot ${head.dot}`;
     const now = startOf(row.id), is = JSON.stringify(now && [now.state, now.steps, now.problem]);
     if (drawn === is) return;
     drawn = is;
     const under = now?.state === "working";
-    start.disabled = under || !!row.cannot?.start;
+    start.disabled = under || !works && !!row.cannot?.start;
     trash.disabled = under || !!row.cannot?.trash;
     why.hidden = under;                                              // (the steps say it)
     steps.replaceChildren(...(now ? [startSteps(now)] : []));
@@ -114,30 +118,50 @@ async function showRuns(notice = "") {
   const list = el("ul", { id: "run-list", class: "cards", "aria-label": "Your runs" }), said = el("div", { id: "runs-said", role: "status", class: "answer", text: notice || "…" });
   const unread = el("p", { id: "runs-unread", class: "problem" });
   const trash = el("button", { id: "runs-trash", type: "button", hidden: true, onclick: () => showTrash() });
+  const about = el("p", { class: "muted", text: "All your runs. Click one to see its settings." });
   const page = el("section", { id: "runs-page", class: "wide-page" },
-    el("div", { class: "page-head" }, el("p", { class: "muted", text: "All your runs. Click one to see its settings." }), el("span", { class: "row" }, trash, el("button", { id: "run-new", type: "button", class: "primary", text: "New run", onclick: () => showRun({ new: 1 }) }))),
+    el("div", { class: "page-head" }, about, el("span", { class: "row" }, trash, el("button", { id: "run-new", type: "button", class: "primary", text: "New run", onclick: () => showRun({ new: 1 }) }))),
     said, list, unread, part("", lostRuns));
-  let running = S.status?.running, under = startingNow();
-  page.read = async () => {
+  let running = S.status?.running, under = startingNow(), looked = 0, pairs = "", stood = "", told = 0;
+  const ofPairs = (rows) => JSON.stringify(rows.filter((row) => row.pair).map((row) => [row.id, row.state, row.note, row.cannot]));
+  page.read = async (quiet = false) => {
+    looked = Date.now();
     try {
       const now = await readRuns();
+      if (quiet && pairs === ofPairs(now.runs)) return;
+      pairs = ofPairs(now.runs);
       // (how one ended is shown for a while, then the state of the run says all there is to say)
       if (S.starting?.state !== "working") {
         S.starting = now.start && now.now - now.start.since < (SHOWN[now.start.state] ?? 0) ? now.start : null;
         if (S.starting?.state === "working") followStart(S.starting);
       }
       list.replaceChildren(...now.runs.map(runCard));
+      about.textContent = now.runs.length || now.unread ? "All your runs. Click one to see its settings." : now.trash.length ? "All your runs are in Trash." : "No runs yet.";
+      // (a run that is made as it is started gets another place in the list: it is kept in view)
+      const at = now.runs.findIndex((row) => startOf(row.id)), stands = at < 0 ? "" : `${now.runs[at].id} ${at}`;
+      if (stands && stands !== stood) intoView(list.children[at]);
+      stood = stands;
       unread.textContent = now.unread || "";
       trash.hidden = !now.trash.length;
       trash.textContent = `Trash (${now.trash.length})`;
-      if (said.textContent === "…" || !notice) said.textContent = "";
-      // (the page has loaded itself again when the open run went)
-      if (now.start?.what === "trash" && now.start.state === "done" && now.now - now.start.since < 60 && now.trash.some((row) => row.id === now.start.id)) sayAt(said, inTrash(now.start.name));
-    } catch (e) { sayAt(said, e.message, true); }
+      if (said.textContent === "…" || !notice) sayAt(said, "");
+      // (the page has loaded itself again when the open run went. It is said on one visit of the list)
+      const { what, state, since, id, name } = now.start || {};
+      if (what === "trash" && state === "done" && now.now - since < 60 && now.trash.some((row) => row.id === id) && (told === since || Tab.get("trashTold") !== since)) {
+        told = since;
+        Tab.set("trashTold", since);
+        sayAt(said, inTrash(name));
+      }
+    } catch (e) {
+      sayAt(said, e.message, true);
+      readLater(e, () => { if (page.isConnected) { notice = ""; page.read(); } });
+    }
   };
   page.follow = () => {
     for (const card of list.children) card.sync?.();
     if (running !== S.status?.running) { running = S.status?.running; page.read(); }
+    // (the head of the page knows the state of one model alone, so with two the list is asked now and then)
+    else if (pairs.length > 2 && Date.now() - looked > 5000) page.read(true);
   };
   page.showStarts = () => {
     for (const card of list.children) card.sync?.();
@@ -157,18 +181,28 @@ function startSteps(now) {
   const over = now.state === "failed" || now.state === "stopped", failed = over && !now.problem?.calm;
   return el("div", { class: "start-steps", role: failed ? "alert" : "status" },
     el("ol", {}, ...now.steps.map((step) => el("li", { class: `step-${over && step.state === "now" ? (failed ? "failed" : "stopped") : step.state}`, text: step.words }))),
-    now.problem && el("div", { class: failed ? "problem" : "" }, el("strong", { text: now.problem.words }), now.problem.do && ` ${now.problem.do}`));
+    now.problem && el("div", { class: failed ? "problem" : "" }, el("strong", { text: now.problem.words }), now.problem.do && ` ${now.problem.do}`,
+      now.problem.details && el("details", { open: true }, el("summary", { text: "Details" }), el("pre", { class: "block", text: now.problem.details }))));
 }
 
 // (a run that was never started is given another id on the way)
 const startOf = (id) => (S.starting && S.starting.state !== "done" && (S.starting.id === id || S.startAsked === id) ? S.starting : null);
 
+// What has to end before a start, or before the way into the trash.
+const stoppedFirst = (stops) => stops.words || `${stops.name} ${stops.many ? "are" : "is"} stopped and saved first.`;
 // The one question before a start: whether the run that works now may be stopped. The PC says when it is needed.
+function startQuestion(row, stops, beside) {
+  const also = beside && `${beside.name} ${beside.many ? "work" : "works"} already and can go on at the same time. They share this PC, so each can be slower.`;
+  const first = stops && stoppedFirst(stops);
+  if (!beside) return [`Are you sure? ${first}`, startWord(row)];
+  if (!stops) return [also, `Stop ${beside.name}`, false, "Start both"];
+  return [`Are you sure? ${first} ${also}`, startWord(row)];
+}
 async function startRun(row, { start = true, say = sayStart } = {}) {
   if (startingNow()) return say(S.starting.what === "trash" ? `${startStep()}. Try again when that is done.` : `${S.starting.name} is being started already.`, false);
   if (observationBlocked()) return say("Watch only is on: it is switched off on the page of the open run.", false);
   // (as the Start at the head of the page asks)
-  if (start && row.open && S.status?.power?.emergency && !await askFirst(POWER.start.what(), POWER.start.yes)) return null;
+  if (start && row.open && S.status?.power?.emergency && !await askFirst(POWER.start.what(!!row.pair), POWER.start.yes)) return null;
   const body = { id: row.id, revision: row.revision, stop: null, ...(start ? {} : { start }) };
   for (;;) {
     try {
@@ -177,10 +211,12 @@ async function startRun(row, { start = true, say = sayStart } = {}) {
       return followStart(now);
     }
     catch (e) {
-      const stops = e.answer?.stops;
-      if (!stops || body.stop === stops.id) return say(refusal(e), isFault(e));
-      if (!await askFirst(`Are you sure? ${stops.name} is stopped and saved first.`, startWord(row))) return null;
-      body.stop = stops.id;
+      const { stops, beside } = e.answer || {}, need = stops?.id || null, can = beside?.id || null;
+      if (!need && !can || (body.stop === need && (body.beside || null) === can)) return say(refusal(e), isFault(e));
+      const chosen = await askFirst(...startQuestion(row, stops, beside));
+      if (!chosen) return null;
+      // (what works beside it is stopped only when that button is pressed)
+      Object.assign(body, chosen === "other" || need ? { stop: need, beside: can } : { stop: can, beside: null });
     }
   }
 }
@@ -197,7 +233,7 @@ async function trashRun(row, say = sayStart) {
     } catch (e) {
       const stops = e.answer?.stops;
       if (!stops || body.stop) { say(refusal(e), isFault(e)); return ""; }
-      if (!await askFirst(`Are you sure? ${stops.name} is stopped and saved first.`, "Stop and move to Trash")) return "";
+      if (!await askFirst(`Are you sure? ${stoppedFirst(stops)}`, "Stop and move to Trash")) return "";
       body.stop = stops.id;
     }
   }
@@ -210,23 +246,32 @@ function sayStart(words, fault = true, page = "") {
   return showCard("start-note", `${words}${Date.now()}`, "the start", words, "", page);
 }
 
-async function followStart(now) {
+// (one start is followed once, however often this page hears of it)
+function followStart(now) {
+  if (!S.follower || S.follower.since !== now.since) S.follower = { since: now.since, over: followOne(now) };
+  return S.follower.over;
+}
+async function followOne(now) {
   const own = S.starting = now;
   showStart();
   while (S.starting.state === "working") {
     await pause(1000);
-    if (S.starting !== own && S.starting.since !== own.since) return;
+    if (S.starting?.since !== own.since) return;
     // (while the page changes over an answer can be missing: it is asked again)
     try { S.starting = await api("/api/runs/start", 5000) || { ...S.starting, state: "gone" }; } catch { continue; }
+    if (startingNow() && S.starting.since !== own.since) return followStart(S.starting);          // (the next one began meanwhile)
     showStart();
   }
+  S.follower = null;
   const { state, problem, what, name } = S.starting;
-  if (state === "failed" && !detailVisible("runs")) sayStart(`${problem.words} ${problem.do}`, !problem.calm, () => openDrawer("runs"));
+  if (state === "failed" && !detailVisible("runs") && !Halves.parts().some((half) => half.comingSeen())) sayStart(`${problem.words} ${problem.do}`, !problem.calm, () => openDrawer("runs"));
   if (state === "gone") { S.starting = null; showStart(); }                    // (the PC knows of no start any more)
   if (state === "done") {
+    await poll();                                            // (what the page says next goes by the run at work)
     S.starting = null;
     S.runEditor = null;
-    if (detailVisible("runs")) await (what === "trash" ? showRuns(inTrash(name)) : closeDrawer());
+    if (what === "trash" && detailVisible("runs")) await showRuns(inTrash(name));
+    else showStart();
   }
   poll();
 }
@@ -234,12 +279,15 @@ function showStart() {
   const page = $("panel").firstElementChild;
   (page?.showStart || page?.showStarts)?.();
   if (S.status) { showHead(); showPower(S.status); }
+  for (const half of Halves.parts()) half.showComing();
 }
 
-// A start goes on without the page: one that was loaded meanwhile shows it again.
+// A start goes on without the page, and one can be begun on another device: this page shows it too, and for a while how it ended.
 async function resumeStart() {
   const now = await api("/api/runs/start", 10000);
-  if (now?.state === "working" && !S.starting) await followStart(now);
+  if (!now || startingNow() || S.starting?.since === now.since) return;
+  if (now.state === "working") followStart(now);
+  else if (S.status.now - now.since < (SHOWN[now.state] ?? 0)) { S.starting = now; showStart(); }
 }
 
 // The open run, from the head of the page. One that was never started is made first, with all that was chosen for it.
@@ -277,7 +325,7 @@ async function showTrash(notice = "") {
     sayAt(said, `Measuring ${row.name}…`);
     try { size = await api(`/api/runs/size?id=${encodeURIComponent(row.id)}`, 120000); } catch { /* asked without it */ }
     sayAt(said, "");
-    if (await askFirst([`Delete “${row.name}” for good${size ? `, ${diskSize(size.bytes)}` : ""}? The run, its computer and its checkpoints are gone then, and nothing brings them back.`, ...(size?.stays || [])].join(" "), "Delete for good")) {
+    if (await askFirst([`Delete “${row.name}” for good${size?.bytes ? `, ${diskSize(size.bytes)}` : ""}? The run, its computer and its checkpoints are gone then, and nothing brings them back.`, ...(size?.stays || [])].join(" "), "Delete for good")) {
       act("/api/runs/delete", row, { name: row.name }, "");
     }
   }
@@ -295,7 +343,11 @@ const lostRuns = async () => [copiesNodes(await api("/api/app/backups", 20000), 
 async function showOpenRun() {
   openDrawer("runs");
   if (!hasRuns() || noRun()) return;
-  try { await showRun({ id: (await readRuns()).runs.find((row) => row.open).id }); }
+  const asked = S.tabAsked;
+  try {
+    const { id } = (await readRuns()).runs.find((row) => row.open);
+    if (asked === S.tabAsked && !$("drawer").hidden) await showRun({ id });          // (another page was opened meanwhile)
+  }
   catch (e) { sayStart(refusal(e), isFault(e)); }
 }
 

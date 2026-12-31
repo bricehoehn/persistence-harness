@@ -49,14 +49,17 @@ final class Onboarding: NSObject {
     let form = NSAlert()
     private let address = NSTextField(string: "http://127.0.0.1:8080/v1")
     private let model = NSTextField(string: "")
-    private let context = NSTextField(string: "32768")
+    private let context = NSComboBox()
     private let machine = NSButton(checkboxWithTitle: "Install the optional Debian computer (14 GB free required)", target: nil, action: nil)
     private let consent = NSButton(checkboxWithTitle: "I agree to the setup terms", target: nil, action: nil)
 
     override init() {
         super.init()
         form.messageText = preview ? "Set up Persistence Harness · Test build" : "Set up Persistence Harness"
-        form.informativeText = "Connect a local OpenAI-compatible server with streaming and tool support. Use its exact model ID and context size. Setup downloads 1.34 GB for memory search. It leaves your AI stopped."
+        context.addItems(withObjectValues: ["32768", "65536", "131072"])
+        context.stringValue = "32768"
+        context.isEditable = true
+        form.informativeText = "Enter the local server’s model ID. Choose or type the tokens available per request. Run Management can check this later. Setup downloads 1.34 GB for memory search and leaves your AI stopped."
         let stack = NSStackView()
         stack.orientation = .vertical
         stack.alignment = .leading
@@ -111,13 +114,13 @@ final class Onboarding: NSObject {
 
     @objc private func validate() {
         form.buttons[0].isEnabled = consent.state == .on && !model.stringValue.trimmingCharacters(in: .whitespaces).isEmpty
-            && context.integerValue > 0 && !address.stringValue.isEmpty
+            && (32768...2147483647).contains(Int(context.stringValue) ?? 0) && !address.stringValue.isEmpty
     }
 
     func run() -> Data? {
         guard form.runModal() == .alertFirstButtonReturn, consent.state == .on else { return nil }
         let config: [String: Any] = ["accepted":true, "url":address.stringValue,
-            "model":model.stringValue, "context":context.integerValue, "vm":machine.state == .on,
+            "model":model.stringValue, "context":Int(context.stringValue) ?? 0, "vm":machine.state == .on,
             "zone":TimeZone.current.identifier]
         return try? JSONSerialization.data(withJSONObject: config)
     }

@@ -10,7 +10,8 @@ A request gets further only if all of this holds, and no header is believed befo
   - it did not start on this PC, where Tailscale would name the owner for any program. Such a one
     is refused with our mark, by which "Test" sees that the whole way works;
   - it asks for exactly this address, and nothing says that it comes from another website.
-Whoever fails is told nothing. After that it depends on the device:
+Whoever fails is told nothing. Only somebody who opens the page with another Tailscale login, and
+passes all the rest, reads that it is the wrong account. After that it depends on the device:
   - one that was not added sees the page for asking, or for giving a code, and nothing else. Only a
     few of them are answered at a time, and not for long, so that a stop from an added one always
     has room;
@@ -24,6 +25,7 @@ from the page itself is looked at here; the page server is told so, and which de
 import contextlib
 import ctypes
 import html
+import re
 import secrets
 import socket
 import sys
@@ -38,6 +40,7 @@ from urllib.parse import quote
 
 from ui import access
 from ui.application import DEVICE_HEADER
+from ui.server import CLOSED_CSP, CLOSED_PAGE
 
 from . import devices as devices_
 from . import remote
@@ -72,6 +75,14 @@ ELSEWHERE = (
 )
 OTHER_SITE = "from another website"
 THIS_PC = "from this PC itself"
+OTHER_LOGIN = "another login"
+OTHER_ACCOUNT = (
+    "This device uses another Tailscale account",
+    "Only devices with the same Tailscale account as the PC can open this page. On this device, sign "
+    "in to Tailscale with the account of the PC. Then load this page again.",
+)
+# The reader may be a stranger, so the title is not the program's name as on the other such pages.
+OTHER_ACCOUNT_PAGE = re.sub("<title>.*?</title>", "<title>Not opened</title>", CLOSED_PAGE) % OTHER_ACCOUNT
 USE_THE_WINDOW = (
     "This address is for your other devices",
     "On this PC, use the program's window. If it is closed, click the program's icon beside the "
@@ -304,6 +315,7 @@ class RemoteHandler(Handler):
     _address = ""
     _stranger_place = False
     _ours = False
+    _only_login = False
 
     def setup(self) -> None:
         super().setup()
@@ -330,8 +342,15 @@ class RemoteHandler(Handler):
             if len(got := self.headers.get_all(name, [])) != 1:
                 return f"not exactly one {name}"
             one[name] = got[0].strip().lower()
+        rest = self._beyond_login(now, one)
         if one["Tailscale-User-Login"] != now.login:
-            return "another login"
+            self._only_login = rest is None and one["Tailscale-User-Login"] != ""
+            return OTHER_LOGIN
+        return rest
+
+    def _beyond_login(self, now: remote.SignedIn, one: dict[str, str]) -> str | None:
+        """What else keeps this request out, whoever sent it."""
+        front = self.server
         if "Tailscale-Funnel-Request" in self.headers:
             return "from the internet"
         if one["Host"] != front.address or now.host != front.host:
@@ -353,6 +372,9 @@ class RemoteHandler(Handler):
             link = (self.command, self.path, self.headers.get("Sec-Fetch-Mode"))
             if why == OTHER_SITE and link == ("GET", "/", "navigate"):
                 return self._words(HTTPStatus.FORBIDDEN, *ELSEWHERE)
+            if why == OTHER_LOGIN and self._only_login and link == ("GET", "/", "navigate"):
+                policy = {"Content-Security-Policy": CLOSED_CSP}
+                return self._answer(HTTPStatus.FORBIDDEN, OTHER_ACCOUNT_PAGE.encode(), HTML, policy)
             if why != THIS_PC:
                 return self._answer(HTTPStatus.FORBIDDEN, b"", "text/plain")
             mark = {remote.MARK_HEADER: self.server.entry.mark}
@@ -413,9 +435,11 @@ class RemoteHandler(Handler):
 
     def _ask(self) -> None:
         """"<name> wants to connect", at the PC and on the devices that are added."""
-        if self._fields() is None:
+        if (given := self._fields()) is None:
             return None
         front, agent = self.server, self.headers.get("User-Agent", "")
+        if given.get("cancel") is True:
+            return self._json(front.devices.withdraw(self._address, self._cookie(TICKET)))
         now = front.login.who()
         name = now.names.get(self._address) if now else None
         try:

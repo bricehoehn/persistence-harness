@@ -98,7 +98,7 @@ function cardAlert(alert, seen) {
 
 // What the page has read anyway, for the owner's two notices about activity (Settings, Notifications).
 // They only tell. Pauses are ordinary: a pause under way is not quiet, and pauses never count as repeating.
-const Activity = {
+const watchActivity = () => ({
   LAST: 10, SAME: 5,
   through: 0, ts: 0, did: [], said: [],
   take(items) {
@@ -128,4 +128,5 @@ const Activity = {
     if (d.until > now || (d.what === "paused" && !d.until)) return null;
     return Math.max(this.ts, wrote, st.last_reply_ts || 0, st.uptime_since || 0, d.since || 0, d.until || 0) || null;
   },
-};
+});
+const Activity = watchActivity();

@@ -231,7 +231,10 @@ def _project(template: str, options: RunOptions, *, catalog: bool):
     if host.keys() & original.keys() or ("server_args" in host and not catalog):
         schema.pop("context_tokens", None)
 
-    most = max(approved, context_size.most(host))
+    # An independent local server may be reloaded between runs. Never probe while
+    # serializing a draft. Actual capacity is checked by the client at startup.
+    most = (context_limits.MAX_WINDOW if context_size.external(host)
+            else max(approved, context_size.most(host)))
     if "context_tokens" in schema:
         schema["context_tokens"].update(default=approved, maximum=most)
     values = options.as_dict()
@@ -331,8 +334,16 @@ def as_made(text: bytes | None, raw: bytes) -> bytes | None:
     return "\n".join(kept).encode("utf-8")
 
 
-def _prepared_id(draft: RunDraft) -> str:
-    return hashlib.sha256(f"{draft.draft_id}:{draft.version}".encode()).hexdigest()[:32]
+def _prepared_id(draft: RunDraft, *, second: bool = False) -> str:
+    """`second`: of the other one of the two that this draft is made into."""
+    said = f"{draft.draft_id}:{draft.version}" + (":2" if second else "")
+    return hashlib.sha256(said.encode()).hexdigest()[:32]
+
+
+def _prepared_ids(draft: RunDraft) -> tuple[str, ...]:
+    """Of the run that this draft is made into, or of both."""
+    first = _prepared_id(draft)
+    return (first, _prepared_id(draft, second=True)) if draft.values.two else (first,)
 
 
 def _model_template(models: ModelChoices | None, draft: RunDraft) -> str:
@@ -344,7 +355,9 @@ def _model_template(models: ModelChoices | None, draft: RunDraft) -> str:
     raise DraftConflict("The approved model profile is unavailable or has changed.")
 
 
-def _stage(folder: Path, text: bytes, draft: RunDraft, opening: bytes | None) -> set[Path]:
+def _stage(
+    folder: Path, text: bytes, draft: RunDraft, opening: bytes | None, key: str
+) -> set[Path]:
     from .run import _check_start_settings
 
     folder.mkdir()
@@ -364,7 +377,7 @@ def _stage(folder: Path, text: bytes, draft: RunDraft, opening: bytes | None) ->
     _check_start_settings(s)
     s.make_dirs()
     if draft.values.machine:
-        name_run(folder, _prepared_id(draft))
+        name_run(folder, key)
         if not draft.values.internet:
             internet_switch.remember(folder, False)
     return _layout(folder, opening)
@@ -431,9 +444,11 @@ def _layout(folder: Path, opening: bytes | None) -> set[Path]:
 
 class RunPreparer:
     """Keep routes and settings templates on the host. Accept only saved draft selections.
-    `named`: every draft must name its model (the installed application)."""
+    `named`: every draft must name its model (the installed application). `second`: this makes the
+    other run of a draft that asks for two, on the `machine` that is given for it."""
 
     named = False
+    second = False
 
     def __init__(
         self,
@@ -615,8 +630,10 @@ class RunPreparer:
             raise DraftConflict("The tool policy does not match the approved draft.")
         if draft.values.machine and self._machine and (problem := self._machine.problem()):
             raise MachineRefused(problem)
+        if self.second and not draft.values.two:
+            raise DraftConflict("This draft is for one model.")
         opening = self._opening(draft, opening_sha256)
-        key = _prepared_id(draft)
+        key = _prepared_id(draft, second=self.second)
         target = self._parent / f"run-{key}"
         published = False
         try:
@@ -628,7 +645,7 @@ class RunPreparer:
                 raise DraftConflict("This draft version already has a reserved folder.")
             with tempfile.TemporaryDirectory(dir=self._parent, prefix=".prepare-") as tmp:
                 staged = Path(tmp) / target.name
-                expected = _stage(staged, text, draft, opening)
+                expected = _stage(staged, text, draft, opening, key)
                 with self._disk(draft, target, key), self._drafts.reserve(draft, **selection):
                     if authorize is not None and authorize() is not True:
                         raise DraftConflict("The preparation authorization has changed.")

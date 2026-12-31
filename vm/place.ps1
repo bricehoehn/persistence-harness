@@ -26,14 +26,24 @@ function Test-PlaceValue([string]$Name, [string]$Value) {
     return Test-PlacePath $Value
 }
 
-function Read-Place([string]$Folder) {
-    # The place file of the copy in $Folder, by name. Throws when it cannot be used.
+function Test-FolderLink([string]$Path) {
+    # Whether a folder is a link to another one. A folder that is not there is none.
+    try { return [bool]([IO.File]::GetAttributes($Path) -band [IO.FileAttributes]::ReparsePoint) }
+    catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { return $false }
+    catch { return $true }
+}
+
+function Read-Place([string]$Folder, [switch]$Second) {
+    # The place file of the copy in $Folder, by name. Throws when it cannot be used. With -Second
+    # the file beside it that names the copy's second machine: always the folder machine-2 beside
+    # the first one's, with a port of its own, and neither a link (harness\place.py, second).
     $lines = @(Read-PlaceLines "$Folder\place-pointer.txt" 'place-pointer.txt')
     $line = if ($lines.Count -eq 1) { [string]$lines[0] } else { '' }
     $whole = $line
     if ($line.StartsWith('%LOCALAPPDATA%\', [StringComparison]::Ordinal)) { $whole = $env:LOCALAPPDATA + $line.Substring(14) }
     elseif ($line.StartsWith('.\', [StringComparison]::Ordinal)) { $whole = $Folder + $line.Substring(1) }
     if ($line -cmatch '[^\x00-\x7f]' -or -not (Test-PlacePath $whole)) { throw 'place-pointer.txt does not name one file' }
+    if ($Second) { $whole = (Split-Path $whole -Parent) + '\place-2.txt' }
     $needed = @('machine', 'ssh port', 'engine', 'model', 'embedding')
     $known = $needed + @('machine name', 'vision', 'lora', 'runs', 'backups')
     $values = @{}
@@ -50,6 +60,18 @@ function Read-Place([string]$Folder) {
     if ([bool]$values['machine'] -ne [bool]$values['ssh port']) { throw 'the place file names a machine without its port, or the reverse' }
     if (-not $values['machine name']) { $values['machine name'] = 'his-machine' }
     $values['folder'] = Split-Path $whole -Parent
+    if ($Second) {
+        $first = Read-Place $Folder
+        if (-not $first['machine'] -or $values['machine'] -ine ((Split-Path $first['machine'] -Parent).TrimEnd('\') + '\machine-2')) {
+            throw 'place-2.txt does not name the folder machine-2 beside the first machine'
+        }
+        if ($values['machine'] -ieq $first['machine'] -or $values['ssh port'] -eq $first['ssh port']) {
+            throw 'place-2.txt names the folder or the port of the first machine'
+        }
+        if ((Test-FolderLink $values['machine']) -or (Test-FolderLink $first['machine'])) {
+            throw 'the folder of a machine is a link to another one'
+        }
+    }
     return $values
 }
 

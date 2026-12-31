@@ -196,8 +196,12 @@ internal static class Programs
             foreach (var line in File.ReadAllLines(place, Encoding.UTF8))
             {
                 var value = line.Substring(line.IndexOf('=') + 1).Trim().TrimEnd('\\');
-                known = known || line.StartsWith("machine=");
-                if (!line.StartsWith("#") && Regex.IsMatch(value, @"^[A-Za-z]:\\.")) folders.Add(value);
+                bool machine = line.StartsWith("machine=");
+                known = known || machine;
+                if (line.StartsWith("#") || !Regex.IsMatch(value, @"^[A-Za-z]:\\.")) continue;
+                folders.Add(value);
+                // The second machine, if there is one, is always beside it (harness\place.py).
+                if (machine) folders.Add(Path.Combine(Path.GetDirectoryName(value), "machine-2"));
             }
         // The user's own engine programs, as setup wrote them down (harness\own_engine.py).
         string own = Path.Combine(data, @"storage\engines\programs.txt");

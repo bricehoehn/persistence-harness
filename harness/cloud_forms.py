@@ -157,6 +157,7 @@ class Messages(_Form):
         """No sampling value: this version of the API takes none."""
         return cloud_messages.request(
             messages=[self._with_kept(message) for message in messages],
+            events=self.line_role == "events",
             thinking=self.found.get("adaptive", True),
             effort=self.found.get("effort"),
             **given,

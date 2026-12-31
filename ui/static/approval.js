@@ -1,11 +1,22 @@
 // A tool call that waits for a yes, and Watch only.
 "use strict";
 
-function readApproval(id) {
-  if (!validDigest(id) || id === S.decidedApproval) id = null;
-  if ((S.approval?.id || null) === id) return;
-  S.approval = id ? { id } : null;
+// What each of two models waits with, and what was last decided there. One is told of at a time: it stays until it is
+// answered or gone, unless its notice was put away when another came.
+const Asked = new Map(), Decided = new Map();
+
+function readApproval(id, half = Half) {
+  if (!validDigest(id) || id === Decided.get(half)) id = null;
+  const fresh = id && Asked.get(half) !== id, { approval } = S;
+  if (id) Asked.set(half, id); else Asked.delete(half);
+  if (!approval && !id) return;
+  if (approval && Asked.get(approval.half) === approval.id
+      && !(fresh && $("approval-alert").hidden && ($("drawer").hidden || !$("approval-panel")))) return;
+  const next = fresh ? [half, id] : [...Asked][0];
+  S.approval = next ? { half: next[0], id: next[1] } : null;
+  id = S.approval?.id;
   $("approval-alert").hidden = !id;
+  if (Half.twin) $("approval-alert").dataset.whose = S.approval?.half.label || "";
   $("sidebar-runs").classList.toggle("pending", !!id);
   $("sidebar-runs").title = id ? "Run Management · Tool approval pending" : "";
   $("sidebar-runs").setAttribute("aria-label", id ? "Run Management · Tool approval pending" : "Run Management");
@@ -20,12 +31,12 @@ function openApproval() {
 }
 
 async function approvalPage() {
-  const request = S.approval, path = "/api/approval";
+  const request = S.approval, path = "/api/approval", its = () => Halves.at(request?.half);
   const status = el("div", { id: "approval-status", role: "status" });
-  const view = el("section", { id: "approval-panel", class: "draft-page" }, el("h3", { text: "Tool approval" }), status);
+  const view = el("section", { id: "approval-panel", class: "draft-page" }, el("h3", { text: `Tool approval${Half.twin && request ? ` for ${request.half.whose}` : ""}` }), status);
   let item;
   if (request) {
-    try { item = (await api(path, 10000)).pending; }
+    try { item = (await its().api(path, 10000)).pending; }
     catch { status.textContent = "No answer from the PC. Open this again."; return [view]; }
   }
   const identifier = (value) => typeof value === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(value);
@@ -74,7 +85,7 @@ async function approvalPage() {
     busy = deny.disabled = allow.disabled = true;
     status.textContent = "Checking request…";
     try {
-      const { pending } = await api(path, 10000);
+      const { pending } = await its().api(path, 10000);
       if (request !== S.approval || expired() || !visible() || !mode || mode !== S.observation || observationBlocked() ||
           inputs.textContent !== item.inputs_json || !["request_id", "run_id", "context", "call_id", "tool", "inputs_json", "expires_at"]
             .every((key) => pending?.[key] === item[key])) {
@@ -82,11 +93,11 @@ async function approvalPage() {
       }
     } catch { return finish("Could not confirm the request. No decision sent."); }
     // A lost acknowledgement must not resubmit a one-time decision.
-    S.decidedApproval = request.id;
-    readApproval(null);
+    Decided.set(request.half, request.id);
+    readApproval(null, request.half);
     status.textContent = "Recording decision…";
     try {
-      const receipt = await post(path, { request_id: request.id, allow: approved }, 10000);
+      const receipt = await its().post(path, { request_id: request.id, allow: approved }, 10000);
       if (receipt?.recorded !== true || receipt.error) throw new Error();
       finish(approved ? "Permission recorded for this call. Execution is unconfirmed." : "Denial recorded for this call.");
     } catch (e) {
@@ -114,12 +125,10 @@ function showObservation(toggle, status) {
 function setObservation(mode) {
   S.observation = mode;
   $("approval-panel")?.syncApproval?.();
-  setText("observation-mark", mode.enabled ? "Watch only · " : "");
+  setText("observation-mark", mode.enabled ? (Half.twin ? "Watch only" : "Watch only · ") : "");
   const toggle = $("observation-toggle");
   if (toggle) showObservation(toggle, $("observation-status"));
-  if (S.status) showPower(S.status);
-  if (!observationBlocked() && $("sent-line").textContent.startsWith(NOT_SENT)) setText("sent-line", "");
-  messageChanged();
+  for (const half of Halves.parts()) half.observed();
 }
 
 // A poll that predates a change can report a newer revision, but cannot clear an uncertain result.

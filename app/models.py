@@ -30,6 +30,7 @@ from app import (
     engine,
     fetch,
     first_run,
+    folder_dialog,
     hardware,
     model_files,
     ours,
@@ -45,7 +46,7 @@ from harness.run_selection import model_of
 
 ROUTE = "/api/models"
 LOOKS = frozenset({f"{ROUTE}/list", f"{ROUTE}/files"})
-ACTS = ("look", "add", "pause", "go-on", "cancel", "remove", "folders")
+ACTS = ("look", "add", "pause", "go-on", "cancel", "remove", "folders", "choose")
 ROUTES = LOOKS | {f"{ROUTE}/{act}" for act in ACTS}
 NAMED = ("for_run", "from_page")
 OWN = "own"
@@ -61,6 +62,10 @@ BUTTONS = {"engine": "Test now", "admin": "Ask Windows now", "restart": "Go on"}
 NOT_UNDERSTOOD = "That request was not understood."
 GONE = "This is not there any more. Look at the list again."
 ENDING = "It is still ending. Try again in a moment."
+CHOOSE = "Choose the folder with your models"
+AT_THE_PC = "The window to choose a folder opens only at the PC. Type the full path of the folder."
+CHOOSING = "The window to choose a folder is open already. Look behind your other windows."
+NO_DIALOG = "Windows did not show its window to choose a folder. Type the full path of the folder."
 CHANGED = "Something has changed. Look at it once more."
 WHOLE = {"id", "ask", "kept", "name", "state"}
 
@@ -83,6 +88,7 @@ class Outside:
     place: Callable = lambda: place.HERE
     home: Callable = Path.home
     tools: Tools = field(default_factory=Tools)
+    dialog: folder_dialog.Dialog = field(default_factory=folder_dialog.Dialog)
 
 
 @dataclass
@@ -142,6 +148,7 @@ class Models:
             if self._work is not None and self._work.alive():
                 return
             self._work = None
+            self._tidy()
             for job in self.kept["jobs"]:
                 job["state"] = NEXT if job["state"] == GOING else job["state"]
             self._go_next()
@@ -155,6 +162,7 @@ class Models:
     def stop(self) -> None:
         """For the end of the program. What was at work goes on at the next opening."""
         self._ends = True
+        self.out.dialog.close()
         if (work := self._work) is not None:
             work.stop()
 
@@ -181,17 +189,22 @@ class Models:
 
 
 
-    def answer(self, method: str, path: str, body=None, _asker=None) -> tuple[int, dict]:
-        """Whoever calls this has made sure that the user asks, at the PC or on an added device."""
+    def answer(self, method: str, path: str, body=None, asker=None) -> tuple[int, dict]:
+        """Whoever calls this has made sure that the user asks, at the PC or on an added device.
+        `asker`: None at the PC."""
         try:
             if method == "GET":
                 if path not in LOOKS:
                     raise Refused("This has to be sent.", HTTPStatus.METHOD_NOT_ALLOWED)
-                return HTTPStatus.OK, self.shown() if path.endswith("/list") else self.files()
+                if path.endswith("/files"):
+                    return HTTPStatus.OK, self.files()
+                return HTTPStatus.OK, self.shown() | {"can_choose": asker is None}
             act = path.rpartition("/")[2]
             if act not in ACTS:
                 raise Refused("There is nothing to send here.", HTTPStatus.METHOD_NOT_ALLOWED)
             given = {name: value for name, value in (body or {}).items() if name not in NAMED}
+            if act == "choose":
+                return HTTPStatus.OK, self._choose(given, here=asker is None)
             return HTTPStatus.OK, getattr(self, f"_do_{act.replace('-', '_')}")(given)
         except Refused as why:
             return why.status, {"error": str(why), **why.more}
@@ -252,6 +265,10 @@ class Models:
                 made = json.loads((model.parent / strata.DONE).read_text("utf-8"))
                 need = model_files._pack_need(Path(made["from"][0]))
                 each = gguf.head(model).token_bytes() or model_files.LISTED_TOKEN
+            elif model.suffix.lower() == ".basalt":
+                head = gguf.head(model)
+                each = int(head.token_bytes() * context_size.bytes_each(values))
+                return model_files.card_rooms(head.sizes, each, self._looks())
             else:
                 need = model_files._gguf_need(model, vision)
                 each = gguf.head(model).token_bytes()
@@ -472,6 +489,20 @@ class Models:
                 raise ValueError
             self._save()
         return self.shown()
+
+    def _choose(self, given: dict, *, here: bool) -> dict:
+        """The user names a folder in Windows' dialog, on the screen of this PC. The page opens it
+        then like one that was typed. Nothing else waits for this."""
+        if given:
+            raise ValueError
+        if not here:
+            raise Refused(AT_THE_PC)
+        try:
+            return {"folder": self.out.dialog.choose(CHOOSE)}
+        except folder_dialog.Busy:
+            raise Refused(CHOOSING) from None
+        except folder_dialog.Trouble:
+            raise Refused(NO_DIALOG) from None
 
     def _open(self, folder: Path) -> None:
         windows = Path(os.environ.get("SYSTEMROOT", r"C:\Windows"))
@@ -1003,7 +1034,7 @@ class Models:
         with self._turn:
             if job not in self.kept["jobs"]:
                 return self.shown()
-            left = self._left_by(job)
+            left = self._left_by(job, ready=False)
             self.kept["jobs"].remove(job)
             self._save()
             with suppress(Refused):
@@ -1013,8 +1044,9 @@ class Models:
 
 
 
-    def _left_by(self, job: dict) -> set[Path]:
-        """What lies in the program's folder because of a model that did not come into the list."""
+    def _left_by(self, job: dict, *, ready: bool = True) -> set[Path]:
+        """What lies in the program's folder because of a model that did not come into the list.
+        `ready`: with its engine, also when that is complete and another model could use it."""
         try:
             plan = self._review(job["ask"]).plan
         except (NotAModel, Refused, OSError, ValueError, LookupError, fetch.FetchError):
@@ -1028,7 +1060,9 @@ class Models:
                 found.add(folder.joinpath(*fetch.safe_name(spec["name"])))
         found |= {file.with_name(file.name + ".part") for file in found}
         if plan.engine:
-            found.add(plan.engine_folder(self.out.tools.parts) / engine_files(plan)[0])
+            home = plan.engine_folder(self.out.tools.parts)
+            if ready or not ours.made(home):
+                found.add(home / engine_files(plan)[0])
         if plan.strata:
             with suppress(OSError, IndexError):
                 pack = Work(plan, {}, self.out.tools, lambda **_: None, lambda: None)._pack()
@@ -1057,6 +1091,8 @@ class Models:
             except Refused:
                 keep = True
             if keep:
+                for home in {self._home(file) for file in files} - {None}:
+                    ours.later(home, False)
                 stays = ["Only its entry was taken off the list. All its files stay."]
         if kept:
             who = " or ".join([*row["runs"], "another model"])
@@ -1096,7 +1132,12 @@ class Models:
         made = self._made(files)
         goes = self._without(made, needed)
         for home in {self._home(file) for file in goes}:
-            ours.delete(home, None if home not in self._shared else goes)
+            if home in self._shared:
+                ours.delete(home, goes)
+            else:
+                if not ours.held(home):
+                    ours.delete(home)
+                ours.later(home)
         for file in files - needed:
             if self._settings(file):
                 with suppress(OSError):
@@ -1106,6 +1147,17 @@ class Models:
         if gone:
             fetch._remember(self._models, gone)
         return _size(file for file in made - goes if file.is_relative_to(self._models))
+
+    def _tidy(self) -> None:
+        """Again what was in use when it was to be deleted. What somebody needs by now stays."""
+        homes = (self._engines, self._models, self._models / OWN)
+        waiting = [folder for home in homes for folder in ours.waiting(home)]
+        with suppress(OSError, Refused), first_run.LIST:
+            for folder in waiting:
+                if self._without(files := ours.of(folder), self._sure()):
+                    self._clean(files)
+                else:
+                    ours.later(folder, False)
 
     @property
     def _shared(self) -> tuple[Path, ...]:

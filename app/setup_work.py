@@ -88,6 +88,11 @@ SAY = {
         "The AI's own computer could not be made on this PC.",
         "Press Try again, or Continue without a computer. It can be added later.",
     ),
+    "walls": (
+        "The firewall rules around the second computer were not set, so it is not used.",
+        "Press Try again and say yes when Windows asks. The first computer has such rules, and the"
+        " second one is never closed off less.",
+    ),
     "keys": (
         "The keys of the AI's own computer are missing, so nobody can get into it any more.",
         "Press Try again to build a new one. The old one is put aside, not deleted.",
@@ -369,15 +374,30 @@ def _unpacked(name: str, plan: Plan, tools: Tools) -> bool:
     return False
 
 
+def _rules() -> list[str]:
+    """Windows' firewall rules as it keeps them. Only looks."""
+    import winreg
+    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, RULES) as key:
+        count = winreg.QueryInfoKey(key)[1]
+        return [str(winreg.EnumValue(key, at)[1]) for at in range(count)]
+
+
 def _rules_there(group: str) -> bool:
-    """Whether Windows still has firewall rules of this group. Only looks."""
+    """Whether Windows still has firewall rules of this group."""
     try:
-        import winreg
-        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, RULES) as key:
-            rows = (winreg.EnumValue(key, at)[1] for at in range(winreg.QueryInfoKey(key)[1]))
-            return any(f"|EmbedCtxt={group}|" in str(row) for row in rows)
+        return any(f"|EmbedCtxt={group}|" in row for row in _rules())
     except OSError:
         return False
+
+
+def rules_of(folder: Path) -> int | None:
+    """How many rules that block a program in this machine folder are in force. None: not known."""
+    program = f"|App={folder}\\".lower()
+    try:
+        blocks = [row for row in _rules() if "|Action=Block|Active=TRUE|" in row]
+    except OSError:
+        return None
+    return sum(program in row.lower() for row in blocks)
 
 
 def started_at() -> float:
@@ -390,6 +410,8 @@ def started_at() -> float:
 class Work:
     """`kept`: what is written down between two starts of the program; note(name=value) changes and
     saves it. changed(): something is new for the page."""
+
+    PLACED = "place.txt"
 
     def __init__(self, plan: Plan, kept: dict, tools: Tools, note: Callable, changed: Callable):
         self.plan, self.kept, self.tools = plan, kept, tools
@@ -669,7 +691,15 @@ class Work:
             if name != "machine" or plan.machine:
                 system.private_folder(plan.folder / name)
         if plan.folder != plan.data:
-            first_run.write(plan.folder / MARK, "\n".join((plan.product["id"], *OURS)) + "\n")
+            self._mark()
+
+    def _mark(self, *more: str) -> None:
+        """What of the chosen folder is the program's own (MadeHere in release/installer.iss)."""
+        file = self.plan.folder / MARK
+        before = file.read_text("utf-8").splitlines() if file.is_file() else []
+        more += (place.SECOND_MACHINE,) if place.SECOND_MACHINE in before else ()
+        names = dict.fromkeys((self.plan.product["id"], *OURS, *more))
+        first_run.write(file, "\n".join(names) + "\n")
 
     def _copy(self) -> None:
         """The user's own files into the program's folder, whole or not at all."""
@@ -705,6 +735,7 @@ class Work:
         aside = ours.aside(folder)
         folder.rename(aside)
         if ours.known(aside):
+            ours.later(aside)
             ours.delete(aside)
         else:
             shutil.rmtree(aside, ignore_errors=True)
@@ -868,7 +899,7 @@ class Work:
         """The machine's port. Fixed once the place file names it; before that another free one is
         taken when somebody else has it meanwhile."""
         kept = self.kept.get("ssh_port")
-        if kept and (self.plan.data / "place.txt").is_file():
+        if kept and (self.plan.data / self.PLACED).is_file():
             return kept
         port = self.tools.port((*([kept] if kept else []), *machine.PORTS))
         if port != kept:

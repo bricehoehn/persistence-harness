@@ -258,6 +258,15 @@ class Files:
             if self.there(name) or self.model(name).is_file():
                 raise Refused(f"{self.model(name)} was not loaded by this program, or it is in use. Delete it yourself.")
 
+    @property
+    def _gone(self) -> Path:
+        return self.program.with_name(self.program.name + ".gone")
+
+    def tidy(self) -> None:
+        """The program that was to be deleted and was in use."""
+        with self._turn:
+            shutil.rmtree(self._gone, ignore_errors=True)
+
     def _delete(self, name: str) -> None:
         """The model, and with the last one the program too: at once or not at all, since the folder
         of the program counts as whole. Only what this program loaded (ours.py): a file that the
@@ -266,7 +275,7 @@ class Files:
         ours.delete(self.folder, [file, file.with_name(file.name + ".part")])
         if any(self.model(other).is_file() for other in CHOICES):
             return
-        gone = self.program.with_name(self.program.name + ".gone")
+        gone = self._gone
         for one in (gone, self.program.with_name(self.program.name + ".part")):
             shutil.rmtree(one, ignore_errors=True)
         with suppress(OSError):

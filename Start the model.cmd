@@ -44,6 +44,23 @@ if exist "%COPYCOUNT%" (
     set "HARNESS_COPY_COUNT_READ=unreadable"
     set /p HARNESS_COPY_COUNT_READ=<"%COPYCOUNT%"
 )
+rem This copy can have a second machine, which place-2.txt beside the place file names. The same is
+rem read of that one, for a run that has it (harness\power.py, SECOND_READ).
+set "HARNESS_SECOND_MACHINE_READ="
+set "HARNESS_SECOND_COUNT_READ=0"
+set "HARNESS_SECOND_WINDOW_COUNT_READ="
+for %%I in ("%POINTER%") do set "PLACE2=%%~dpIplace-2.txt"
+if exist "%PLACE2%" for /f "usebackq eol=# tokens=1,* delims==" %%a in ("%PLACE2%") do if "%%a"=="machine" if not defined HARNESS_SECOND_MACHINE_READ set "HARNESS_SECOND_MACHINE_READ=%%b"
+if not defined HARNESS_SECOND_MACHINE_READ goto :second_read
+if exist "%HARNESS_SECOND_MACHINE_READ%\run\window-generation" (
+    set "HARNESS_SECOND_WINDOW_COUNT_READ=unreadable"
+    set /p HARNESS_SECOND_WINDOW_COUNT_READ=<"%HARNESS_SECOND_MACHINE_READ%\run\window-generation"
+)
+if exist "%HARNESS_SECOND_MACHINE_READ%\run\stop-generation" (
+    set "HARNESS_SECOND_COUNT_READ=unreadable"
+    set /p HARNESS_SECOND_COUNT_READ=<"%HARNESS_SECOND_MACHINE_READ%\run\stop-generation"
+)
+:second_read
 set "MCOUNT=0"
 set "BEGAN="
 if not defined VMROOT goto :no_machine_count
@@ -63,6 +80,8 @@ for /f "usebackq delims=" %%t in (`.venv\Scripts\python -m harness.power --life 
 :counts_read
 set "HARNESS_WINDOW_COUNT_READ="
 set "HARNESS_COPY_COUNT_READ="
+set "HARNESS_SECOND_COUNT_READ="
+set "HARNESS_SECOND_WINDOW_COUNT_READ="
 if not defined BEGAN (
     echo The stop count of this life could not be read, so the model was not started.
     exit /b 1

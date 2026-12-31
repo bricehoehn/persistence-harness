@@ -133,6 +133,8 @@ def attach(h: Harness, world: World | None) -> None:
                 notes.files = private.files
             toolbox = _WorkerTools(s, archive, searcher, notes)
             toolbox.notes_lock = notes_lock
+            if main.peer:
+                toolbox.connect(main.peer)
             if private is not None:
                 register(toolbox, private)
                 if h.carrier is not None:

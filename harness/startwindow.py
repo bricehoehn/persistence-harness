@@ -912,6 +912,7 @@ def _start_fresh(s, vm, began, say):
         "Bypass",
         "-File",
         str(vm.scripts / "start.ps1"),
+        *power.which_machine(vm),
         "-Internet",
         "-ShownTimezone",
         s.shown_timezone,
@@ -968,8 +969,8 @@ def _prepare(folder, began, machine_folder, say):
     if vm and (
         not vm.scripts
         or power.place_doubt(vm)
-        or not machine_folder
-        or not _same_folder(machine_folder, vm.root)
+        or not (read := power.folder_of_start(vm, machine_folder))
+        or not _same_folder(read, vm.root)
     ):
         say("The machine of this run is not the one this start was made for.")
         return False

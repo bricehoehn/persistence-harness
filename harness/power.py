@@ -709,8 +709,9 @@ class VmPaths:
     """Where the model's machine's processes are recorded and
     which program files are its own. `scripts`: the folder of the machine's own
     PowerShell scripts (vm\\stop.ps1), which act on the machine the place file names
-    (MACHINE_ROOT); None for any other folder (a test's), so that nothing built for
-    another folder can ever shut down the real machine."""
+    (MACHINE_ROOT) and, told so (`which_machine`), on this copy's second one (place.second); None for any
+    other folder (a test's), so that nothing built for another folder can ever shut down the
+    real machine."""
     root: Path
     python_exe: Path
     qemu_exe: Path
@@ -718,12 +719,14 @@ class VmPaths:
 
 
     ssh_port: int = field(default=SSH_PORT, compare=False)
+    second: bool = field(default=False, compare=False)
 
     @classmethod
     def at(cls, root: Path) -> "VmPaths":
         root = Path(root)
-        mine = os.path.normcase(os.path.abspath(root)) == os.path.normcase(
-            os.path.abspath(MACHINE_ROOT))
+        mine = place.same_folder(root, MACHINE_ROOT)
+        other = place.Place() if mine else place.second()
+        second = place.same_folder(root, other.machine)
         if sys.platform == "darwin":
             return cls(root=root, python_exe=Path(mac.INTERPRETER),
                        qemu_exe=root.joinpath("qemu", "bin", "qemu-system-aarch64"),
@@ -733,8 +736,9 @@ class VmPaths:
             root,
             root / "egress-python" / "python.exe",
             found[-1] if found else root / "qemu-11.1.0" / QEMU_PROGRAM,
-            PROJECT / "vm" if mine else None,
-            SSH_PORT,
+            PROJECT / "vm" if mine or second else None,
+            other.ssh_port if second else SSH_PORT,
+            second,
         )
 
     @property
@@ -757,7 +761,7 @@ class VmPaths:
             return None
         vm = cls.at(Path(s.vm_qmp_address).parent.parent)
         port = getattr(s, "vm_port", SSH_PORT)
-        return vm if port == SSH_PORT else replace(vm, ssh_port=port)
+        return vm if port == vm.ssh_port else replace(vm, ssh_port=port)
 
     @property
     def run(self) -> Path:
@@ -979,6 +983,11 @@ def stops_gently(vm: VmPaths) -> bool:
     return len(declared) == 1 and "[switch]$GentleOnly" in declared[0]
 
 
+def which_machine(vm: VmPaths) -> tuple[str, ...]:
+    """What tells the machine's scripts which of this copy's two machines they are to act on."""
+    return ("-Second",) if getattr(vm, "second", False) else ()
+
+
 def shut_down_machine(
     vm: VmPaths, resumed_first: bool = False, *, for_start=(), gentle_only: bool = False
 ) -> tuple[bool, str]:
@@ -994,7 +1003,7 @@ def shut_down_machine(
     if vm.scripts is None:
         return False, (
             f"no machine scripts act on {vm.root} (vm\\stop.ps1 acts only on "
-            f"{MACHINE_ROOT}), so it was not shut down"
+            f"{MACHINE_ROOT} and on this copy's second machine), so it was not shut down"
         )
     if gentle_only and not stops_gently(vm):
         return False, "This machine's stop script has no gentle-only shutdown. Nothing was asked."
@@ -1005,6 +1014,7 @@ def shut_down_machine(
     code, out = run_vm_script(
         vm.scripts / "stop.ps1",
         MACHINE_STOP_SECONDS,
+        *which_machine(vm),
         *(["-ResumedFirst"] if resumed_first else []),
         *(["-GentleOnly"] if gentle_only else []),
         *for_start,
@@ -1267,7 +1277,29 @@ def _machines_own(vm: VmPaths, line: str, *, tunnel: bool = False) -> bool | Non
             own = _proxy_target(argv[1:], logs, port)
         if own is not None:
             break
+    if own is None and tunnel and _others_tunnel(vm, argv[1:]):
+        return False
     return own
+
+
+def _others_tunnel(vm: VmPaths, args: list[str]) -> bool:
+    """Whether this is shown to be the tunnel of this copy's other machine: by the same whole
+    command line that shows one to be this machine's, never by a part of it."""
+    return any(
+        _tunnel_target(args, other.root / "keys", other.ssh_port) is True
+        for other in _both_machines()
+        if not _same_machine(other, vm)
+    )
+
+
+def _both_machines() -> list[VmPaths]:
+    """This copy's two machines, by its place files. Empty while there is one only. In the tests
+    (TEST_FOLDER_VARIABLE) never the real ones."""
+    second, test = place.second(), _test_folder()
+    if second.machine is None:
+        return []
+    both = [VmPaths.at(MACHINE_ROOT), VmPaths.at(second.machine)]
+    return both if test is None or all(_inside(vm.root, test) for vm in both) else []
 
 
 def _vm_processes(vm: VmPaths) -> list[tuple[int, str, int | None]] | None:
@@ -1490,6 +1522,20 @@ def _stop_recorded_server(s: Settings, said: list[str]) -> bool:
         if server is not None:
             _drop(path)
         return not unknown
+    from . import own_engine, shared_engine
+
+    with shared_engine.ending(own_engine.home(), server) as used:
+        if used:
+            said.append("the engine goes on for another run that uses it")
+            _drop(path)
+            return True
+        if used is None:
+            said.append("NOT KNOWN: whether another run uses the engine, so it was not ended")
+            return False
+        return _end_recorded_server(s, server, path, said)
+
+
+def _end_recorded_server(s: Settings, server: dict, path: Path, said: list[str]) -> bool:
     pid = server["pid"]
     job = end_job(server["job"]) if isinstance(server.get("job"), str) else "gone"
     if job not in ("ended", "gone"):
@@ -3004,8 +3050,7 @@ def _mark_other_machine(vm, mark):
 
 
 def _same_machine(a: Optional[VmPaths], b: Optional[VmPaths]) -> bool:
-    return a is not None and b is not None and os.path.normcase(
-        os.path.abspath(a.root)) == os.path.normcase(os.path.abspath(b.root))
+    return a is not None and b is not None and place.same_folder(a.root, b.root)
 
 
 @dataclass
@@ -4285,6 +4330,16 @@ def _moved_since_read(vm: VmPaths | None, token: str, args) -> str:
     return ALL_STOPPED if moved else ""
 
 
+SECOND_READ = "HARNESS_SECOND_MACHINE_READ", "HARNESS_SECOND_COUNT_READ"
+WINDOW_READ, SECOND_WINDOW_READ = "HARNESS_WINDOW_COUNT_READ", "HARNESS_SECOND_WINDOW_COUNT_READ"
+
+
+def folder_of_start(vm: VmPaths | None, folder_read: str | None) -> str | None:
+    """The machine's folder that Start the model.cmd read for this run: the place file's
+    (`folder_read`), or that of this copy's second machine."""
+    return os.environ.get(SECOND_READ[0]) if vm and vm.second else folder_read
+
+
 def machine_moved_since_read(vm: Optional[VmPaths], token: str, folder_read: Optional[str],
                              count_read: Optional[str]) -> bool:
     """Start the model.cmd reads the model's machine's stop count itself as its first act (in the folder
@@ -4292,7 +4347,11 @@ def machine_moved_since_read(vm: Optional[VmPaths], token: str, folder_read: Opt
     life whose machine is that folder (a stop of the model's machine alone, made as the start began:
     Emergency stop.cmd with no LIFE.txt, the fallback, another life's emergency stop). Also
     True when cmd could not read it. A life with no machine, or with another machine, is not
-    looked at here (False)."""
+    looked at here (False). For this copy's second machine cmd read the same of its folder."""
+    window = os.environ.get(SECOND_WINDOW_READ if vm and vm.second else WINDOW_READ)
+    folder_read = folder_of_start(vm, folder_read)
+    if vm and vm.second:
+        count_read = os.environ.get(SECOND_READ[1])
     if vm is None or folder_read is None or count_read is None:
         return False
     try:
@@ -4306,7 +4365,7 @@ def machine_moved_since_read(vm: Optional[VmPaths], token: str, folder_read: Opt
     from vm.stopcount import effective_count
 
 
-    return effective_count(count_read, os.environ.get("HARNESS_WINDOW_COUNT_READ")) != machine
+    return effective_count(count_read, window) != machine
 
 
 def _machine_unnamed(root: Path) -> VmPaths | None:
@@ -4373,7 +4432,7 @@ def _left_machine(known) -> tuple[list[VmPaths], str]:
     QEMU was left on without a supervisor, and what could not be told ("" when nothing). QEMU is
     known by its program file, which lies in the machine's folder. Only looks, and never raises."""
     try:
-        if known[0] is not None or place.HERE.problem:
+        if known[0] is not None or place.HERE.problem or _both_machines():
             return [], ""
         vm = _machine_unnamed(_machine_root())
         if vm is None or any(_same_machine(vm, k) for k in known):
@@ -4390,14 +4449,19 @@ def _stop_unnamed_machines(known, mark: str, find, say, sleep) -> list[tuple[str
     """Machines kept on by this copy that nothing named to this stop (`known`: those it stops): the
     place file may name another folder than the machine that is on, or the run may have none. Each
     is marked, cut off and frozen as another life's is. The stop then never ends as "stopped".
-    Called only once the known machine is dealt with, so that it is never waited for."""
-    machines, unclear = _supervised_machines(known)
+    Called only once the known machine is dealt with, so that it is never waited for.
+    Where this copy has two machines, both are known: the one that no stopped run has is marked,
+    cut off, frozen and checked too, on or off, and the stop can still end as "stopped"."""
+    both = [vm for vm in _both_machines() if not any(_same_machine(vm, k) for k in known)]
+    machines, unclear = _supervised_machines([*known, *both])
     left, doubt = _left_machine([*known, *machines])
     machines += left
     checks = [(UNNAMED, False, f"NOT KNOWN: {why}") for why in (unclear, doubt) if why]
     looks = []
-    for vm in machines:
-        where = f"the machine in {vm.root}, which nothing named to this stop"
+    for vm in both + machines:
+        where = f"the machine in {vm.root}, which " + (
+            "no run stopped here has" if vm in both else "nothing named to this stop"
+        )
         try:
             before = Before(proxy_records(vm), qemu=qemu_pid(vm))
         except Exception:
@@ -4412,7 +4476,11 @@ def _stop_unnamed_machines(known, mark: str, find, say, sleep) -> list[tuple[str
                 say(f"3b. {where}: {name}: {do()[1]}")
             except Exception as e:
                 say(f"3b. {where}: {name}: failed: {type(e).__name__}: {e}")
-        checks.append((UNNAMED, False, f"NOT KNOWN: {where}, was on"))
+        if vm not in both:
+            checks.append((UNNAMED, False, f"NOT KNOWN: {where}, was on"))
+        elif _machine_mark(vm) != mark:
+            checks.append(("machine mark", False, f"NOT KNOWN: {where}: this stop's mark or its "
+                                                  "count was not confirmed"))
         looks += (
             ("the model's internet", where, partial(check_internet, vm, before, find=find)),
             ("the model's machine", where, partial(check_machine, vm, before)),
@@ -4433,8 +4501,9 @@ def _named_machine(folder: Path) -> VmPaths | None:
     test = _test_folder()
     with contextlib.suppress(Exception):
         values = tomllib.loads((folder / LIFE_FILE).read_text(encoding="utf-8"))
-        address, port = Path(values["vm_qmp_address"]), values.get("vm_port", SSH_PORT)
+        address = Path(values["vm_qmp_address"])
         root = address.parent.parent
+        port = values.get("vm_port", _placed_port(root))
         named = values["world"] == "vm" and address == root / "run" / "qmp.sock"
         ours = root.is_absolute() and root.is_dir() and (test is None or _inside(root, test))
         if named and ours and type(port) is int:
@@ -4453,12 +4522,18 @@ def _kept_on(vm: VmPaths | None) -> VmPaths | None:
     return next((on for on in machines if _same_machine(on, vm)), vm)
 
 
+def _placed_port(root: Path) -> int:
+    """The port that this copy's place files give the machine in `root`."""
+    second = place.second()
+    return second.ssh_port if place.same_folder(root, second.machine) else SSH_PORT
+
+
 def place_doubt(vm: VmPaths | None) -> str:
     """Why no stop may end as "stopped", however well its steps went ("" when it may): where the
     machine is could not be read, or a life names another machine or port than the place file."""
     if place.HERE.problem:
         return f"NOT KNOWN: {place.HERE.problem}"
-    if vm is None or (vm.scripts and getattr(vm, "ssh_port", SSH_PORT) == SSH_PORT):
+    if vm is None or (vm.scripts and getattr(vm, "ssh_port", SSH_PORT) == _placed_port(vm.root)):
         return ""
     test = _test_folder()
     if test is not None and _inside(vm.root, test):
@@ -4472,6 +4547,8 @@ def _place_checks(machines, say) -> list[tuple[str, bool, str]]:
     never a reason for a stop not to go on."""
     try:
         doubts = dict.fromkeys(filter(None, map(place_doubt, machines)))
+        if problem := place.second().problem:
+            doubts[f"NOT KNOWN: {problem}"] = None
     except Exception as e:
         doubts = [f"NOT KNOWN: the machine could not be compared with it ({type(e).__name__})"]
     for doubt in doubts:

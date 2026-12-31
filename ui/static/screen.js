@@ -17,6 +17,7 @@ function showView(view) {
   for (const id of ["stream-tools", "filter-box"]) $(id).hidden = view !== "stream";
   $("screen-time").hidden = view !== "screen";
   if (view === "screen" && S.screenNow) S.screenNow();
+  if (Half.other?.S.ready && Half.other.S.view !== view) Half.other.showView(view);      // (one choice for both of two models)
 }
 
 let screenUrl = null;
@@ -25,7 +26,7 @@ async function screenLoop() {
   if (S.info.world !== "vm") return;
   for (;;) {
     let wait = 1000;
-    if (document.hidden || S.shut) wait = 1000;
+    if (document.hidden || Half.hidden || S.shut) wait = 1000;
     else if (S.view !== "screen") wait = 5000;        // (asked for only while it is looked at)
     else {
       const stop = new AbortController(), late = setTimeout(() => stop.abort(), 10000);

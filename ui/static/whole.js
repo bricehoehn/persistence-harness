@@ -23,6 +23,7 @@ globalThis.Whole = { missing: "" };
     const app = document.querySelector('meta[name="window-app"]');         // (none on the page for viewing, which stops nothing)
     const stops = !app ? "" : app.content ? " On the PC, Stop and Emergency stop at the program's icon beside the clock work without this page."
       : " On the PC, “Stop the model” and “Emergency stop” in the program's folder work without this page.";
+    delete document.documentElement.dataset.loading;
     document.body.replaceChildren(node("div", { className: "trouble", role: "alert" },
       node("div", {}, node("strong", { textContent: "This page did not load completely." }), node("span", { textContent: `A part of it did not come from the PC.${stops}` })),
       node("button", { type: "button", className: "small-button", textContent: "Load again", onclick: () => { forget(); location.reload(); } })));
@@ -35,5 +36,11 @@ globalThis.Whole = { missing: "" };
     Whole.missing = file;
     loadAgain(file);
   }, true);                                                                // (a file that did not come tells it on its way down only)
-  addEventListener("load", () => { if (!Whole.missing) forget(); });
+  addEventListener("load", () => {
+    if (Whole.missing) return;
+    forget();
+    delete document.documentElement.dataset.loading;                       // (a fault in a script never leaves it empty)
+  });
+  // (nothing of the page works before its files are there, so it does not show half until then: app.js)
+  if (document.querySelector('meta[name="window-app"]')) document.documentElement.dataset.loading = "";
 }

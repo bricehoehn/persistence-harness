@@ -8,7 +8,7 @@ from typing import Callable, Optional
 
 from .archive import Archive
 from .config import Settings
-from . import guest_files
+from . import guest_files, peer_messages
 from .activity import SharedEmbedder
 from .control import host_log
 from .embed import Embedder, FastEmbedder
@@ -100,11 +100,16 @@ def build(settings: Settings, model: ModelClient, description: str, *,
     toolbox = ToolBox(as_shown(settings, store), archive, searcher, notes)
     if world is not None:
         register(toolbox, world)
+    peer = peer_messages.find(settings.data_dir.parent, lambda text: host_log(
+        settings.host_log_path, text, settings.log_max_bytes))
+    if peer:
+        toolbox.connect(peer)
     health = Health(settings, store, server, sampler=health_sampler,
                     machine=world.shell if world is not None else None)
     h = Harness(settings, store, archive, searcher, notes, journal, UsageLog(store), model, toolbox,
                 description, sleeper, server=server, stopping=stopping, progress=progress, health=health,
                 switched=switched)
+    h.peer = peer
     shared.log = h._log
     h.next_context = upcoming
     runs = getattr(world, "runs", None) if world is not None else None

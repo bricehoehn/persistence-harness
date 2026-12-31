@@ -21,7 +21,8 @@ How the ground calls it, for each reply:
   A change loses the cache, and newer models can refuse the request for it (why == HISTORY).
 - `to_count(body)` is the body for <address>/messages/count_tokens, which costs nothing.
 
-The lines of the harness go in the user's turn (line_role "user"). Texts go as they are recorded:
+This format needs a user turn even for the initial clock event. Mark automatic
+events explicitly in new runs. Texts go as they are recorded:
 marks that are special tokens elsewhere mean nothing here. What the API itself puts before the model
 cannot be left out: a frame around the tools, and a system text of its own while the model thinks.
 
@@ -168,7 +169,7 @@ def _result(block: dict, parts: list[dict], names: dict) -> dict:
     return result
 
 
-def _users_turn(blocks: list[dict], names: dict, reads: set) -> list[dict]:
+def _users_turn(blocks: list[dict], names: dict, reads: set, pauses: set, events: bool) -> list[dict]:
     """The results first, as the API asks, then the rest in its order. The record keeps a tool's
     pictures behind all results, so they go into theirs only where there is just one. What a call
     gave back later joins the last result, as in local_client.to_openai_messages."""
@@ -179,7 +180,12 @@ def _users_turn(blocks: list[dict], names: dict, reads: set) -> list[dict]:
     for n, block in enumerate(blocks):
         before = blocks[n - 1] if n else {}
         if block["type"] == "tool_result":
-            results.append((block, [{"type": "text", "text": block["content"]}]))
+            content = block["content"]
+            if events and block["tool_use_id"] in pauses:
+                content, mail = wake.split_mail(content)
+                if mail:
+                    rest.append({"type": "text", "text": mail})
+            results.append((block, [{"type": "text", "text": content}]))
             beside = alone and not block.get("is_error")
             joinable = block["tool_use_id"] not in reads
             joinable = joinable and not wake.split_mail(block["content"])[1]
@@ -189,6 +195,8 @@ def _users_turn(blocks: list[dict], names: dict, reads: set) -> list[dict]:
         elif block["type"] == "text":
             text = {"type": "text", "text": block["text"]}
             names_picture = n + 1 < len(blocks) and blocks[n + 1]["type"] == "image"
+            if events and not names_picture and not block.get("delayed"):
+                text["text"] = wake.mark_event(text["text"])
             beside = beside and names_picture and not MAIL_PICTURE.fullmatch(block["text"])
             joins = beside or (block.get("delayed") and joinable)
             (results[-1][1] if joins else rest).append(text)
@@ -226,17 +234,20 @@ def _models_turn(message: dict, names: dict) -> list[dict]:
     return out
 
 
-def _turns(messages: list[dict]) -> list[dict]:
+def _turns(messages: list[dict], events: bool = False) -> list[dict]:
     names: dict[str, str] = {}
     reads: set[str] = set()
+    pauses: set[str] = set()
     turns = []
     for message in messages:
         blocks = message["content"]
         if message["role"] == "assistant":
             reads |= {b["id"] for b in blocks if b["type"] == "tool_use" and b["name"] == READ_MAIL}
+            if events:
+                pauses |= {b["id"] for b in blocks if b["type"] == "tool_use" and b["name"] == "pause"}
             content = _models_turn(message, names)
         else:
-            content = _users_turn(blocks, names, reads)
+            content = _users_turn(blocks, names, reads, pauses, events)
         if content:
             turns.append({"role": message["role"], "content": content})
     return turns
@@ -279,6 +290,7 @@ def request(
     thinking: bool = True,
     effort: str | None = None,
     lifetime: str = HOUR,
+    events: bool = False,
 ) -> dict:
     """The body. `max_tokens` counts the thinking too. `tool_choice`: "none" for the last reply of a
     context, whose messages are then read at full price but not kept again, since nothing follows.
@@ -296,7 +308,7 @@ def request(
             body["tool_choice"] = {"type": tool_choice}
     if text := _parts([{"type": "text", "text": b["text"]} for b in system]):
         body["system"] = text
-    body["messages"] = _turns(messages)
+    body["messages"] = _turns(messages, events)
     _mark(body, lifetime, tool_choice != "none")
     return body
 

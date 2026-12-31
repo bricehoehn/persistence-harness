@@ -15,8 +15,9 @@ from http.client import HTTPConnection, HTTPException
 from pathlib import Path
 
 from harness import startguard
+from harness.life_folder import harness_running
 from harness.owner_checkpoints import OwnerCheckpoints, SavedCheckpoint
-from harness.run_selection import OWN_DISK, DiscardTo, RunSelection, Selection
+from harness.run_selection import GOES_ON, OWN_DISK, DiscardTo, RunSelection, Selection
 
 from . import application
 from .run_drafts import eligible
@@ -35,7 +36,8 @@ _REFUSED = {
     "binding": "The page of that run was not ready. Try again.",
     "requests": "Something else asked for on this page had not ended. Try again.",
     "stop": "A stop was asked for, or this page is closing.",
-    "commands": "A start or stop from this page has not ended, or the run is at work.",
+    "commands": "A start or stop from this page, or a checkpoint, has not ended.",
+    "hangs": "The open run does not answer. Stop it first.",
     "saving": "The run that is shown could not be saved first. Try again.",
     "record": "The choice could not be recorded. Try again.",
 }
@@ -96,6 +98,9 @@ def _look(server: WindowServer) -> bool:
 
 
 def _recovery(life, service: OwnerCheckpoints) -> str | object | None:
+    """A run that works is left as it is: it goes on without its page."""
+    if harness_running(life.s.lock_path):
+        return GOES_ON
     if life.db.waiting:
         return None
     if life.s.world == "vm":
@@ -280,7 +285,7 @@ class RunHost:
                 _destination(target_id),
                 previous.version + 1,
                 previous.run_id,
-                None if key is OWN_DISK else key,
+                None if key in (OWN_DISK, GOES_ON) else key,
             )
             return key if key is not None else True
 

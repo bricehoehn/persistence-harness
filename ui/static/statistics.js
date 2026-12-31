@@ -17,7 +17,7 @@ const SPEED_ABOUT = "How fast it writes, as the model server measured it. Readin
 // The parts of the time, from the bottom up. (its two colours that some eyes cannot tell apart never touch)
 const TIME_PARTS = [["thinking", "Thinking", "--think"], ["pausing", "Pausing", "--rest"], ["working", "Tools and waiting", "--did"], ["stopped", "Stopped", "--off"]];
 const STAT_TOOLS = { shell: "Commands", read_page: "Pages read", web_search: "Web searches", desktop: "Screen, mouse and keyboard", search: "Memory searches", read: "Memory read",
-  notes_add: "Notes added", notes_replace: "Notes changed", pause: "Pauses", set_alarm: "Alarms set", set_watch: "Watches", read_mail: "Messages opened", send_mail: "Messages sent",
+  notes_add: "Notes added", notes_replace: "Notes changed", pause: "Pauses", set_alarm: "Alarms set", set_watch: "Watches", read_mail: "Messages opened", send_mail: "Messages sent", send_message: "Messages to the other model",
   end_context: "Contexts ended", terminate_execution_permanently: "Ended its running", other: "Unknown tools" };
 const STAT_GUARD = { circling: "Went round in circles", same_call: "The same call again and again", backstop: "Thought until its room ran out", other: "Other" };
 
@@ -153,7 +153,7 @@ function statPage(data) {
   const all = TIME_PARTS.reduce((n, [part]) => n + total[part], 0);
   const legend = el("dl", { class: "stat-legend stat-times" }, ...TIME_PARTS.map(([name, words, colour]) => el("div", {}, swatch(colour), el("dt", { text: words }), el("dd", {}, el("strong", { text: span(total[name]) }), ` ${share(total[name], all)}`))));
   const guard = data.guard.map(({ name, n }) => ({ words: STAT_GUARD[name] || STAT_GUARD.other, n }));
-  const tools = data.tools.map(({ name, n }) => ({ words: STAT_TOOLS[name] || STAT_TOOLS.other, n }));
+  const tools = data.tools.map(({ name, n }) => ({ words: theOther(STAT_TOOLS[name] || STAT_TOOLS.other), n }));
   const none = (words) => el("p", { class: "muted", text: words });
   return [statTiles(data),
     statGraph(data, { title: "Time", about: TIME_ABOUT, head: legend, top: 1, parts: TIME_PARTS.map(([name, words, colour]) => [name, words, colour, timeOf(name)]) }),
@@ -194,7 +194,7 @@ const STAT_MEASURES = [["running", "Time running", "--step", span], ["thinking",
   ["tools", "Tools used", "--did", num], ["notes", "Changes of its notes", "--think", num], ["guard", "Repetition stopped", "--step", num], ["cost", "Cost", "--step", (n) => usd(n)]];
 
 function compareNodes({ runs }, measure, choose) {
-  if (!runs.length) return [el("p", { class: "muted", text: "No run was started yet." })];
+  if (!runs.length) return [el("p", { class: "muted", text: "No runs to compare." })];
   const has = (name) => runs.some((run) => run.total?.[name] != null), offer = STAT_MEASURES.filter(([name]) => has(name) || name === "running");
   const [name, words, colour, say] = offer.find(([key]) => key === measure) || offer[0];
   const select = el("select", { id: "stat-measure", onchange: () => choose(select.value) }, ...offer.map(([key, text]) => el("option", { value: key, text, selected: key === name })));
@@ -237,6 +237,7 @@ function statisticsPage(tab, path, draw) {
       if (!page.last) body.replaceChildren();
       body.removeAttribute("data-old");
       Object.assign(said, { textContent: `${e.message[0].toUpperCase()}${e.message.slice(1)}. It is tried again.`, hidden: false });
+      readLater(e, () => { if (mine === page.asked && body.isConnected) load(false); });
     }
     setTimeout(() => { if (mine === page.asked && body.isConnected && detailVisible(tab)) load(false); }, wait);
   }

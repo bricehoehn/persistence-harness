@@ -21,7 +21,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Optional
 
-from .config import CARRY, Settings, has_messages, message_ends_waits
+from .config import CARRY, Settings, has_messages
 from .naming import (
     APP_WORDS,
     NOTES_WORDS,
@@ -118,7 +118,7 @@ def render(
     pages, registered after its description is made); None: as `toolbox` has them. `online`:
     whether the internet of the model's machine is switched on (TEMPLATE_3 says so)."""
     vm = _has_machine(toolbox, search_site)
-    ends = message_ends_waits(s)
+    ends = toolbox.message_ends_waits()
     names = {canonical(d["name"]) for d in toolbox.definitions()}
     lookups = bool(web) if web is not None else bool({"web_search", "read_page"} & names)
 
@@ -149,7 +149,7 @@ def render(
         "watch": has_watch(toolbox),
         "mailbox_watch": s.mailbox and has_watch(toolbox),
         "mailbox_no_watch": s.mailbox and not has_watch(toolbox),
-        "app_ends": s.post_program and ends,
+        "app_ends": ends and not s.mailbox,
         "no_mailbox_watch": not ends and has_watch(toolbox),
         "no_mailbox_no_watch": not ends and not has_watch(toolbox),
     }
@@ -355,7 +355,7 @@ def second_values(s: Settings, toolbox: ToolBox) -> dict[str, str]:
     hours = int(hours) if hours.is_integer() else hours
     hours_said = f"{hours:,} hour" + ("" if hours == 1 else "s")
 
-    ends = (["a message arrives"] if message_ends_waits(s) else []) + ["an alarm comes due"] + \
+    ends = (["a message arrives"] if toolbox.message_ends_waits() else []) + ["an alarm comes due"] + \
         (["a watch succeeds"] if has_watch(toolbox) else [])
     return {
         "d2_not_carried": f"{listed} {'is' if len(calls) == 1 else 'are'}",

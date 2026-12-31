@@ -51,7 +51,7 @@ function templateButton(run) {
   const from = el("button", { id: "run-template", type: "button", text: "Save these settings as a template", onclick: () => askWord(box, from, { label: "Template name", value: run.name, yes: "Save" }, async (name) => {
     try { await post("/api/templates/save", { name, like: run.id }, 20000); said.textContent = "Saved under Templates."; return ""; } catch (e) { return refusal(e); }
   }) });
-  return el("span", {}, from, " ", said, box);
+  return el("div", {}, el("div", { class: "row" }, from, said), box);
 }
 
 Object.assign(PANELS, {

@@ -1,6 +1,8 @@
 """Advisory metadata for a host-approved choice. Never run an engine or request a completion."""
 
 import json
+from contextlib import contextmanager
+from pathlib import Path
 from threading import Event, Timer
 
 import httpx
@@ -45,11 +47,11 @@ def _unique(pairs):
     return data
 
 
-def _records(client):
+def _document(client, path):
 
     headers = {"Accept-Encoding": "identity"}
     with client.http.stream(
-        "GET", client.url + "/v1/models", headers=headers, timeout=_TIMEOUT
+        "GET", client.url + path, headers=headers, timeout=_TIMEOUT
     ) as response:
         if (
             response.status_code != httpx.codes.OK
@@ -61,13 +63,44 @@ def _records(client):
             if len(body) + len(chunk) > _MAX_BYTES:
                 raise ValueError
             body.extend(chunk)
-    rows = json.loads(body, object_pairs_hook=_unique)["data"]
+    return json.loads(body, object_pairs_hook=_unique)
+
+
+def _records(client):
+    rows = _document(client, "/v1/models")["data"]
     if not isinstance(rows, list) or any(type(row["id"]) is not str for row in rows):
         raise ValueError
     return rows
 
 
-def _metadata(s: Settings):
+def context(values: dict) -> dict:
+    """Read only the registered local server. Never disclose its paths, template or raw replies."""
+    s = Settings(Path("data"), Path("world"))
+    s.inference, s.server_url, s.model = "openai", values["server_url"], values["model"]
+    unavailable = {"loaded": None, "trained": None}
+    try:
+        with _probe(s) as client:
+            records = _records(client)
+            found = [row for row in records if row["id"] == s.model]
+            if len(found) != 1:
+                return {**unavailable, "unconfirmed": True}
+            props = {}
+            if len(records) == 1:
+                try:
+                    data = _document(client, "/props")
+                    if isinstance(data, dict):
+                        props = data
+                except (httpx.HTTPError, ValueError, TypeError, RuntimeError):
+                    pass
+            report = endpoint.context_report(found[0], props)
+            return {key: size if size and size <= _MAX_SAFE_INTEGER else None
+                    for key, size in report.items()}
+    except (OSError, RuntimeError, TypeError, ValueError, KeyError, httpx.HTTPError, ModelUnavailable):
+        return unavailable
+
+
+@contextmanager
+def _probe(s: Settings):
     expired = Event()
     client = endpoint.EndpointModel(s, held=expired.is_set)
 
@@ -80,12 +113,17 @@ def _metadata(s: Settings):
         deadline = Timer(_TIMEOUT, expire)
         deadline.start()
         try:
-            rows = _records(client)
+            yield client
         finally:
             deadline.cancel()
             deadline.join()
     if expired.is_set():
         raise TimeoutError
+
+
+def _metadata(s: Settings):
+    with _probe(s) as client:
+        rows = _records(client)
     matches = [row for row in rows if row["id"] == s.model]
     return endpoint._Capabilities.from_model(matches[0]) if len(matches) == 1 else None
 

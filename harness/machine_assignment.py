@@ -92,7 +92,7 @@ def _profile(target):
         MachineProfile.from_table(settings.pop("machine_profile"))
     port = settings.get("vm_port")
     _require(type(port) is int and 0 < port <= _LAST_PORT)
-    _require(place.of_scripts(target.scripts).ssh_port == port)
+    _require(place.of_scripts(target.scripts, target.machine).ssh_port == port)
     routes = {
         "SshPort": "$Place['ssh port']",
         "RunDir": r'"$VmRoot\run"',

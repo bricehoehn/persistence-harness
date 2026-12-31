@@ -24,7 +24,7 @@ function setupSidebarResize(compact, pin, display) {
   function render(next) {
     next = Math.max(min, Math.min(max, Math.round(next)));
     if (width === next) return;
-    const change = () => document.body.style.setProperty("--sidebar-width", next + "px");
+    const change = Halves.around(() => document.body.style.setProperty("--sidebar-width", next + "px"));
     if (width && enabled() && S.stay) {
       const mark = keepPlace(change, drag?.mark);
       if (drag) drag.mark = mark; // Reuse the same visible entry for the whole drag.
@@ -132,7 +132,7 @@ function setupSidebar() {
   function pin(open) {
     desktopOpen = open;
     store.set("sidebar", open);
-    if (S.stay) keepPlace(() => display(open));
+    if (S.stay) keepPlace(Halves.around(() => display(open)));
     else display(open);
     if (!open) toggle.focus({ preventScroll: true });
   }
@@ -215,15 +215,13 @@ const OFFERED = {
   dictation: () => !!S.dictation,
 };
 // These tell of the open run only.
-const OF_THE_RUN = new Set(["history", "health"].flatMap((place) => Object.keys(PLACES[place].pages)));
+const OF_THE_RUN = new Set([...["history", "health"].flatMap((place) => Object.keys(PLACES[place].pages)), "statistics"]);
 // (the question about a tool call has a page of its own and no tab: it is there only while one waits)
 const placeOf = (page) => Object.keys(PLACES).find((place) => Object.hasOwn(PLACES[place].pages, page)) || "runs";
 const offered = (page) => !OFFERED[page] || OFFERED[page]();
 const pagesOf = (place) => Object.keys(PLACES[place].pages).filter(offered);
 
-function detailVisible(tab) {
-  return !$("drawer").hidden && S.tab === tab;
-}
+const detailVisible = (tab) => Halves.shows(tab, Half);
 
 function currentPage(button) {
   const previous = document.querySelector("#sidebar [aria-current]");
@@ -236,11 +234,13 @@ function currentPage(button) {
 // Health opens at what is not read yet, every other place at its first page.
 function openPlace(place) {
   if (place === "live") return $("drawer").hidden ? null : closeDrawer();
-  return openDrawer(place === "health" && S.unread ? "alerts" : pagesOf(place)[0]);
+  const half = Halves.chosen(place);
+  return openDrawer(place === "health" && Halves.at(half).S.unread ? "alerts" : pagesOf(place)[0], half);
 }
 
-// One page over the Live view, which goes on behind it and keeps its place.
-function openDrawer(tab) {
+// One page over the Live view, which goes on behind it and keeps its place. (`half`: which of two models it tells of.)
+function openDrawer(tab, half = Half) {
+  Halves.pages = half;
   const from = document.activeElement;                                 // (closing it goes back there)
   if (!$("drawer").contains(from)) S.drawerFrom = from?.matches("button") && !$("sidebar").contains(from) ? from : null;
   $("drawer").hidden = false;
@@ -255,8 +255,9 @@ function closeDrawer() {
   // (back to what opened it, else to the list's first entry, else, the list being closed, to what opens it)
   const from = S.drawerFrom?.isConnected && !S.drawerFrom.disabled && showing(S.drawerFrom) ? S.drawerFrom : null;
   (from || (showing($("sidebar-live")) ? $("sidebar-live") : $("sidebar-toggle"))).focus();
-  S.stay?.pin();
-  lookForSeen();
+  for (const half of Halves.parts()) { half.S.stay?.pin(); half.lookForSeen(); }
+  Halves.nameAgain();
+  Trail.note();
 }
 
 // The pages of one place, as tabs.
@@ -285,6 +286,7 @@ function standsAt(tab) {
   setText("drawer-title", PLACES[place].title);
   showPages(place, tab);
   $("drawer-info").replaceChildren(...(PAGE_INFO[tab] ? [infoButton(PLACES[place].pages[tab] || PLACES[place].title, PAGE_INFO[tab])] : []));
+  Halves.over(tab);
   return S.tabAsked = {};                           // (a slow answer for a page left since is not shown)
 }
 // A page that puts itself there from elsewhere stands under its own tab.
@@ -294,16 +296,24 @@ async function showTab(tab, refresh = false) {
   const panel = $("panel"), at = refresh ? panel.scrollTop : 0, asked = standsAt(tab);
   Tip.hide();
   if (!refresh) panel.replaceChildren(el("div", { class: "muted", text: "…" }));
+  Trail.note();
   let nodes;
-  try { nodes = noRun() && OF_THE_RUN.has(tab) ? noRunNodes() : await PANELS[tab](); }
-  catch (e) { nodes = [el("div", { class: "problem", text: e.message })]; }
+  try { nodes = noRun() && OF_THE_RUN.has(tab) ? noRunNodes() : await Halves.panels(tab)[tab](); }
+  catch (e) {
+    nodes = [el("div", { class: "problem", text: e.message })];
+    readLater(e, () => { if (asked === S.tabAsked) showTab(tab); });
+  }
   if (asked === S.tabAsked && nodes) { panel.replaceChildren(...nodes); panel.scrollTop = at; }      // (no nodes: it has put itself there)
 }
 
 // A part of a page that is read by itself, so that one that cannot be read leaves the others standing.
 function part(title, read) {
   const body = el("div", {}, el("p", { class: "muted", text: "…" }));
-  read().then((nodes) => body.replaceChildren(...nodes), (e) => body.replaceChildren(el("p", { class: "problem", text: e.message })));
+  const show = () => read().then((nodes) => body.replaceChildren(...nodes), (e) => {
+    body.replaceChildren(el("p", { class: "problem", text: e.message }));
+    readLater(e, () => { if (body.isConnected) show(); });
+  });
+  show();
   return el("section", { class: "part" }, title && el("h3", {}, ...[title].flat()), body);
 }
 
@@ -313,7 +323,7 @@ function warnDraft(e) {
   e.returnValue = true;
 }
 
-const EDITORS = ["runEditor", "promptEditor", "markEditor", "plannedEditor"];
+const EDITORS = ["runEditor", "promptEditor", "markEditor", "plannedEditor", "plannedOtherEditor"];     // (the last: of the other of two models)
 const openEditors = () => EDITORS.map((name) => S[name]).filter(Boolean);
 const hasEdits = () => openEditors().length > 0;
 
@@ -334,10 +344,65 @@ function managementPage(node) {
   panel.replaceChildren(node);
   panel.scrollTop = 0;
   if (focus) panel.focus();
+  Trail.note();
 }
 
+// The way through the app's pages, for the browser's own Back, Forward and Reload. One act of the reader makes one step
+// of the browser's history: what a page puts in its own place after that, as it is read, stands in the same step.
+const Trail = {
+  step: 0, at: null,                                                  // (`at`: S.touched when the last step was made)
+  // (`within`: a page within a page, which says itself where it leads back to)
+  here() {
+    if ($("drawer").hidden) return { page: null };
+    const back = $("panel").querySelector(":scope > * > .back"), within = back?.parentNode.id;
+    return back && !within ? null : { page: S.tab, half: Halves.pages.place, within, about: aboutRun() };       // (null: it is still being read)
+  },
+  // Where the browser says the reader was, if this page is loaded again.
+  begin() {
+    const was = this.state();
+    this.step = was?.step || 0;
+    if (!was) this.keep("replaceState", { page: null });
+    this.at = S.touched;
+    addEventListener("popstate", (e) => this.moved(e.state));
+    return was;
+  },
+  note() {
+    const now = this.at !== null && this.here(), was = now && this.state();
+    if (!now) return;
+    if (S.touched === this.at || ["page", "half", "within", "about"].every((key) => was?.[key] === now[key])) this.keep("replaceState", now);
+    else if (this.keep("pushState", now, this.step + 1)) this.step += 1;
+    this.at = S.touched;
+  },
+  // (a browser may refuse it, after many steps in a short time for one: the page itself goes on without)
+  state() { try { return history.state; } catch { return null; } },
+  keep(how, now, step = this.step) { try { history[how]({ ...now, step }, ""); return true; } catch { return false; } },
+  closeTop: () => false,                                              // (what lies over the page: app.js)
+  moved(to) {
+    const by = to ? to.step - this.step : 0;
+    if (!by) return;
+    if (by < 0 && this.closeTop()) return history.go(-by);
+    const back = by === -1 && to.page && to.page === this.here()?.page && $("panel").querySelector(":scope > * > .back");
+    this.step = to.step;
+    if (back) back.click();                                           // (it asks first where something is not saved)
+    this.at = S.touched;
+    if (!back) return this.open(to);
+    if (!answerAsk) return;
+    this.step -= by;
+    history.go(-by);
+  },
+  // (one that is not there any more: the Live view)
+  async open({ page, half, about }) {
+    const { step } = this, there = () => page && PANELS[page] && offered(page);
+    if (there() && half > 1) await Halves.ready;
+    if (step !== this.step) return;
+    if (!there()) return $("drawer").hidden || closeDrawer();
+    openDrawer(page, Halves.both[half - 1]);
+    if (about) showRun({ id: about });
+  },
+};
+
 // A tab says that something on its page is typed and not saved.
-const UNSAVED = { runs: ["runEditor", "plannedEditor"], prompts: ["promptEditor"] };
+const UNSAVED = { runs: ["runEditor", "plannedEditor", "plannedOtherEditor"], prompts: ["promptEditor"] };
 function showUnsaved() {
   for (const [page, editors] of Object.entries(UNSAVED)) {
     const mark = $(`${page}-unsaved`);

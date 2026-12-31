@@ -25,6 +25,10 @@ def main():
         assert info["CFBundleVersion"].isdecimal()
         assert not any(p.startswith("macos/") or p == "mac_window.py" for p in names)
         assert 'vm/whpx.py' in names
+        for required in ("harness/peer_messages.py", "harness/shared_engine.py",
+                         "app/second_machine.py", "ui/beside.py",
+                         "ui/static/halves.js", "ui/static/second.js"):
+            assert required in names, required
         assert not build.missing_modules(tree)
         assert build.open_points(tree, product, None) == ["choose --unsigned or --sign for the installer"]
         for version in (product.version, "9.0.0"):

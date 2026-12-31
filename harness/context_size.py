@@ -21,6 +21,16 @@ class SizeError(ValueError):
     """This size cannot be given. The words are the owner's."""
 
 
+def external(values: dict) -> bool:
+    """A local endpoint without a launcher profile. Its loaded size can change independently."""
+    return (
+        values.get("inference") in ("openai", "openai-vision")
+        and not values.get("engine_file")
+        and not values.get("strata_config")
+        and not values.get("cloud_connection")
+    )
+
+
 def _after(args: list[str], flag: str) -> str:
     """The value behind this option, if it stands there once."""
     at = [n for n, arg in enumerate(args[:-1]) if arg == flag]
@@ -58,6 +68,20 @@ def most(values: dict) -> int:
     found = files(values)
     said = gguf.made_for(found[0]) if found else 0
     return said or (STRATA_MOST if values.get("strata_config") else 0)
+
+
+def bytes_each(values: dict) -> float:
+    """The bytes in which a .basalt model's engine keeps each value of a context, by its line, with
+    what it keeps beside them: measured, 1.5 GiB for 131,072 tokens of Qwen4-35B-A3B in int8."""
+    engine = _engine(values)
+    kept = _after(engine.start["args"], "--kv") if engine else ""
+    return {"int8": 1.2, "nvfp4": 0.6, "k8v4": 0.9}.get(kept, 2.4)
+
+
+def choosable(values: dict) -> bool:
+    """Whether a new run can be given another size. An engine that takes the size in its line can,
+    also when its model's file does not say how large it can be: up to the size it was tried with."""
+    return external(values) or _engine(values) is not None or most(values) > 0
 
 
 def _placed_anew(args: list[str], pictures: Path | None) -> list[str]:
@@ -100,23 +124,34 @@ def resized(values: dict, tried: int, size: int) -> dict:
 def _own(values: dict, size: int) -> dict:
     """The same engine with another size in its line, under the yes that was given for it: the
     program and every file it names are the same ones, and only numbers of the line change."""
-    if (engine := _engine(values)) is None:
+    if (engine := _engine(values)) is None or size == engine.asks["context"]:
         return {}
+    try:
+        path, digest = own_engine.changed(
+            Path(values["engine_file"]).parent, engine, *_sized(values, engine, size)
+        )
+    except own_engine.EngineFileError as error:
+        raise SizeError(str(error)) from None
+    return {"engine_file": str(path), "engine_sha256": digest}
+
+
+def engine_sized(values: dict, size: int) -> str:
+    """The hash of the engine that `resized` would write for this size. Writes nothing."""
+    engine = _engine(values)
+    if engine is None or size == engine.asks["context"]:
+        return values.get("engine_sha256") or ""
+    return own_engine.sized(engine, *_sized(values, engine, size)).digest
+
+
+def _sized(values: dict, engine: own_engine.Engine, size: int) -> tuple[dict, dict]:
     before, args = engine.asks["context"], list(engine.start["args"])
-    if size == before:
-        return {}
     if size > before and _fixed(args):
         args = _placed_anew(args, (files(values) or (None, None))[1])
         if _after(args, _EXPERTS):
             args[args.index(_EXPERTS) + 1] = "0"
     if _after(args, _CONTEXT) == str(before):
         args[args.index(_CONTEXT) + 1] = str(size)
-    asks, start = {**engine.asks, "context": size}, {**engine.start, "args": args}
-    try:
-        path, digest = own_engine.changed(Path(values["engine_file"]).parent, engine, asks, start)
-    except own_engine.EngineFileError as error:
-        raise SizeError(str(error)) from None
-    return {"engine_file": str(path), "engine_sha256": digest}
+    return {**engine.asks, "context": size}, {**engine.start, "args": args}
 
 
 def check(size: object, most_: int) -> int:

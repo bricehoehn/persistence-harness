@@ -432,6 +432,20 @@ def rooms(need: Need, each: int, looks: dict) -> dict:
     return out
 
 
+def card_rooms(parts: dict, each: int, looks: dict) -> dict:
+    """`rooms` for a .basalt model. Its engine keeps the contexts on the graphics card, beside every
+    part of the model that has to be there; the experts take what is left."""
+    if not each:
+        return {}
+    out, card = {"each": each}, hardware.best_card(looks["graphics"])
+    if card:
+        aside = ("experts", "gguf", "meta", "tokenizer", "vision")
+        kept = (n for name, n in parts.items() if re.split(r"[/.]", name)[0] not in aside)
+        left = card["memory_gb"] - _gb(sum(kept)) - SPARE_GB
+        out["room"] = max(0, int(left * hardware.GB / each))
+    return out
+
+
 def need_of(name: str, parts: dict) -> Need:
     part, vision = parts[name], "strata-pictures"
     if part.get("engine") != "strata":

@@ -264,6 +264,9 @@ def prepare(preparer: RunPreparer, body: dict, *, authorize=None) -> dict:
         selection["authorize"] = authorize
     if "opening_sha256" in body:
         selection["opening_sha256"] = _digest(body["opening_sha256"])
+    draft = preparer._drafts.get(body["draft_id"])
+    if draft and draft.values.two:
+        raise DraftError("Start this run from the list of runs. It has two models.")
     result = {}
     try:
         key = preparer.prepare(body["draft_id"], version, **selection)
@@ -431,6 +434,7 @@ def save(
         current.values.context_hidden if current else catalog is not None and catalog.named,
         current.values.internet if current else True,
         current.values.end_early if current else False,
+        current.values.two if current else None,
     )
     if "draft_id" in body:
         return _public(store.update(body["draft_id"], body["version"], values))

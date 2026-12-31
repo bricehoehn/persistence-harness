@@ -12,6 +12,8 @@ from harness.run_draft import DraftError
 from harness.run_selection import SelectionError
 from vm import private
 
+from .runs import member_names
+
 ROUTE = "/api/app/backups"
 RUN_ROUTE = ROUTE + "/run"
 RETURN_ROUTE = ROUTE + "/return"
@@ -76,12 +78,18 @@ class Copies:
     def look(self) -> dict:
         new = backup_places.for_new()
         folders = self._registry.folders()
+        models = {}
+        for pair in self._registry.pairs():
+            models |= zip((pair.first, pair.second), member_names(pair), strict=True)
         return {
             "new_runs": str(new or ""),
             "problems": backup_places.problems(str(new), apart=self._apart) if new else [],
             "same_drive": bool(new and backup_places.same_drive(new, self._branches)),
             "open": bool(new and backup_places.can_close(new) is False),
-            "runs": [self._run(key, name, folder) for key, (name, folder) in folders.items()],
+            "runs": [
+                self._run(key, name, folder) | ({"model": models[key]} if key in models else {})
+                for key, (name, folder) in folders.items()
+            ],
             "locked": [_locked(one) for one in backup_return.locked(backup_return.parents())],
             "lost": [
                 {"key": one.key, "name": one.name, "newest": one.newest, "machine": one.machine}

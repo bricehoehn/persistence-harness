@@ -74,8 +74,7 @@ def _context_fields(s: Settings):
     context = set(CONTEXT_OPTIONS)
     llama = PureWindowsPath(s.server_program).name in ("llama-server", "llama-server.exe")
     if s.inference != "managed":
-        told = {"inference": s.inference, "engine_file": s.engine_file}
-        if not context_size.most({**told, "engine_sha256": s.engine_sha256}):
+        if not context_size.choosable(vars(s)):
             context.remove("context_tokens")
     elif not (llama or getattr(s, "strata_config", None)):
         context.remove("context_tokens")

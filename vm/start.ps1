@@ -12,6 +12,7 @@ Start the model's virtual machine headless (no window) and wait until ssh answer
                           (harness setting vm_screens_dir). -LowIntegrity is still accepted
                           and changes nothing.
     ... -Accel tcg      plain emulation instead of the Windows hypervisor (WHPX)
+    ... -Second         this copy's second machine instead of the first (config.ps1)
     ... -ShownTimezone Europe/Berlin     the zone of the times the proxy's refusals tell
                         the model's machine: the life's shown_timezone ("Start the model.cmd" passes
                         it). "local" (this PC's own zone) if not given; "UTC" as before.
@@ -45,7 +46,8 @@ param(
     [ValidateRange(1, 255)][int]$ProfileCpus,
     [ValidateRange(1024, 4194304)][int]$ProfileMemoryMB,
     # By hand, where every run has a disk of its own: the folder of the run whose disk is meant.
-    [string]$ForLife
+    [string]$ForLife,
+    [switch]$Second
 )
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\config.ps1"
@@ -262,7 +264,7 @@ if ($Internet) {
     $proxies = @($inventory | Where-Object { 'proxy', 'tunnel' -contains $_.Role })
     if (-not $proxies) { $inside = Invoke-Guest -Detailed $look $TunnelUser }
     if ($proxies -or $inside.HasOutput) {
-        try { & "$PSScriptRoot\stop.ps1" | Out-Null }
+        try { & "$PSScriptRoot\stop.ps1" -Second:$Second | Out-Null }
         finally {
             if (-not $proxies -and $inside.Cleanup) { Write-Output "WARNING: $($inside.Cleanup)" }
         }

@@ -10,7 +10,7 @@ from dataclasses import replace
 from typing import Optional
 
 from . import archive as A
-from . import carry, context_takeup
+from . import carry, context_takeup, peer_messages
 from . import wake
 from .config import CONTEXT_SETTINGS, LONGEST_PAUSE, MAKER_TEMPLATE, TAKEN_UP
 from .guard import reset_note
@@ -36,6 +36,7 @@ from .notes import UNREADABLE_NOTES
 from .toolcheck import as_openai
 from .text import clip, clip_start
 from .tools import END, END_CONTEXT, READ_MARK, ToolResult, marked
+from .written_calls import only_calls
 from .stops import HarnessStopped
 from .world.files import FilesUnreadable
 
@@ -48,6 +49,7 @@ RECAP_CUT_AT_LIMIT = "the reply reached the room left in the context and was cut
 ENTRY_CUT = "entry_cut:"
 RECAP_WITH_ACTIONS = "the reply had actions in it"
 RECAP_NO_TEXT = "the reply had no text"
+RECAP_ONLY_CALLS = "the reply was nothing but tool calls"
 ENDED_WHILE_ENDING = "terminate_execution_permanently was called while the context was ending"
 
 ENDING_CALLS = ("pause", "set_alarm")
@@ -60,8 +62,8 @@ REJECTED_NOTE = "[your last context was ended because it could not be run any fu
 
 
 
-GATE_CALLS = ("notes_add", "notes_replace", "send_mail", "read_mail", "pause", "set_alarm",
-              "set_watch", END_CONTEXT)
+GATE_CALLS = ("notes_add", "notes_replace", "send_mail", "send_message", "read_mail", "pause",
+              "set_alarm", "set_watch", END_CONTEXT)
 TOOLS_AS_SENT = "tools_as_sent"
 HANDOVER = "handover"
 FIRST, SECOND, GATE = 1, 2, 3
@@ -456,6 +458,8 @@ class Turnover:
             why = RECAP_CUT_AT_LIMIT
         elif not staged and any(b["name"] not in ENDING_CALLS for b in uses):
             why = RECAP_WITH_ACTIONS
+        elif self._keeps_text_only() and self._only_calls(text, uses):
+            why = RECAP_ONLY_CALLS
         else:
 
 
@@ -465,18 +469,19 @@ class Turnover:
         tries = int(self.store.get("recap_tries", 0))
 
         retries = 0 if staged else self.s.recap_retries
-        if why and not guard_reset and tries < retries:
+        again = why == RECAP_ONLY_CALLS and not tries and self._room_to_ask_again(ctx)
+        if again or why and not guard_reset and tries < retries:
             with self.store.tx():
                 self._system_item(SAVED_LINES["record_retry"].format(why=why) if self.s.new_names
                                   else f"journal entry not usable ({why}); asked again")
                 blocks = []
                 for b in uses:
-                    res = ToolResult(NOT_RUN_ENDING)
+                    res = ToolResult(NOT_RUN_CROSSING_MORE if again else NOT_RUN_ENDING)
                     self._finish_run(ctx, b, res)
                     blocks.append({"type": "tool_result", "tool_use_id": b["id"],
                                    "content": self._archive_result(ctx, b, res)})
-                blocks += self._shown(ctx, [self._nothing_saved_line(why),
-                                            self._turnover_prompt()])
+                blocks += self._shown(ctx, [self._keep_line()] if again else
+                                      [self._nothing_saved_line(why), self._turnover_prompt()])
                 self._append_message(ctx, "user", blocks)
                 self.store.set("recap_tries", tries + 1)
                 self.store.set("recap_bad", None)
@@ -512,6 +517,22 @@ class Turnover:
             self._finish_stop(stop)
             raise HarnessStopped(stop)
         return "closed"
+
+    def _keeps_text_only(self) -> bool:
+        return self.s.keep_text_only and unsaid(self.s) and self.s.handover == "staged"
+
+    def _keep_line(self) -> str:
+        return UNSAID_LINES["keep" if self.s.keep_text_only else "keep_before"]
+
+    def _only_calls(self, text: str, uses: list[dict]) -> bool:
+        if not text:
+            return bool(uses)
+        return only_calls(text, {tool["name"] for tool in self.toolbox.definitions()})
+
+    def _room_to_ask_again(self, ctx: int) -> bool:
+        size = self._size_after_reply(ctx)
+        room = self._handover_ceiling(ctx, True) - LINE_ROOM_TOKENS - (size or 0)
+        return room >= self.s.min_reply_tokens
 
     def _closure_stop(self, resets: int, rejected: bool, detail: str) -> str | None:
         """A resumed closure has the same thresholds, even without the server's detail."""
@@ -636,7 +657,7 @@ class Turnover:
                 budgets.get("actions"),
             ),
             "mail": self._fitted(
-                lambda n: carry.carried_mail(
+                lambda n: carry.carried_messages(
                     self.db,
                     replace(self.s, carry_mail_chars=n),
                     prev,
@@ -729,7 +750,7 @@ class Turnover:
 
 
             parts += [carry.Part("actions", actions, s.carry_actions_chars, budgets["actions"]),
-                      carry.Part("mail", lambda n: carry.carried_mail(
+                      carry.Part("mail", lambda n: carry.carried_messages(
                           self.db, replace(s, carry_mail_chars=n), prev,
                           stated=s.carry_mail_chars, lifted=carry.mail_count_lifted(s, n)),
                           s.carry_mail_chars, budgets["mail"]),
@@ -877,7 +898,7 @@ class Turnover:
             elif r["text"] and text in r["text"] and not meta.get("thinking") and (
                     (label == WROTE and r["kind"] == A.THOUGHT)
                     or (label == DID and r["kind"] == A.ACTION)
-                    or (label == SHOWN and r["kind"] in (A.WAKE, A.MAIL_IN))):
+                    or (label == SHOWN and r["kind"] in (A.WAKE, A.MAIL_IN, A.PEER_IN))):
                 return r["id"]
         return None
 
@@ -889,8 +910,9 @@ class Turnover:
         shown = "\n".join(texts)
         ids, calls = [], set()
         rows = self.db.execute("SELECT id, kind, text, meta FROM items WHERE context_no=? AND "
-                               "kind IN (?,?,?,?) ORDER BY id",
-                               (no, A.THOUGHT, A.ACTION, A.MAIL_IN, A.OBSERVATION)).fetchall()
+                               "kind IN (?,?,?,?,?) ORDER BY id",
+                               (no, A.THOUGHT, A.ACTION, A.MAIL_IN, A.PEER_IN,
+                                A.OBSERVATION)).fetchall()
         for r in rows:
             meta = json.loads(r["meta"]) if r["meta"] else {}
             if r["kind"] == A.THOUGHT and not meta.get("thinking") and r["text"] in texts:
@@ -903,6 +925,8 @@ class Turnover:
                 ids.append(r["id"])
                 calls.add(meta.get("tool_use_id"))
             elif r["kind"] == A.MAIL_IN and r["text"] and r["text"] in shown:
+                ids.append(r["id"])
+            elif r["kind"] == A.PEER_IN and peer_messages.body(r["text"]) in shown:
                 ids.append(r["id"])
         ids += [r["id"] for r in rows if r["kind"] == A.OBSERVATION
                 and json.loads(r["meta"] or "{}").get("tool_use_id") in calls]
@@ -988,7 +1012,7 @@ class Turnover:
 
             self._record_template_turn(ctx, tools=self._last_tools(ctx))
             if unsaid(self.s):
-                line = UNSAID_LINES["keep"]
+                line = self._keep_line()
             elif self._quiet_rollover():
                 line = ROLLOVER_LAST
                 if requested:
@@ -1403,7 +1427,8 @@ class Turnover:
             return
         fresh = self._context_line(ctx)
         lines = stale["text"].split("\n")
-        at = next((k for k, line in enumerate(lines) if line.startswith(CONTEXT_LINE)), None)
+        own = wake.split_mail(stale["text"])[0].count("\n") + 1
+        at = next((k for k, line in enumerate(lines[:own]) if line.startswith(CONTEXT_LINE)), None)
         if fresh is None or at is None or lines[at] == CONTEXT_LINE + fresh:
             return
         lines[at] = CONTEXT_LINE + fresh

@@ -12,7 +12,7 @@ import re
 from typing import Callable, Iterator, Optional
 
 from . import archive as A
-from . import file_carrier, mail_files, mailbox, toolcheck
+from . import file_carrier, mail_files, mailbox, peer_messages, toolcheck
 from .archive import Archive, Item
 from .config import LONGEST_PAUSE, Settings, has_messages, message_ends_waits
 from .naming import (
@@ -382,6 +382,23 @@ class ToolBox:
         self._defs[definition["name"]] = definition
         self._handlers[definition["name"]] = handler
 
+    peer = None
+
+    def connect(self, peer: peer_messages.Link) -> None:
+        """The tool of a run that is connected to another."""
+        self.peer = peer
+        self.register(peer_messages.definition(), self._send_message)
+        self._say_what_ends_waits()
+
+    def message_ends_waits(self) -> bool:
+        """Whether any message does: one of the owner's or one of the connected run."""
+        return bool(self.peer) or message_ends_waits(self.s)
+
+    def _send_message(self, i: dict, ctx: Optional[int]) -> ToolResult:
+        if self.peer.send(self.archive, safe_text(i["text"]), ctx, self.calling):
+            return ToolResult(peer_messages.SENT)
+        return ToolResult(peer_messages.FAILED, is_error=True)
+
     def name(self, known_as: str) -> str:
         """The name the model is shown for the tool the harness knows as `known_as` (naming.tool,
         Settings.new_names)."""
@@ -422,14 +439,14 @@ class ToolBox:
 
             return (
                 f"Waits until the time has passed, or until "
-                f"{'a message arrives or ' if message_ends_waits(self.s) else ''}an alarm "
+                f"{'a message arrives or ' if self.message_ends_waits() else ''}an alarm "
                 f"comes due."
             )
         return (
             f"Waits until the time has passed, a message arrives or an alarm "
             f"is due{', whichever is first' if new else ''}. The longest pause "
             f"is {plain_span(self.s.max_sleep_seconds)}."
-            if message_ends_waits(self.s)
+            if self.message_ends_waits()
             else f"Waits until the time has passed or an alarm is due"
             f"{', whichever is first' if new else ''}. The longest pause is "
             f"{plain_span(self.s.max_sleep_seconds)}."
@@ -486,11 +503,14 @@ class ToolBox:
                                                    mailbox=has_messages(self.s),
                                                    app=self.s.post_program,
                                                    second=second(self.s)))
+        self._say_what_ends_waits()
+
+    def _say_what_ends_waits(self) -> None:
         pause = self._pause_text()
         if "set_watch" in self._defs:
             from .watches import description, pause_description
             pause = pause_description(pause)
-            self.describe("set_watch", description(self.s))
+            self.describe("set_watch", description(self.s, self.message_ends_waits()))
         self.describe("pause", pause)
 
     def definitions(self) -> list[dict]:

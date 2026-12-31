@@ -10,8 +10,9 @@ never the archive, which is on the host). The model's next wake must say so plai
 
 The machine must be stopped. Before restoring, the current state is kept as a
 snapshot of its own named pre-restore_<time>, so a restore can itself be undone.
+-Second: the disk of this copy's second machine (config.ps1).
 #>
-param([Parameter(Mandatory)][string]$Name, [string]$ForLife)
+param([Parameter(Mandatory)][string]$Name, [string]$ForLife, [switch]$Second)
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\config.ps1"
 . "$PSScriptRoot\disks.ps1"

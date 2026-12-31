@@ -13,14 +13,17 @@ key if the server wants one, readable by this Windows account on this PC alone. 
 these files, and setup answers only at this PC. So a run that was copied or restored brings no
 program, and a program that has changed is not started before the owner has said yes again.
 
-The program gets exactly these arguments, without a shell."""
+The program runs without a shell. What a pair needs of Basalt or llama-server affects only its
+launch (pair_line)."""
 
+import contextlib
 import hashlib
 import json
 import os
 import re
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass, field
 from functools import cached_property
@@ -29,10 +32,10 @@ from pathlib import Path
 
 import httpx
 
-from . import endpoint, place, power
+from . import endpoint, place, power, shared_engine
 from .config import Settings
 from .control import host_log
-from .server import HEALTH_TIMEOUT, HOST, LlamaServer, ServerFailed
+from .server import HEALTH_TIMEOUT, HOST, LlamaServer, ServerBusy, ServerFailed
 from .windows_secret import protect, unprotect
 
 FOLDER = Path("storage") / "engines"
@@ -42,6 +45,8 @@ LOADING = httpx.codes.SERVICE_UNAVAILABLE
 HASHED_WHOLE = 64 * 1024 * 1024
 MOST_ARGS, MOST_SECONDS = 200, 3600
 GONE_SECONDS = 10.0
+TURN_SECONDS = 60.0
+AT_ONCE_SECONDS = 2.0
 LONGEST_PATH = 1000
 
 SHELLS = {
@@ -51,6 +56,10 @@ SHELLS = {
 }
 _OURS = ("HARNESS_", "APP_", "EMERGENCY_", "STRATA_", "LLAMA_")
 
+LLAMA_SERVER = "llama-server.exe"
+_SLOTS, _SIZE, _SLOT_MOST = ("-np", "--parallel"), ("-c", "--ctx-size"), ("--kv-unified-per-slot",)
+_SHARED = ("-kvu", "--kv-unified")
+
 _KEY_NAMES = ("LLAMA_API_KEY", "VLLM_API_KEY", "STRATA_API_KEY")
 FOUND = {
     "answers": bool,
@@ -58,6 +67,7 @@ FOUND = {
     "thinking": str,
     "sampler": dict,
     "effort": bool,
+    "events": bool,
 }
 THINKING = ("reasoning", "tags", "closing")
 
@@ -117,6 +127,91 @@ class Engine:
     @property
     def folder(self) -> str:
         return self.start["folder"] or str(Path(self.start["program"]).parent)
+
+
+def pair_line(engine: Engine, together: bool | None) -> list[str]:
+    """The line with what a pair needs of Basalt or llama-server, so that each of the two has the
+    whole context size. Never edit the approved single-run profile."""
+    line = engine.line()
+    if together and Path(line[0]).name.lower() == LLAMA_SERVER:
+        return _two_slots(line, engine.asks["context"])
+    if together is None or Path(line[0]).name.lower() != "basalt.exe" or line[1:2] != ["serve"]:
+        return line
+    flag = "--max-running"
+    count = "2" if together else "1"
+    found = [i for i, arg in enumerate(line) if arg.partition("=")[0] == flag]
+    if len(found) > 1 or "--" in line:
+        raise EngineFileError("The Basalt start line is ambiguous. Check --max-running.")
+    if not found:
+        return [*line, flag, count]
+    i = found[0]
+    joined = line[i] != flag
+    if not joined and i + 1 == len(line):
+        raise EngineFileError("The Basalt --max-running option needs a number.")
+    value = line[i].partition("=")[2] if joined else line[i + 1]
+    if not re.fullmatch("[0-9]+", value):
+        raise EngineFileError("The Basalt --max-running option needs a number.")
+    if joined:
+        line[i] = f"{flag}={count}"
+    else:
+        line[i + 1] = count
+    return line
+
+
+def _option(arg: str) -> str:
+    """The name of this option as llama-server reads it: with - for _ after a leading --."""
+    name = arg.partition("=")[0]
+    return name.replace("_", "-") if name.startswith("--") else name
+
+
+def _number(line: list[str], names: tuple[str, ...]) -> tuple[int, int] | None:
+    """(where the number of this llama-server option stands, the number). None: not in the line."""
+    found = [i for i, arg in enumerate(line) if _option(arg) in names]
+    if not found:
+        return None
+    if len(found) > 1:
+        raise EngineFileError(f"The llama-server start line is ambiguous. Check {names[0]}.")
+    at = found[0] if "=" in line[found[0]] else found[0] + 1
+    value = line[at].rpartition("=")[2] if at < len(line) else ""
+    if not re.fullmatch("-?[0-9]+", value):
+        raise EngineFileError(f"The llama-server {names[0]} option needs a number.")
+    return at, int(value)
+
+
+def slots(line: list[str]) -> int | None:
+    """How many requests at once this llama-server line names."""
+    found = _number(line, _SLOTS)
+    return found and found[1]
+
+
+def _two_slots(line: list[str], context: int) -> list[str]:
+    """Room for two requests, each with the whole context: llama-server divides -c by -np, unless
+    the requests share it. A line that has this room stays. The option for sharing is left out, not
+    denied: builds from before --no-kv-unified would not start with that."""
+    many, size, most = (_number(line, names) for names in (_SLOTS, _SIZE, _SLOT_MOST))
+    apart = not any(_option(arg) in _SHARED for arg in line)
+    whole = many and size and many[1] > 1 and size[1] >= many[1] * context
+    if whole and apart and (most is None or most[1] >= context):
+        return line
+    for found, name, value in (
+        (many, _SLOTS[0], 2),
+        (size, _SIZE[0], max(2 * context, size[1] if size else 0)),
+        (most, "", context),
+    ):
+        if found:
+            before, joined, _ = line[found[0]].rpartition("=")
+            line[found[0]] = f"{before}{joined}{value}"
+        elif name:
+            line += [name, str(value)]
+    return [arg for arg in line if _option(arg) not in _SHARED]
+
+
+def sharing_digest(digest: str, together: bool | None) -> str:
+    """Do not join a single run or a pair started with a different concurrency setting."""
+    if together is None:
+        return digest
+    data = json.dumps([digest, together])
+    return hashlib.sha256(data.encode()).hexdigest()
 
 
 def _local(value: object, what: str, *, folder: bool = False) -> str:
@@ -306,11 +401,15 @@ def changed(folder: Path, engine: Engine, asks: dict, start: dict) -> tuple[Path
     yes = _yes(folder, engine.digest)
     if "seen" not in yes:
         raise EngineFileError(f"There is no yes for this engine on this PC. {AGAIN}")
-    new = _checked({"version": 1, "asks": asks, "start": start, "found": engine.found})
+    new = sized(engine, asks, start)
     path = folder / f"{new.digest}.json"
     if not (path.is_file() and _yes(folder, new.digest)):
         path = write(folder, new, yes["seen"], yes.get("key", ""))
     return path, new.digest
+
+
+def sized(engine: Engine, asks: dict, start: dict) -> Engine:
+    return _checked({"version": 1, "asks": asks, "start": start, "found": engine.found})
 
 
 def _yes(folder: Path, digest: str) -> dict:
@@ -395,9 +494,15 @@ class OwnEngine(LlamaServer):
         self.engine, self._agreed = engine, agreed
         self._job, self._record = "", None
         self.left = ""
+        self._shared: shared_engine.Shared | None = None
+        self._mine, self._waits, self._launching = "", 0, False
+        self._joined, self._began = False, 0.0
 
     def command(self) -> list[str]:
-        return self.engine.line()
+        try:
+            return pair_line(self.engine, self.s.together)
+        except EngineFileError as error:
+            raise ServerFailed(str(error)) from None
 
     def lora(self):
         return [], self.engine.folder
@@ -410,8 +515,24 @@ class OwnEngine(LlamaServer):
     def start_seconds(self) -> float:
         return self.engine.start["seconds"]
 
+    @property
+    def log_path(self) -> Path:
+        shared = self._sharing()
+        return shared.log if shared else super().log_path
+
+    def _sharing(self) -> shared_engine.Shared | None:
+        """Where runs that work at the same time meet over this engine. Not in the test of an
+        engine nobody has agreed to yet, and only where Windows' jobs hold it."""
+        if sys.platform != "win32" or self._agreed is not None:
+            return None
+        digest = sharing_digest(self.engine.digest, self.s.together)
+        if self._shared is None or self._shared.digest != digest and not self._proc:
+            self._shared = shared_engine.Shared(home(), digest)
+        return self._shared
+
     def new_key(self) -> str:
-        return key_of(self.engine) or super().new_key()
+        self._mine = key_of(self.engine) or super().new_key()
+        return self._mine
 
     def _launch_environment(self, key: str) -> dict[str, str]:
         return _own_environment(key)
@@ -422,6 +543,8 @@ class OwnEngine(LlamaServer):
 
     def _write_record(self, pid: int) -> None:
         extra = {"program": self.engine.start["program"], "port": self.port, "job": self._job}
+        if self._shared:
+            extra |= {"shared": self._shared.digest, "by": os.getpid()}
         power.write_record(self.record_path, pid, **extra)
         self._record = power.read_record(self.record_path)
 
@@ -457,12 +580,142 @@ class OwnEngine(LlamaServer):
         if self.running():
             return
         self._confirm()
-        super().start()
+        if not self._sharing():
+            super().start()
+        else:
+            self._start_or_join()
         try:
             self._only_here()
+            program_name = Path(self.engine.start["program"]).name.lower()
+            if self.s.together is not None and program_name == LLAMA_SERVER:
+                self._check_slots()
         except ServerFailed:
             self.stop()
             raise
+
+    def _check_slots(self) -> None:
+        """Only plain chat requests use these slots. No per-run slot save or restore."""
+        try:
+            response = httpx.get(
+                f"{self.base_url}/props", timeout=HEALTH_TIMEOUT, headers=self._key_header(),
+                trust_env=False,
+            )
+            response.raise_for_status()
+            props = response.json()
+            slots = props["total_slots"]
+            size = props["default_generation_settings"]["n_ctx"]
+        except (httpx.HTTPError, OSError, ValueError, KeyError, TypeError):
+            raise ServerFailed("Cannot verify llama-server's slots and context per slot.") from None
+        need = 2 if self.s.together else 1
+        if type(slots) is not int or slots < need or type(size) is not int or size < self.s.context_tokens:
+            raise ServerFailed(
+                f"This pair needs {need} llama-server slot(s) with at least "
+                f"{self.s.context_tokens} tokens per slot. Check the server settings."
+            )
+
+    def check_port(self) -> None:
+        """An engine that this run may join answers there for a good reason."""
+        shared = self._sharing()
+        if shared and not self._launching:
+            with shared.turn(TURN_SECONDS) as held:
+                with contextlib.suppress(shared_engine.Unclear):
+                    if held and shared.running():
+                        return
+        super().check_port()
+
+    def _start_or_join(self) -> None:
+        """The engine that another run works with, or a program of its own. The whole engine file
+        has to be the same: its line, its address, its size and what was found about it."""
+        shared = self._sharing()
+        with shared.turn(TURN_SECONDS) as held:
+            if not held:
+                raise ServerFailed("Another run is starting or ending this engine just now.")
+            try:
+                found = shared.running()
+            except shared_engine.Unclear as error:
+                if shared.others():
+                    raise ServerBusy(f"{error} Another run uses it. Nothing was ended.") from None
+                found = None
+            proc = self._join(shared, found) if found else None
+            self._joined = proc is not None
+            if proc is None:
+                proc = self._launch_shared(shared)
+        self._waits = threading.get_ident()
+        try:
+            self._until_ready(proc)
+            shared.answered()
+        except (OSError, ServerFailed) as error:
+            if not isinstance(error, ServerFailed):
+                self.stop()
+                raise ServerFailed(f"The engine could not be recorded: {error}") from None
+            with shared.turn(AT_ONCE_SECONDS):
+                shared.leave()
+            raise
+        finally:
+            self._waits = 0
+
+    def _join(self, shared, found: dict):
+        if found["port"] != self.port or found["program"] != self.engine.start["program"]:
+            raise ServerBusy("The engine that runs could not be verified. Nothing was ended.")
+        proc = shared_engine.join(found)
+        if proc is None:
+            return None
+        try:
+            if self._another_answers(proc):
+                raise ServerBusy(
+                    f"Another program answers at port {self.port}, not the engine. Nothing was ended."
+                )
+            shared.use()
+            with self._process_lock:
+                self._proc = proc
+            self._job, self._began = found["job"], found["began"]
+            with self._record_lock:
+                self._write_record(proc.pid)
+        except BaseException as error:
+            shared_engine.let_go(proc)
+            with contextlib.suppress(OSError):
+                self._forget(proc)
+            with self._process_lock:
+                self._proc = None
+            shared.leave()
+            if isinstance(error, OSError):
+                raise ServerFailed(f"The engine could not be recorded: {error}") from None
+            raise
+        self.api_key, self.started_at = found["key"], time.time()
+        return proc
+
+    def _another_answers(self, proc) -> bool:
+        """Whether something that is not the engine has its port. None at all: it still loads."""
+        from .world.shell import job_processes
+
+        here = {pid for _address, port, pid in power.tcp_sockets() if port == self.port}
+        return bool(here) and not here & set(job_processes(proc) or ())
+
+    def _launch_shared(self, shared):
+        """Whoever else used the last one has lost it, and joins this one."""
+        self._launching, self._began = True, time.monotonic()
+        try:
+            shared.use()
+            proc = self._launch()
+            shared.write(
+                pid=proc.pid,
+                created=self._record["created"],
+                began=self._began,
+                program=self.engine.start["program"],
+                port=self.port,
+                job=self._job,
+                key=self._mine,
+            )
+        except BaseException as error:
+            if self._proc is not None:
+                super().stop(at_once=True)
+            shared.leave()
+            if isinstance(error, (OSError, KeyError, TypeError)):
+                raise ServerFailed(f"The engine could not be recorded: {error}") from None
+            raise
+        finally:
+            self._launching = False
+        return proc
 
     def _only_here(self) -> None:
         """The address is really this program's, and nobody but this PC reaches it."""
@@ -488,21 +741,51 @@ class OwnEngine(LlamaServer):
 
     def _health(self) -> int | None:
         """Ready when it lists its models. llama-server says at /health that it still loads."""
+        proc = self._proc
         try:
+            if self._joined and self._waits and proc is not None and self._another_answers(proc):
+                return None
             if httpx.get(self.health_url, timeout=HEALTH_TIMEOUT).status_code == LOADING:
                 return LOADING
             answer = httpx.get(
                 f"{self.base_url}/v1/models", timeout=HEALTH_TIMEOUT, headers=self._key_header()
             )
             return answer.status_code
-        except httpx.HTTPError:
+        except (OSError, httpx.HTTPError):
             return None
 
     def stop(self, at_once: bool = False) -> None:
-        proc = self._proc or self._winding
-        super().stop(at_once)
+        proc, shared = self._proc or self._winding, self._shared
+        if proc is None or shared is None:
+            super().stop(at_once)
+        elif self._let_go(proc, shared, at_once):
+            return
         if proc is not None:
             self._see_gone(proc)
+
+    def _let_go(self, proc, shared, at_once: bool) -> bool:
+        """Whether the engine goes on for another run. This one's hold on it ends either way. Not
+        known counts as another run: with nobody left, Windows ends the engine itself. One that
+        has had its whole time to get ready and has answered nobody who still uses it is ended for
+        all who wait."""
+        waited = time.monotonic() - self._began >= self.start_seconds()
+        silent = waited and self._waits == threading.get_ident()
+        with shared.turn(AT_ONCE_SECONDS if at_once else TURN_SECONDS) as held:
+            try:
+                goes_on = not held or shared.others(answered=silent)
+            except OSError:
+                goes_on = True
+            if not goes_on:
+                super().stop(at_once)
+                with contextlib.suppress(OSError):
+                    shared.record.unlink()
+            else:
+                with self._process_lock:
+                    self._winding, self._proc = proc, None
+                shared_engine.let_go(proc)
+                self._forget(proc)
+            shared.leave()
+        return goes_on
 
     def _see_gone(self, proc: subprocess.Popen) -> None:
         """Counted, not believed: nothing left of all it started, and its port silent."""

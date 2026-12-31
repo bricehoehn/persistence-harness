@@ -9,7 +9,9 @@ vm\qmp.py (no harness code). Where the machine and its programs are comes from t
 steps go on with what the life's settings and the process list show, and the result is NOT KNOWN.
 Once the machine it was given is dealt with, it looks for any other machine that this copy's
 vm\supervise.py keeps on, and, for a run without a machine, for a QEMU left on in the place file's
-machine. Each is cut off and frozen as well, and the result is then NOT KNOWN.
+machine. Each is cut off and frozen as well, and the result is then NOT KNOWN. Where this copy has
+two machines (place-2.txt names the second), both are known: each is marked, cut off and frozen,
+whichever the life has, and that alone does not make the result NOT KNOWN.
 
 Each step on its own, in this order, as the Python stop does: (0) the marks that keep
 everything stopped (the life's emergency mark, the stop request "now", the model's machine's
@@ -374,6 +376,14 @@ if ($Life -and -not $scopeProblems) {
 }
 $defaultMachine = [string]$Place['machine']
 $defaultPort = [string]$Place['ssh port']
+# This copy's second machine: empty while there is none.
+$secondMachine = ''; $secondPort = ''; $secondProblem = ''
+if ($defaultMachine -and $Place['folder'] -and (Test-Path -LiteralPath "$($Place['folder'])\place-2.txt")) {
+    try {
+        $second = Read-Place (Split-Path $PSScriptRoot -Parent) -Second
+        $secondMachine = [string]$second['machine']; $secondPort = [string]$second['ssh port']
+    } catch { $secondProblem = "NOT KNOWN: the second machine: $($_.Exception.Message)" }
+}
 function Get-ActiveMachineRoot([string[]]$Lines) {
     # Recognize only the documented setting shapes. Remove complete string lists
     # (server_args, search_sites) before testing individual lines.
@@ -471,9 +481,10 @@ if ($PlaceProblem) {
         $on = @(Get-SupervisedMachines @() | Where-Object { -not $VmRoot -or $_.Root -ieq $VmRoot })
         if ($on.Count -eq 1) { $VmRoot = $on[0].Root; $defaultMachine = $VmRoot; $defaultPort = $on[0].Port }
     }
-} elseif ($VmRoot -and -not $MachineGiven -and $VmRoot -ine $defaultMachine) {
+} elseif ($VmRoot -and -not $MachineGiven -and $VmRoot -ine $defaultMachine -and (-not $secondMachine -or $VmRoot -ine $secondMachine)) {
     $scopeProblems += "NOT KNOWN: the life's settings name another machine than the place file"
 }
+if ($secondProblem) { $scopeProblems += $secondProblem }
 if ($Life -and $VmRoot -and -not (Test-Path -LiteralPath $VmRoot -PathType Container -ErrorAction SilentlyContinue)) {
     $scopeProblems += 'NOT KNOWN: the machine folder could not be verified'
 }
@@ -538,7 +549,7 @@ if ($VmRoot) {
     # Nothing here may keep the stop from going on as it did with 2222 alone.
     $portUnclear = $true
     try {
-        $read = Get-TunnelPorts $(if (Test-SamePath $VmRoot $defaultMachine) { $defaultPort }) $settingsLines
+        $read = Get-TunnelPorts $(if (Test-SamePath $VmRoot $defaultMachine) { $defaultPort } elseif ($secondMachine -and (Test-SamePath $VmRoot $secondMachine)) { $secondPort }) $settingsLines
         if ($read.Ports) { $TunnelPorts = @($read.Ports); $portUnclear = $read.Unclear }
         if ($read.Differ) { $scopeProblems += "NOT KNOWN: the life's settings name another ssh port than the place file" }
     } catch { }
@@ -703,6 +714,18 @@ function Get-NetworkRole([string]$Line, [string]$Image, [string]$Logs, [string]$
     return $Kind
 }
 
+function Test-OthersTunnel([string]$Line, [string]$Image) {
+    # Whether this is shown to be the tunnel of this copy's other machine, by the same whole
+    # command line that shows one to be this machine's.
+    if (-not $secondMachine) { return $false }
+    foreach ($m in @(@{ Root = $defaultMachine; Port = $defaultPort }, @{ Root = $secondMachine; Port = $secondPort })) {
+        if (Test-SamePath $m.Root $VmRoot) { continue }
+        $TunnelPorts = @($m.Port)
+        if ((Get-NetworkRole $Line $Image "$($m.Root)\logs\egress" "$($m.Root)\keys\" '' '') -eq 'tunnel') { return $true }
+    }
+    return $false
+}
+
 $script:ListingFailed = $false
 # Keep uncertainty across listings, separately from rows authorized for action.
 $script:TestProcessUnknown = $false
@@ -776,6 +799,7 @@ function Find-Processes {
         }
         $networkRole = if ($eligible -and $VmRoot -and -not $role) { Get-NetworkRole $line $exe $logDir $keys $proxyScript $p.Name }
         if ($networkRole -in 'proxy', 'tunnel') { $role = $networkRole }
+        elseif ($networkRole -and $exe -and (Test-OthersTunnel $line $exe)) { $networkRole = $null }
         $launch = if (-not $role -and ([string]$p.Name -match '^pythonw?\.exe$')) { Get-HarnessLaunch $line }
         if ($launch.Unknown) {
             if (-not $TestFolder) { $role = 'ambiguous python' }
@@ -1071,7 +1095,10 @@ function Invoke-QmpStop {
 function Stop-UnnamedMachines {
     # The machines that nothing named to this stop, only once the known one is dealt with: each is
     # marked, cut off and frozen as that one was. Returns the problems, never none for one that was on.
-    $others = @(Get-SupervisedMachines @($VmRoot))
+    # Where this copy has two machines both are known: one that was on is then no problem by itself.
+    $own = @(if ($secondMachine) { @{ Root = $defaultMachine; Port = $defaultPort }; @{ Root = $secondMachine; Port = $secondPort } })
+    $own = @($own | Where-Object { -not $VmRoot -or -not (Test-SamePath $_.Root $VmRoot) })
+    $others = $own + @(Get-SupervisedMachines (@($VmRoot) + @($own | ForEach-Object { $_.Root })))
     foreach ($why in $script:UnclearMachines) { "NOT KNOWN: a machine that nothing named to this stop could not be ruled out: $why" }
     if (-not $VmRoot -and -not $PlaceProblem -and $defaultMachine -and -not @($others | Where-Object { Test-SamePath $_.Root $defaultMachine })) {
         # A run without a machine: the place file's can be left on, its supervisor ended. Its QEMU
@@ -1084,13 +1111,16 @@ function Stop-UnnamedMachines {
         # (Every step below reads these names, so they stand for this machine in here only.)
         $VmRoot = $m.Root; $VmPython = "$VmRoot\egress-python\python.exe"; $RunDir = "$VmRoot\run"
         $TunnelPorts = @('2222', $m.Port); $Lives = @(); $machinePath = "$VmRoot\emergency-stop.txt"
-        $step = "3b. the machine in $VmRoot, which nothing named to this stop"
-        "NOT KNOWN: a machine was on that nothing named to this stop ($VmRoot)"
+        $isOwn = [bool]@($own | Where-Object { $_.Root -eq $m.Root })
+        $step = "3b. the machine in $VmRoot, which $(if ($isOwn) { 'no run stopped here has' } else { 'nothing named to this stop' })"
+        if (-not $isOwn) { "NOT KNOWN: a machine was on that nothing named to this stop ($VmRoot)" }
+        elseif (-not (Test-Path -LiteralPath $VmRoot -PathType Container)) { "NOT KNOWN: the machine folder $VmRoot could not be verified"; continue }
         $gen = "$RunDir\stop-generation"; $n = 0
         try { $n = [int64](([string](Get-Content $gen -Raw -ErrorAction Stop)).Trim().Split('-')[0]) } catch { }
         $ok = Write-Mark $gen ("{0}-{1}" -f ($n + 1), [guid]::NewGuid().ToString('N').Substring(0, 8)) 'its stop count'
         $machineMark = $machineMark.Replace("uncounted $id`n", '') + $(if (-not $ok) { "uncounted $id`n" })
-        $null = Write-EmergencyMark $machinePath $machineMark 'its emergency mark'
+        $marked = Write-EmergencyMark $machinePath $machineMark 'its emergency mark'
+        if ($isOwn -and -not ($marked -and $ok)) { "NOT KNOWN: the stop of the machine in $VmRoot could not be marked and counted" }
         Stop-Roles @('proxy', 'tunnel') "$step, its way out"
         if (-not (Invoke-QmpStop)) { Stop-Roles @('qemu') $step }
         if ($DryRun) { continue }
@@ -1241,7 +1271,8 @@ try {
         Start-Sleep -Seconds 3
         $problems += @(Test-Stopped $true)
         if ($Lives.Count -gt 1) {
-            $scope = if ($VmRoot) { "The only machine checked was $VmRoot" } else { "No machine was verified" }
+            $scope = if ($secondMachine) { "The machines checked were $defaultMachine and $secondMachine" }
+                     elseif ($VmRoot) { "The only machine checked was $VmRoot" } else { "No machine was verified" }
             $problems += "NOT KNOWN: multiple lives were found. $scope"
         }
         if (-not $LivesListed) { $problems += 'NOT KNOWN: whether a harness of another life runs could not be looked at (the processes could not be listed)' }

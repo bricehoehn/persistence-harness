@@ -273,8 +273,9 @@ def _parts(home: Path | None) -> list[Path]:
         homes.append(here.engine.parents[2])
     if here.machine and here.machine.name == "machine":
         homes.append(here.machine.parent)
-    found = [one / name for one in homes for name in ("engine", "models", "machine")]
-    return [*found, *([here.machine] if here.machine else [])]
+    names = ("engine", "models", "machine", place.SECOND_MACHINE)
+    found = [one / name for one in homes for name in names]
+    return [*found, *([here.machine, place.beside(here.machine)] if here.machine else [])]
 
 
 def problems(folder: str, *, apart: tuple[Path, ...] = (), home: Path | None = None) -> list[str]:

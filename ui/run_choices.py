@@ -5,6 +5,7 @@ import hmac
 import re
 import secrets
 import threading
+from contextlib import suppress
 from pathlib import Path
 from time import monotonic
 
@@ -172,6 +173,14 @@ class RunChoices:
         current, name = registry.current_run(server.life.folder)
         return registry, current, name
 
+    def pair_of(self, server) -> dict | None:
+        """What the page says of the two, if the open run is one of them."""
+        with suppress(SelectionError):
+            registry, current, _ = self._current(server)
+            pair = registry.pair_of(current.run_id)
+            return pair and {**pair.told(), "here": current.run_id}
+        return None
+
     def page(self, server, query: dict[str, list[str]], *, trashed: bool = False) -> dict:
         if query and (query.keys() != {"before"} or len(query["before"]) != 1):
             raise SelectionError("Invalid run page.")
@@ -180,6 +189,7 @@ class RunChoices:
         rows = registry.list_runs(
             before=query["before"][0] if query else None, limit=PAGE_SIZE + 1, trashed=trashed
         )
+        beside = {pair.second for pair in registry.pairs()}  # (the first stands for both)
         return {
             "current": {
                 "run_id": current.run_id,
@@ -197,7 +207,7 @@ class RunChoices:
                     "revision": r.revision,
                 }
                 for r in rows[:PAGE_SIZE]
-                if r.run_id != current.run_id
+                if r.run_id != current.run_id and r.run_id not in beside
             ],
             "next_before": rows[PAGE_SIZE - 1].run_id if len(rows) > PAGE_SIZE else None,
         }

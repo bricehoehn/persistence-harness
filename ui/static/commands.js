@@ -8,7 +8,7 @@ const COMMANDS = {
   status: { about: "What it does now", run: () => commandSaid(statusWords()) },
   stop: { about: "Stops the run", run: () => pressPower("stop", "It is not running.") },
   start: { about: "Starts the run", run: () => pressPower(S.status?.running && !$("pc-continue").hidden ? "continue" : "start", "It is running already.") },
-  find: { about: "Searches the archive", takes: "words", run: (words) => { $("search").value = words; search(words); } },
+  find: { about: "Searches the archive", takes: "words", run: (words) => { $("search").value = words; searchAll(words); } },
   rename: { about: "Gives it another name", takes: "name", offered: () => canRename(), run: async (name) => commandSaid(await renameRun(name)) },
   save: { about: "Saves a checkpoint", offered: () => checkpointsEnabled(), run: () => saveCheckpoint(commandSaid) },
   switch: { about: "Opens the list of your runs", offered: () => hasRuns(), run: () => openDrawer("runs") },
@@ -95,7 +95,7 @@ function lookForCommand() {
   if (typed === null) return closeCommands();
   const names = offeredCommands(), fits = [...names.filter((name) => name.startsWith(typed)), ...names.filter((name) => typed && !name.startsWith(typed) && COMMANDS[name].about.toLowerCase().includes(typed))];
   const box = $("command-list");
-  box.replaceChildren(...(fits.length ? fits.map((name) => el("div", { role: "option", id: `command-${name}`, "data-name": name, onclick: () => writeCommand(name) },
+  box.replaceChildren(...(fits.length ? fits.map((name) => el("div", { role: "option", id: `command-${Half.run && "other-"}${name}`, "data-name": name, onclick: () => writeCommand(name) },
     el("strong", {}, ...commandName(name)), el("span", { class: "muted", text: COMMANDS[name].about })))
     : [el("div", { class: "muted", text: "No such command." })]));
   box.hidden = false;

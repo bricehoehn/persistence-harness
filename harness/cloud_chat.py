@@ -22,6 +22,7 @@ context and to search nothing, whatever stands in the user's settings there."""
 import hashlib
 from dataclasses import dataclass, field
 
+from . import wake
 from .local_client import _unwritable, _whole, to_openai_messages
 from .model import KEPT, ModelUnavailable
 from .toolcheck import as_openai
@@ -44,6 +45,7 @@ class Ways:
     cost: str = ""
     lines_in_results: bool = False
     short_ids: bool = False
+    clock_in_turn: bool = False
     as_recorded: bool = True
     more: dict = field(default_factory=dict)
 
@@ -62,7 +64,7 @@ WAYS = {
         },
     ),
     "deepseek": Ways(back=CONTENT),
-    "google": Ways(back=EXTRA, effort="thinking_level"),
+    "google": Ways(back=EXTRA, effort="thinking_level", clock_in_turn=True),
     "xai": Ways(
         length="max_completion_tokens", same_place="prompt_cache_key", cost="cost_in_usd_ticks"
     ),
@@ -71,6 +73,7 @@ WAYS = {
         asks_for_usage=False,
         same_place="prompt_cache_key",
         lines_in_results=True,
+        clock_in_turn=True,
         short_ids=True,
     ),
 }
@@ -134,6 +137,9 @@ def _messages(how: Ways, system, messages, line_role, defused) -> list[dict]:
         defused=defused,
         as_recorded=how.as_recorded,
     ):
+        if line_role == "events" and how.clock_in_turn and out and sent["role"] == "system":
+            # Keep a single initial system message on these connections.
+            sent = {"role": "user", "content": wake.mark_event(sent["content"])}
         if sent["role"] == "assistant":
             _as_it_came(how, sent, next(replies), ids)
             if not (sent["content"] or sent.keys() - {"role", "content"}):
@@ -142,6 +148,8 @@ def _messages(how: Ways, system, messages, line_role, defused) -> list[dict]:
             own = sent["tool_call_id"]
             sent["tool_call_id"] = ids.get(own, own)
         elif how.lines_in_results and out and out[-1]["role"] == "tool":
+            # The message heading stays with the text, including when read_mail
+            # returned the heading and the body as separate parts.
             out[-1]["content"] = _together(out[-1]["content"], sent["content"])
             continue
         out.append(sent)

@@ -2,8 +2,10 @@
 
 import sys
 import threading
+import time
 import webbrowser
 from contextlib import contextmanager, suppress
+from functools import partial
 from pathlib import Path
 
 from harness import approval_session, cloud, own_engine, place, startguard
@@ -15,8 +17,9 @@ from harness.run_library import _identity
 from harness.run_prepare import as_made
 from harness.run_selection import RunSelection, _inspect, _label
 
-from . import access, copies, run_drafts, run_start, runs
+from . import access, copies, identity, run_drafts, run_start, runs
 from .application import checkpoints_of
+from .beside import Beside, about_one_run
 from .life import RUN_REGISTRY, Life
 from .run_choices import _FORWARDED
 from .run_host import RunHost
@@ -26,6 +29,7 @@ _FOLDERS = ("registry", "drafts", "prompts", "prepared", "branches", "recovery")
 _OPTIONAL = (cloud.FOLDER.name, own_engine.FOLDER.name)
 _LOCK = "viewer.lock"
 START_CLOSES = 60.0
+BESIDE_SECONDS = 60.0
 _ACCESS = "access"
 
 
@@ -58,6 +62,7 @@ class _Listener(WindowServer):
     daemon_threads = False
     timeout = 0.2
     moves = True
+    looks_beside = 0.0
 
     @property
     def page(self):
@@ -75,6 +80,7 @@ class _Managed:
         self.backend = backend
         self._listeners = set()
         self._guard = threading.RLock()
+        self._pairing = threading.Lock()
         self._closing = False
         self.finished = threading.Event()
         self.host = None
@@ -92,7 +98,7 @@ class _Managed:
 
     def _owned(self, server):
         with self._guard:
-            return not self._closing and server in self._listeners and not server.closing
+            return not self._closing and server.shown in self._listeners and not server.closing
 
     def _bind(self, server):
         folder = server.life.folder
@@ -108,7 +114,7 @@ class _Managed:
         _storage(recovery)
 
         vm = server.life.s.world == "vm"
-        machine = self.application.machine if vm else None
+        machine = self.application.machine.of_run(folder) if vm else None
 
         def owner(request):
             return request.server is server and self._owned(server)
@@ -134,7 +140,7 @@ class _Managed:
             and server.enable_run_choices(self.host, direct_owner=owner)
         ):
             raise ValueError("The local owner services could not be bound.")
-        server.enable_checkpoint_deletion(lambda key: server._choices.needs(server, key))
+        server.enable_checkpoint_deletion(lambda key: server._choices.needs(server.shown, key))
 
         server._checkpoints[0].finish_loading(lambda raw: self._saving(server, raw))
         if vm:
@@ -178,16 +184,84 @@ class _Managed:
     def _profiles(self):
         return self.catalog.current().profiles() if self.catalog else []
 
+    def _member(self, server, run_id, path):
+        """What answers for this run on the page of `server`: itself, for the open run, or the
+        other one of its pair. None for every other run. Looked up for each request."""
+        if server.closing:
+            return None
+        try:
+            if not (own := getattr(server, "run_id", "")):
+                own = server.run_id = self.registry.current_run(server.life.folder)[0].run_id
+            if run_id == own:
+                return server
+            pair = self.registry.pair_of(own)
+            if not pair or run_id not in pair.runs or not about_one_run(path):
+                return None
+            return self._beside(server, run_id)
+        except Exception:
+            # (a stop does not wait for the list of runs: it goes where the last look led)
+            known = server.beside
+            if path in identity.ALWAYS and known and known.run_id == run_id and not known.closing:
+                return known
+            return None
+
+    def _beside(self, server, run_id):
+        with self._pairing:
+            if server.beside is None:
+                folder = self.registry.resolve(run_id)
+                life = self._opened(folder)
+                other = None
+                try:
+                    other = Beside(life, server, run_id)
+                    self._bind(other)
+                    with self._guard:
+                        if self._closing or not server._serving():
+                            raise RuntimeError("The viewer is closing.")
+                        server.beside = other
+                except BaseException:
+                    if other:
+                        other.server_close()
+                    life.close()
+                    raise
+            return server.beside
+
+    def _look_beside(self, server):
+        """The other one of a pair does what is planned for it also while no page asks for it."""
+        with suppress(Exception):
+            own = server.run_id = self.registry.current_run(server.life.folder)[0].run_id
+            pair = self.registry.pair_of(own)
+            if pair:
+                self._beside(server, pair.other(own))
+            else:
+                server.looks_beside = float("inf")
+
+    def _serve_beside(self, server):
+        if server.beside:
+            server.beside.service_actions()
+        elif server._serving() and time.monotonic() >= server.looks_beside:
+            server.looks_beside = time.monotonic() + BESIDE_SECONDS
+            threading.Thread(target=self._look_beside, args=(server,), daemon=True).start()
+
+    def _end_beside(self, server):
+        with self._pairing:
+            if other := server.beside:
+                try:
+                    other.server_close()
+                finally:
+                    other.life.close()
+
     def _serve(self, server):
         try:
             while not server.closing:
                 server.handle_request()
                 server.service_actions()
+                self._serve_beside(server)
                 if self.runs and server.transition.state == "open":
                     self.runs.tidy(server.note_line)
         finally:
             try:
                 server.server_close()
+                self._end_beside(server)
                 server.life.close()
             finally:
                 with self._guard:
@@ -204,16 +278,21 @@ class _Managed:
             if worker.is_alive():
                 raise RuntimeError("The viewer is still closing.")
 
-    def open(self, folder):
+    def _opened(self, folder):
         life = Life(life_folder=folder, allow_first_start=True, application=self.application)
         if folder.parent not in (self.storage / "prepared", self.storage / "branches"):
             life.initial_of = self.storage / RUN_REGISTRY
+        return life
+
+    def open(self, folder):
+        life = self._opened(folder)
         server = None
         try:
             mode = "staged" if self.host else "active"
             server = _Listener(life, port=0, handover=mode)
             server.finished = self.finished
             server.access = self.access
+            server.members = partial(self._member, server)
             server.RequestHandlerClass = _LocalHandler
             if not self.host:
                 self.host = RunHost(

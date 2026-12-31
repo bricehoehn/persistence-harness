@@ -219,9 +219,12 @@ class News:
         self._most = 0
         self._asks: set[str] = set()
 
-    def look(self, life, trouble: str, load: dict | None, asks: list[dict]) -> list[tuple]:
-        """(kind, title[, text]) for each. `life`: the run shown, or None while its page is away."""
-        found = [] if life is None else self._of_run(life)
+    def look(
+        self, life, trouble: str, load: dict | None, asks: list[dict], name: str = ""
+    ) -> list[tuple]:
+        """(kind, title[, text]) for each. `life`: the run shown, or None while its page is away.
+        `name`: as for of_run."""
+        found = [] if life is None else self.of_run(life, name)
         if trouble and not self._trouble:
             found.append((WRONG, "The page of the run cannot be opened"))
         self._trouble = trouble
@@ -234,13 +237,15 @@ class News:
         self._asks = {ask["id"] for ask in asks}
         return found
 
-    def _of_run(self, life) -> list[tuple]:
+    def of_run(self, life, name: str = "") -> list[tuple]:
+        """`name`: what to call it when that is not the run's own name (one of two models)."""
+        name = name or life.name
         letters, alert = set(life.unread()), life._alerts()["alert"] or {}
         session = life.approval_session
         waits = session.pending() if session is not None else None
 
         waits = waits.request_id if waits else self._approval
-        asked = [(NEEDS, f"{life.name} waits for your yes")] if waits != self._approval else []
+        asked = [(NEEDS, f"{name} waits for your yes")] if waits != self._approval else []
         before = self._letters, self._alert
         self._letters, self._alert, self._approval = letters, alert.get("key", ""), waits
         if self._run != life.folder:
@@ -248,11 +253,11 @@ class News:
             return asked
         found = asked
         if letters - before[0]:
-            found.append((MESSAGE, f"{life.name} sent you a message"))
+            found.append((MESSAGE, f"{name} sent you a message"))
         text = str(alert.get("text", ""))
         own = OWN_STOP.match(text) and STOPPED in text
         if self._alert and self._alert != before[1] and not own:
-            found.append((WRONG, f"Something went wrong with {life.name}"))
+            found.append((WRONG, f"Something went wrong with {name}"))
         return found
 
     def _of_load(self, load: dict | None) -> list[tuple]:

@@ -3,23 +3,64 @@
 
 // ---------------------------------------------------------------- staying at the newest, or not
 
+const AT_END = 40;             // pixels from the end that still count as being there
+const SWING_MS = 500;          // how long a wheel, a trackpad or the browser goes on by itself
+const KEYS_UP = ["ArrowUp", "PageUp", "Home", " ", "Tab"];
+
 // A box that follows its newest line only while the reader is there (Stay, flow.js), with a
 // button to go back. `live()`: whether the box shows the newest at all just now.
 function follower(box, button, changed, live) {
   const stay = new Stay();
+  let up = -Infinity, held = -1, finger = 0, pinned = -Infinity, again = 0, opened = false, finds = false;
+  const left = () => box.scrollHeight - box.scrollTop - box.clientHeight;
+  // (macOS lets a box spring past its end: that is no place to come back up from)
+  const place = () => Math.min(box.scrollTop, box.scrollHeight - box.clientHeight);
+  const lately = (when) => performance.now() - when < SWING_MS;
+  // Only the reader leaves the newest. A move up right after new text, with no hand at work, is the
+  // browser's: the box got shorter for a moment, or a place from before the text was put back.
+  const readers = () => lately(up) || held >= 0 || finds || !lately(pinned);
   const f = {
     get on() { return stay.on; },
-    set(on) { stay.on = on; if (on) f.pin(); f.show(); },
-    pin() { if (stay.on && live()) { box.scrollTop = box.scrollHeight; stay.last = box.scrollTop; } },
+    set(on) { stay.on = on; if (on) { up = -Infinity; f.pin(); } f.show(); },
+    pin() {
+      if (!stay.on || !live()) return;
+      if (lately(up)) { again ||= setTimeout(() => { again = 0; f.pin(); }, SWING_MS); return; }     // (not against the hand)
+      if (left() > 0) box.scrollTop = box.scrollHeight;
+      stay.last = place();
+      pinned = performance.now();
+    },
+    // The page itself moves the box, not the reader.
+    move(top) { box.scrollTop = top; stay.last = place(); },
     show() { button.hidden = stay.on && live(); changed(stay.on); },
   };
   const heard = (was) => { if (was !== stay.on) f.show(); };
   box.addEventListener("scroll", () => {
-    const was = stay.on;
-    if (live()) stay.scrolled(box.scrollTop, box.scrollHeight, box.clientHeight); else stay.last = box.scrollTop;
-    heard(was);
+    const was = stay.on, top = place(), down = top > stay.last;
+    if (was && live() && top < stay.last && !readers()) return f.pin();
+    if (live()) stay.scrolled(top, box.scrollHeight, box.clientHeight); else stay.last = top;
+    // (the end moves on while the reader comes down to it)
+    if (!was && live() && (stay.on || (down && left() < AT_END))) f.set(true); else { heard(was); f.pin(); }
   });
-  box.addEventListener("wheel", (e) => { const was = stay.on; stay.wheel(e.deltaY, box.scrollHeight, box.clientHeight); heard(was); }, { passive: true });
+  box.addEventListener("wheel", (e) => {
+    if (e.ctrlKey || Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;       // (zoom, or sideways)
+    up = e.deltaY < 0 ? performance.now() : -Infinity;
+    // (at the end already the box does not move, and no scroll is heard)
+    if (!stay.on && e.deltaY > 0 && live() && left() < AT_END) f.set(true);
+  }, { passive: true });
+  box.addEventListener("touchstart", (e) => { finger = e.touches[0].clientY; }, { passive: true });
+  box.addEventListener("touchmove", (e) => {
+    const y = e.touches[0].clientY;
+    if (y !== finger) up = y > finger ? performance.now() : -Infinity;
+    finger = y;
+  }, { passive: true });
+  document.addEventListener("keydown", (e) => { if (KEYS_UP.includes(e.key) && !e.target.closest?.("input, textarea")) up = performance.now(); }, true);
+  // (the browser's own search moves the box to what it finds, for as long as the reader is in its field and not in the page)
+  document.addEventListener("keydown", (e) => { finds = e.key === "F3" || ((e.ctrlKey || e.metaKey) && ["f", "g"].includes(e.key.toLowerCase())); }, true);
+  for (const kind of ["pointerdown", "focus"]) addEventListener(kind, (e) => { if (e.type !== "focus" || e.target === window) finds = false; }, true);
+  // (the scroll bar; the middle button goes on after it is let go, until the next press)
+  document.addEventListener("pointerdown", (e) => { held = box.contains(e.target) ? e.button : -1; }, true);
+  for (const kind of ["pointerup", "pointercancel", "pointermove"])
+    document.addEventListener(kind, (e) => { if (!e.buttons && held !== 1) held = -1; }, true);
   // Text being marked in the box stays under the pointer.
   document.addEventListener("selectionchange", () => {
     const s = document.getSelection();
@@ -27,6 +68,10 @@ function follower(box, button, changed, live) {
   });
   box.addEventListener("load", () => f.pin(), true);            // (a picture that takes its room late)
   new ResizeObserver(() => f.pin()).observe(box);
+  // What stands in the box grows in place too. What the reader opened there stays under the pointer.
+  box.addEventListener("click", () => { opened = true; }, true);
+  const inside = new ResizeObserver(() => { if (!opened) f.pin(); opened = false; });
+  for (const node of box.children) inside.observe(node);
   return f;
 }
 
@@ -47,13 +92,13 @@ function labelOf(item) {
     case "journal": return "journal";
     case "records": return "harness record";
     case "mail": return item.kind === "mail_in" ? "your message" : "message from the model";
-    default: return item.kind === "picture" ? "a picture with your message" : item.label || item.group;
+    default: return item.kind === "picture" ? "a picture with your message" : theOther(item.label || item.group);
   }
 }
 
 function headNode(item) {
   return el("div", { class: "head" },
-    el("span", { class: "time", title: when(item.ts), text: minute(item.ts) }), el("span", { class: "label", text: labelOf(item) }),
+    el("span", { class: "time", title: when(item.ts), text: minute(item.ts) }), el("span", { class: "label", title: writerOf(item) ? labelOf(item) : null, text: labelOf(item) }),
     item.group === "mail" && el("span", { class: "mail-words" }, mailWords(item)),
     el("span", { class: "num", text: item.id ? `item ${item.id}` : "now" }),
     S.info?.bookmarks && (item.id ? markButton(item.id) : el("span", { class: "mark" })));
@@ -89,10 +134,11 @@ function itemNode(item) {
   // The item may have been pending when an older page was sampled.
   if (item.kind === "mail_out" && item.delivery === "pending") pendingMail.add(item.id);
   if (item.group === "mail" && !mailKnown.has(item.id)) wantMail(item.id);
-  const node = el("div", { class: `item g-${item.group} k-${item.kind}` + (item.error ? " error" : ""),
+  const node = el("div", { class: `item g-${item.group} k-${item.kind}` + (item.error ? " error" : "") + writerOf(item),
                            "data-id": item.id });
   const action = item.group === "did";
   if (item.group === "mail") node._mail = item;
+  if (writerOf(item)) node._between = item;
   node.append(headNode(item));
   if (action || item.group === "came_back") {
     toolPreview(node, item);
@@ -133,6 +179,7 @@ function signWords(items) {
   const many = (test, one, more) => { const n = items.filter(test).length; return n > 1 ? more(num(n)) : n ? one : ""; };
   const stop = items.findLast((item) => item.sort === "stops");
   return [many((i) => i.kind === "mail_in", "Your message", (n) => `${n} messages from you`), many((i) => i.kind === "mail_out", "A message to you", (n) => `${n} messages to you`),
+    many((i) => i.group === "other_model", theOther("A message to or from the other model"), (n) => theOther(`${n} messages to or from the other model`)),
     many((i) => i.sort === "faults", "A step went wrong", (n) => `${n} steps went wrong`), stop && (stop.event ? eventWords(stop.event) : "A stop")].filter(Boolean).join(" · ");
 }
 function signEntry(prev, item) {
@@ -181,7 +228,7 @@ function topNode() {
 function keepReading(change) {
   const box = $("stream"), n = topNode(), part = n ? (box.scrollTop - n.offsetTop) / n.offsetHeight : 0;
   keepPlace(change, n);
-  if (part > 0 && !(S.stay.on && atNewest())) box.scrollTop = n.offsetTop + part * n.offsetHeight;
+  if (part > 0 && !(S.stay.on && atNewest())) S.stay.move(n.offsetTop + part * n.offsetHeight);
 }
 
 // Changes the stream without moving what is being read: at the newest it stays there; elsewhere the
@@ -193,7 +240,7 @@ function keepPlace(change, mark) {
   // (the place from before the change: a box that got shorter has moved by itself)
   const before = mark ? box.scrollTop - mark.offsetTop : 0;
   change();
-  if (mark && mark.isConnected) box.scrollTop = before + mark.offsetTop;
+  if (mark && mark.isConnected) S.stay.move(before + mark.offsetTop);
   return mark;
 }
 
@@ -228,6 +275,7 @@ function appendItems(items) {
     while (S.stay.on && box.childElementCount > 1 && (box.childElementCount > MAX_ENTRIES || here.size > MAX_ITEMS)) { dropEntry(box.firstElementChild); S.atStart = false; }
   });
   bounds();
+  showComing();
   // (read far back for a long time: what is new waits behind the button)
   if (!S.stay.on && atNewest() && tooMany()) { S.atEnd = false; dropLiveNodes(); }
   topLine();
@@ -261,7 +309,35 @@ function prependItems(items) {
 
 const NOTHING_CHOSEN = "Nothing is chosen to be shown. Only a message, a fault or a stop has its line.";
 function topLine() {
-  setText("stream-top", S.sorts?.size === 0 ? NOTHING_CHOSEN : S.atStart ? "Beginning of the run" : (S.loadedMin ? "Scroll up for more." : ""));
+  const begins = S.atStart && ($("coming").hidden || entries().childElementCount);
+  setText("stream-top", S.sorts?.size === 0 ? NOTHING_CHOSEN : begins ? "Beginning of the run" : (S.loadedMin ? "Scroll up for more." : ""));
+}
+
+// What there is to say while nothing new can come yet: that a run is being started, or was not, and of one with
+// nothing in it how it stands.
+function coming() {
+  const at = S.starting, st = S.status, name = Half.whose ? Half.whose[0].toUpperCase() + Half.whose.slice(1) : S.info.name;
+  if (S.mode === "search" || !st) return null;
+  // (one that did not start is no news any more once it works)
+  if (at && at.what !== "trash" && (at.state === "working" || !(st.running && startsHere())))
+    return { title: ["working", "done"].includes(at.state) ? `${at.name} is starting` : `${at.name} did not start`, start: at };
+  if (noRun() || S.mode !== "stream" || !S.atStart || entries().childElementCount) return null;
+  const { words, why } = headline(st);
+  if (words.startsWith("Starting")) return { title: `${name} is starting`, words: "What it thinks and does appears here." };
+  if (st.running) return null;
+  return { title: st.state === "never_started" ? `${name} has not been started yet` : name, words: st.state === "never_started" ? "" : `${words}. ${why}` };
+}
+
+// Whether the reader has that before them now.
+const comingSeen = () => $("drawer").hidden && !Half.hidden && !!coming() && (noRun() || S.view === "stream" && S.stay.on && atNewest());
+
+function showComing() {
+  const box = noRun() ? document.querySelector("#large > .no-run-words") : $("coming"), say = coming(), is = JSON.stringify(say);
+  if (!box || box._is === is) return;
+  box._is = is;
+  const nodes = say ? [el("h3", { text: say.title }), say.start && startSteps(say.start), say.words && el("p", { class: "muted", text: say.words })].filter(Boolean) : noRun() ? [...noRunNodes()[0].children] : [];
+  keepPlace(() => { box.hidden = !nodes.length; box.replaceChildren(...nodes); });
+  if (S.mode === "stream") topLine();
 }
 
 function newerButton() {
@@ -322,7 +398,7 @@ async function loadNewest() {
 // but only so many in a row.
 const PAGES_IN_A_ROW = 20;
 const nearTop = () => $("stream").scrollTop < 200;
-const nearEnd = () => $("stream").scrollHeight - $("stream").scrollTop - $("stream").clientHeight < 40;
+const nearEnd = () => $("stream").scrollHeight - $("stream").scrollTop - $("stream").clientHeight < AT_END;
 
 async function loadOlder() {
   const view = S.navigation;
@@ -340,7 +416,8 @@ async function loadOlder() {
   finally { view.older = false; }
 }
 
-async function loadNewerPage() {
+// `reader`: the reader came down to the end, so where nothing newer is left the stream follows again.
+async function loadNewerPage(reader) {
   const view = S.navigation;
   if (S.atEnd || S.loadedMax === null || view.newer || S.mode !== "stream") return;
   view.newer = true;
@@ -352,6 +429,7 @@ async function loadNewerPage() {
       appendItems(page.items);
       S.pendingNewer = 0;
       if ((!page.items.length && through === S.lastId) || S.loadedMax >= S.lastId) { S.atEnd = true; drawLive(); }
+      if (reader && S.atEnd && nearEnd()) S.stay.set(true);
       newerButton();
       if (S.atEnd || !nearEnd()) return;
     }
@@ -360,6 +438,7 @@ async function loadNewerPage() {
 }
 
 async function jumpTo(id) {
+  Halves.bring(Half);
   showView("stream");
   const view = beginView();
   let page;
@@ -388,6 +467,7 @@ async function alsoShow(id) {
   try { item = await api(`/api/item?id=${id}`, 10000); } catch { return false; }
   if (shows(item)) return false;
   chooseSorts([...S.sorts, item.sort || item.group]);
+  Half.other?.filterBy([...filtersOf(S.sorts)]);                         // (one filter for both)
   return true;
 }
 
@@ -400,7 +480,7 @@ function onNewItems(items) {
     const covered = Math.max(S.navigation.through || 0, S.loadedMax || 0);
     appendItems(items.filter((item) => item.id > covered));
   } else { items.forEach(adopted); S.pendingNewer += items.filter((item) => signs(item) || (shows(item) && !goesWithSteps(item))).length; newerButton(); }
-  for (const item of items) if (item.kind === "mail_out") deliveryChanged(item);
+  for (const item of items) if (["mail_out", "peer_out"].includes(item.kind)) deliveryChanged(item);
 }
 
 const pendingMail = new Set(), checkingMail = new Set();
@@ -412,10 +492,12 @@ function deliveryChanged(item) {
     for (const row of S.navigation.arrivals || []) {
       if (row.id === item.id) Object.assign(row, { delivery: item.delivery, label: item.label });
     }
-    const mail = entries().querySelector(`.item[data-id="${Number(item.id)}"]`)?._mail;
+    const node = entries().querySelector(`.item[data-id="${Number(item.id)}"]`), mail = node?._mail;
     if (mail) { mail.delivery = item.delivery; showMailWords(item.id); }
+    const label = item.kind === "peer_out" && node?.querySelector(".label");
+    if (label) { if (node._between) Object.assign(node._between, { delivery: item.delivery, label: item.label }); label.textContent = label.title = labelOf(item); }
   }
-  if (item.delivery === "sent") notify("New message", item.text.slice(0, 140), "mail" + item.id, "messages");
+  if (item.delivery === "sent" && item.kind === "mail_out") notify("New message", item.text.slice(0, 140), "mail" + item.id, "messages");
 }
 
 function checkDeliveries(pending) {
@@ -446,23 +528,31 @@ async function search(q) {
     if (view !== S.navigation) return;
     count += res.items.length;
     before = res.more && res.items.at(-1)?.id;
-    label.textContent = `${count} shown${before ? " (more available)" : ""} for “${q.length > 80 ? q.slice(0, 80) + "…" : q}”, newest first` +
+    const asked = `“${q.length > 80 ? q.slice(0, 80) + "…" : q}”`;
+    label.textContent = (count ? `${count} shown${before ? " (more available)" : ""} for ${asked}, newest first` : `Nothing found for ${asked}`) +
       (res.words_cut ? " · only the first 16 words searched" : "") + ((left += res.items.filter((item) => !shows(item)).length) ? ` · ${num(left)} of them the filter leaves out` : "");
     for (const item of res.items) {
       const node = itemNode(item);
       if (!shows(item)) node.append(el("div", { class: "small muted", text: `Left out by the filter now: ${filterOf(item.sort || item.group)}` }));
-      node.querySelector(".head").prepend(el("span", { text: day(item.ts) }));
+      node.prepend(el("div", { class: "hit-day small muted" }, Half.whose && el("span", { class: "tag", text: Half.label }), el("span", { text: day(item.ts) })));
       node.append(el("div", {}, el("button", { class: "more", type: "button", text: "Show in Messages", onclick: () => jumpTo(item.id) })));
       box.insertBefore(node, more);
     }
     more.hidden = !before;
     setText("stream-top", "");
   }
-  box.replaceChildren(label, el("button", { type: "button", text: "Back to Messages", onclick: () => { $("search").value = ""; loadNewest(); } }), more);
+  box.replaceChildren(label, el("button", { type: "button", text: "Back to Messages", onclick: endSearch }), more);
   $("stream").scrollTop = 0;
   more.hidden = true;
   try { await page(); }
   catch (e) { if (view === S.navigation) setText("stream-top", e.message); }
+}
+// (one search for both of two models)
+const searchAll = (q) => { for (const half of Halves.parts()) half.search(q); };
+function endSearch() {
+  $("search").value = "";
+  loadNewest();
+  if (Half.other?.S.mode === "search") Half.other.loadNewest();
 }
 
 // What is shown, in seven groups over the kinds the PC knows, and quick picks over them. Kept in this browser, as kinds: a
@@ -487,13 +577,18 @@ function chooseSorts(sorts) {
   filterWords();
 }
 
+function filterBy(names) {
+  chooseSorts(S.info.sorts.filter((sort) => names.includes(filterOf(sort))));
+  if (S.mode === "search") search(S.navigation.query); else loadNewest();
+}
+
 function setupFilters() {
   const box = $("filters"), all = S.info.sorts, there = filtersOf(all), shown = [], picks = [["All", [...there]], ["Messages only", ["Messages"]]];
-  const draw = (names) => { chooseSorts(all.filter((sort) => names.includes(filterOf(sort)))); if (S.mode === "search") search(S.navigation.query); else loadNewest(); };
+  const draw = (names) => { for (const half of Halves.parts()) half.filterBy(names); };
   const tick = ([name, about]) => {
     const input = el("input", { type: "checkbox", onchange: () => draw([...there].filter((one) => (one === name ? input.checked : filtersOf(S.sorts).has(one)))) });
     shown.push((now) => { input.checked = now.has(name); });
-    return el("div", { class: "with-info" }, el("label", {}, input, ` ${name}`), infoButton(name, about));
+    return el("div", { class: "with-info" }, el("label", {}, input, ` ${name}`), infoButton(name, name === "Messages" && Half.twin ? "Messages between you and the model or between the two models, and the files sent with them." : about));
   };
   box.append(el("div", { class: "picks" }, ...picks.map(([words, names]) => {
     const button = el("button", { type: "button", class: "small-button", text: words, onclick: () => draw(names) });

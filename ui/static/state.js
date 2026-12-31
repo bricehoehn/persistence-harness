@@ -5,33 +5,42 @@
 
 const SLOW_START = 300;                   // seconds after which a start is called long (a model loads in one or two minutes)
 const CHECKING = 90;                      // seconds a stop may still be looked at before it is called not confirmed
-const its = () => S.info.name;
+const its = () => Half.whose || S.info.name;
+// (what counts for the page: of both, where there are two models)
+const inAll = (of) => Halves.parts().reduce((sum, half) => sum + (of(half) || 0), 0);
 
 // What it does now, in the few words under the name. (`tool`: the name of the tool under way.)
 const TOOL_NOW = { shell: "Running a command", read_page: "Reading a page", web_search: "Searching the web", desktop: "Using its computer", search: "Searching its memory",
-  read: "Reading in its memory", notes_add: "Writing a note", send_mail: "Writing to you", read_mail: "Reading a message", set_alarm: "Setting an alarm" };
+  read: "Reading in its memory", notes_add: "Writing a note", send_mail: "Writing to you", send_message: "Writing to the other model", read_mail: "Reading a message", set_alarm: "Setting an alarm" };
 const DOING = { thinking: "Thinking", writing: "Writing", processing: "Reading the context", waiting: "Waiting", paused: "Pausing", between: "Thinking", starting: "Starting",
   model_down: "Waiting for the model", machine_down: "Waiting for its computer", pc_in_use: "Thinking is stopped", ended: "Ended by the model" };
-const doingNow = (d) => (d.what === "tool" ? TOOL_NOW[SAME_STEP[d.tool] || d.tool] || "Using a tool"
+const doingNow = (d) => (d.what === "tool" ? theOther(TOOL_NOW[SAME_STEP[d.tool] || d.tool] || "Using a tool")
   : d.what === "writing" && d.call ? "Working on its next step" : d.words === "thinking or writing a reply" ? "Thinking" : DOING[d.what] || d.words || "Working");
 // What a start waits for (ui/life.py _waits_for), in the few words there is room for.
 const startWaits = (what) => /start failed/.test(what) ? "the start failed, its computer is being shut down"
   : /still starting up/.test(what) ? "its computer is starting up" : "waiting for its computer";
 
 // The state in words, with the colour of the dot beside it: working, resting, still, or something is wrong.
+// (its last step says no more than "Starting…" does)
+const startOnly = () => S.starting.steps.some((one) => one.step === "start" && one.state === "now");
+const startsHere = () => S.starting.name === S.info.name || (!!S.info.pair && S.starting.name === S.info.pair.name);
 function headline(st) {
   const d = st.doing || {}, asked = S.urgent && !S.urgent.done ? S.urgent : S.normal && !S.normal.done ? S.normal : null;
   const say = (words, dot = "still", more = "", why = "") => ({ words, dot, more, why }), late = stopLookedAt(st);
   if (asked?.kind === "emergency") return say("Emergency stop…", "wrong");
   if (asked?.kind === "stop" && st.running) return say("Stopping…", "rest");
   if (noRun()) return startingNow() ? say(startStep(), "rest") : say("Choose a run");
-  if (startingNow() && S.starting.what === "trash" && S.starting.name === S.info.name) return say(S.starting.steps.some((one) => one.step === "stop" && one.state === "now") ? "Stopping…" : "Closing…", "rest");
-  if (startingNow() && !st.running && S.starting.what !== "trash") return S.starting.name === S.info.name ? say("Starting…", "rest", startStep()) : say("Stopped", "still", `${S.starting.name} is being started`);
-  if (st.power?.emergency) return st.running ? say("Emergency stop in effect", "wrong") : say("Stopped by Emergency stop", stopKnown(st) ? "still" : "wrong");
-  if (asked?.kind === "start" && !st.running) return starting(st);
+  if (startingNow() && S.starting.what === "trash" && startsHere()) return say(S.starting.steps.some((one) => one.step === "stop" && one.state === "now") ? "Stopping…" : "Closing…", "rest");
+  if (startingNow() && !st.running && S.starting.what !== "trash") return startsHere() ? say("Starting…", "rest", startOnly() ? "" : startStep()) : say("Stopped", "still", `${S.starting.name} is being started`);
+  if (asked?.kind === "start" && !st.running) return starting(st);          // (also the one that ends an emergency stop)
+  if (st.power?.emergency) {
+    if (st.running) return say("Emergency stop in effect", "wrong");
+    // (for a minute after it the PC leaves its computer alone, so how that stands is not read yet: no fault. The stop looked by itself.)
+    return stopKnown(st) ? say("Stopped by Emergency stop") : late || wrongFacts(st).length ? say("Stopped by Emergency stop", "wrong") : say("Stopped by Emergency stop", "rest", "making sure…");
+  }
   switch (st.state) {
     case "running": return d.what === "starting" ? starting(st, d.since)
-      : say(doingNow(d) + (d.until ? ` until ${d.until - st.now < 86400 ? clock(d.until) : when(d.until)}` : d.what === "tool" && d.since ? ` · ${span(st.now - d.since)}` : ""), d.what === "paused" || d.what === "waiting" ? "rest" : /_down$/.test(d.what) ? "wrong" : "work");
+      : say(doingNow(d) + (d.until ? ` until ${d.until - st.now < 86400 ? clock(d.until) : when(d.until)}` : d.what === "tool" && d.since ? ` · ${span(st.now - d.since)}` : ""), ["paused", "waiting", "reply_turn"].includes(d.what) ? "rest" : /_down$/.test(d.what) ? "wrong" : "work");
     case "starting": return starting(st, st.starting_since);
     case "ending": return say("Stopping…", "rest");
     case "never_started": return say(st.awaiting_archive ? "Ready to start" : "Not started yet");
@@ -90,7 +99,8 @@ function showStatus(st) {
   S.status = st;
   showRunState();
   showOtherMachine(st);
-  const head = showHead(st);
+  S.head = showHead(st);
+  showComing();
   showRunning(st.doing || {}, st.now);
 
   showContext(st.context || {});
@@ -101,18 +111,25 @@ function showStatus(st) {
   showAlert(st);
   showFacts(st);
   showActivity(st);
+  if (runningChanged && st.running && !S.checkpointBusy) checkpointSaid("");       // (what went wrong with one before is over)
   checkDeliveries(st.pending_out);
   // The inbox can stay unchanged while the model starts or stops.
   if (runningChanged && S.pending.length) showWaiting();
   if (S.mailMark !== st.mail_mark) { S.mailMark = st.mail_mark; loadMail(); }
   lookForSeen();                                    // (and one not noted yet is noted again)
-  $("mail-count").hidden = !st.unread;
-  setText("mail-count", st.unread > 99 ? "99+" : String(st.unread || ""));
-  $("tab-stream").setAttribute("aria-label", st.unread ? `Messages, ${st.unread} new` : "Messages");
+  showTitle();
+}
+// What is new, at the tab and in the window's title.
+function showTitle() {
+  if (Half.run) return Half.other.showTitle();
+  const unread = inAll((half) => half.S.status?.unread), [head, other = head] = Halves.parts().map((half) => half.S.head);
+  $("mail-count").hidden = !unread;
+  setText("mail-count", unread > 99 ? "99+" : String(unread || ""));
+  $("tab-stream").setAttribute("aria-label", unread ? `Messages, ${unread} new` : "Messages");
   // Added to a Dock, a home screen or as an app, the page keeps its own name: the window's title may be taken
   // for the app's. In a browser's tab the run and what it does say more. (The run's name is in the page.)
   const installed = navigator.standalone === true || matchMedia("(display-mode: standalone), (display-mode: minimal-ui)").matches;
-  document.title = ($("alert").hidden ? "" : "ALERT ") + (st.unread ? `(${st.unread}) ` : "") + (installed || noRun() ? document.querySelector('meta[name="application-name"]')?.content || "Persistence Harness" : `${its()}: ${head}`);
+  document.title = (Halves.parts().every((half) => half.$("alert").hidden) ? "" : "ALERT ") + (unread ? `(${unread}) ` : "") + (installed || noRun() ? document.querySelector('meta[name="application-name"]')?.content || "Persistence Harness" : runName() + (head === other ? `: ${head}` : ""));
 }
 
 // How full its context is: one number. Where it can end and does end stands behind the "i".
@@ -268,9 +285,10 @@ function showAlert(st) {
 
 function showUnread(alert = S.status?.alert) {
   S.unread = alert && alert.key !== S.pastAlert ? newsIn(alert, store.get("readAlert", null)).count : 0;
-  $("health-count").hidden = !S.unread;
-  setText("health-count", S.unread > 99 ? "99+" : String(S.unread || ""));
-  $("sidebar-health").setAttribute("aria-label", S.unread ? `Health, ${counted(S.unread, "alert")} not read` : "Health");
+  const unread = inAll((half) => half.S.unread);
+  $("health-count").hidden = !unread;
+  setText("health-count", unread > 99 ? "99+" : String(unread || ""));
+  $("sidebar-health").setAttribute("aria-label", unread ? `Health, ${counted(unread, "alert")} not read` : "Health");
 }
 function alertsRead() {
   const { alert } = S.status || {};
@@ -304,6 +322,8 @@ function alertNodes(alerts) {
 function notify(title, body, key, kind) {
   if (S.info.help) return;                                               // (the program tells it, also with the page closed)
   if (!Device.values.notify || !Device.values[kind] || !("Notification" in window) || Notification.permission !== "granted") return;
+  if (Half.whose) title = `${title}, ${Half.label}`;
+  key += Half.run;
   if (S.notified.has(key) || !S.ready || S.left) return;
   S.notified.add(key);
   try { new Notification(title, { body, tag: key }); } catch { /* not allowed here */ }

@@ -239,6 +239,7 @@ def _managed(row: dict) -> dict:
         raise ValueError
     return {
         "inference": "managed",
+        "line_role": "events",
         "model": row["model"],
         "model_maker": "unspecified",
         "server_url": url,
@@ -262,7 +263,9 @@ def _own_engine(row: dict) -> dict:
     kind = "openai-vision" if asks["vision"] else "openai"
     if told != (asks["url"], asks["model"], asks["context"], kind):
         raise ValueError
-    return {"engine_file": path, "engine_sha256": digest, **engine.found.get("sampler", {})}
+    role = "events" if engine.found.get("events") else "user"
+    given = {"engine_file": path, "engine_sha256": digest, "line_role": role}
+    return given | engine.found.get("sampler", {})
 
 
 def _cloud(row: dict) -> dict:
@@ -301,7 +304,7 @@ def _settings(row: dict) -> dict:
         row["context_tokens"],
         row["inference"] == "openai-vision",
         max_output_tokens=row.get("max_output_tokens"),
-    ) | _own_engine(row)
+    ) | {"line_role": "user", **_own_engine(row)}  # (many templates refuse a later system message)
 
 
 def _template(values: dict) -> str:

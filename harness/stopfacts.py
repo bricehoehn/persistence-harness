@@ -137,7 +137,8 @@ def thinking(s: Settings, *, lock: Optional[bool] = None,
                     return Fact(
                         name,
                         "stopped",
-                        "the harness paused for the PC switch. Server exit is unconfirmed",
+                        "the harness waits because the PC switch is on; whether the model server has "
+                        "ended was not looked at",
                     )
                 return Fact(name, "stopping", "the PC switch is on; the model stops at the loop's next "
                             "check")
@@ -148,31 +149,32 @@ def thinking(s: Settings, *, lock: Optional[bool] = None,
         server = _record(data / power.SERVER_RECORD, unknown)
         supervisor = _record(data / power.SUPERVISOR_RECORD, unknown)
         for what, record, programs in (
-            ("the harness's process", harness, power.PYTHON_PROGRAMS),
+            ("its process", harness, power.PYTHON_PROGRAMS),
             ("the model server it started", server, power.server_programs(s, server)),
         ):
             runs = _runs(record, programs)
             if runs:
-                return Fact(name, "stopping", f"the harness has let go of the life, but {what} "
-                            f"(process {record['pid']}) still runs")
+                return Fact(name, "stopping", f"the harness no longer works on this life, but {what} "
+                            f"({record['pid']}) has not ended yet")
             if runs is None:
-                unknown.append(f"whether {what} (process {record['pid']}) still runs could not "
-                               f"be looked at")
+                unknown.append(f"whether {what} ({record['pid']}) has ended could not be looked at")
         runs = _runs(supervisor, power.PYTHON_PROGRAMS)
-        if runs and not stop and not control.emergency():
-            return Fact(name, "running", f"the harness is not running this moment, but its "
-                        f"supervisor (process {supervisor['pid']}) runs and starts it again")
+        emergency = control.emergency()
+        if runs and not stop and not emergency:
+            return Fact(name, "running", f"the harness does not run at this moment, and its "
+                        f"supervisor ({supervisor['pid']}) starts it again")
         if runs:
-            return Fact(name, "stopping", f"the harness is not running; its supervisor (process "
-                        f"{supervisor['pid']}) still runs, with {asked} in force, so it does not "
-                        f"start the model again")
+            why = "an emergency stop" if emergency else asked
+            return Fact(name, "stopping", f"the harness has ended; its supervisor "
+                        f"({supervisor['pid']}) has not ended yet, but does not start the model "
+                        f"again because of {why}")
         if runs is None:
-            unknown.append("whether its supervisor still runs could not be looked at")
+            unknown.append("whether its supervisor has ended could not be looked at")
         if unknown:
-            return Fact(name, "unknown", "no harness holds the life's lock, but " +
+            return Fact(name, "unknown", "no harness was found at work on this life, but " +
                         "; ".join(unknown))
         return Fact(name, "stopped", "no harness runs this life" + (
-            ", and the model server it started is gone" if power.identified(server) else ""))
+            ", and the model server it started has ended" if power.identified(server) else ""))
     except Exception as e:
         return Fact(name, "unknown", f"could not be looked at: {type(e).__name__}: {e}")
 

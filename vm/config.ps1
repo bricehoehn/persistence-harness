@@ -1,10 +1,11 @@
 # Settings shared by the VM scripts in this folder. Dot-source it: . "$PSScriptRoot\config.ps1"
 # Every program and file of the machine lives in one folder (closed to other Windows accounts),
 # which the place file names (place.ps1); the scripts live here (read-only to other Windows
-# accounts after the lockdown).
+# accounts after the lockdown). A copy can have two machines. A script acts on the first one, or,
+# started with its switch -Second, on the second.
 
 . "$PSScriptRoot\place.ps1"
-$Place         = Read-Place (Split-Path $PSScriptRoot -Parent)
+$Place         = Read-Place (Split-Path $PSScriptRoot -Parent) -Second:$Second
 $VmRoot        = Get-PlacedMachine $Place
 $MachineName   = $Place['machine name']
 $Qemu          = "$VmRoot\qemu-11.1.0\qemu-system-x86_64.exe"
@@ -95,9 +96,9 @@ function Get-GuestSshArgs([string]$Account = 'user') {
 # through one handle, and only if its creation time is still the one listed.
 $TunnelMark = '127.0.0.1:3128:127.0.0.1:'   # the proxy's ssh forward (egress_proxy.py tunnel_command)
 
-function New-VmMachine([string]$Root) {
+function New-VmMachine([string]$Root, [string]$Port = $SshPort) {
     # What identifies the processes of the machine in folder $Root (config's own: $VmMachine).
-    @{ Root = $Root; Python = "$Root\egress-python\python.exe"; QemuName = 'qemu-system-x86_64.exe'
+    @{ Root = $Root; Port = $Port; Python = "$Root\egress-python\python.exe"; QemuName = 'qemu-system-x86_64.exe'
        Ssh = $Ssh; Keys = "$Root\keys\"; Disk = "$Root\disk\machine.qcow2"
        RunDir = "$Root\run"; EgressLogDir = "$Root\logs\egress"; TunnelMark = $TunnelMark }
 }
@@ -108,6 +109,10 @@ function Test-SamePath([string]$A, [string]$B) {
     try { return [IO.Path]::GetFullPath($A).TrimEnd('\') -ieq [IO.Path]::GetFullPath($B).TrimEnd('\') }
     catch { return $false }
 }
+
+# The other machine of this copy: $null when there is one only, or when it cannot be told apart.
+$Other = $null
+try { $Other = Read-Place (Split-Path $PSScriptRoot -Parent) -Second:(-not $Second) } catch { }
 
 function Test-VmProgram($Proc, [string]$Program) {
     # 'yes': the process runs $Program (its full program file, compared whole);
@@ -157,7 +162,7 @@ function Get-VmLaunchPatterns($Machine) {
         (Get-VmPathPattern "$Scripts\egress_proxy.py"), (Get-VmPathPattern "$root\run\shown-timezone.txt"),
         (Get-VmPathPattern $Machine.EgressLogDir), (Get-VmPathPattern "$root\egress-python\cacert.pem"),
         (Get-VmPathPattern "$root\keys\harness_ed25519"), (Get-VmPathPattern "$root\keys\harness-account_ed25519"),
-        (Get-VmPathPattern "$root\keys\known_hosts"), $SshPort
+        (Get-VmPathPattern "$root\keys\known_hosts"), $Machine.Port
 
     # egress_proxy.py. The known-hosts argument contains literal quotes.
     $tunnel = ('\A{0} -F none -i (?:{1}(?=.* -- user@)|{2}(?!.* -- user@)) -p {5} ' +
@@ -170,7 +175,7 @@ function Get-VmLaunchPatterns($Machine) {
         '-- [A-Za-z0-9_][A-Za-z0-9_-]*@127\.0\.0\.1\z') -f (Get-VmPathPattern $Machine.Ssh),
         (Get-VmPathPattern "$root\keys\harness_ed25519"), (Get-VmPathPattern "$root\keys\harness-account_ed25519"),
         (Get-VmPathPattern ('UserKnownHostsFile=\"' + $root + '\keys\known_hosts\"')),
-        [regex]::Escape($Machine.TunnelMark), $SshPort
+        [regex]::Escape($Machine.TunnelMark), $Machine.Port
     return @{ Supervisor = $supervisor; Proxy = $proxy; Tunnel = $tunnel }
 }
 
@@ -179,8 +184,12 @@ function Select-VmProcesses([object[]]$Processes, [object[]]$Records, $Machine) 
     # creation time as a FILETIME number or $null) are this machine's, and as what.
     # $Records: (Role 'supervisor'|'proxy', Pid, Created) from run\*.pid. Returns
     # (ProcessId, Name, Role, How 'record'|'program', Created, Image) for each one found.
-    # Unverified rows block a clean result, but never authorize an action.
+    # Unverified rows block a clean result, but never authorize an action. Hidden: Windows gave
+    # neither its program file nor any sign that it is this machine's.
     $launch = Get-VmLaunchPatterns $Machine
+    $othersTunnel = if ($Other -and (Test-SamePath $Machine.Root $VmRoot)) {
+        (Get-VmLaunchPatterns (New-VmMachine $Other['machine'] $Other['ssh port'])).Tunnel
+    }
     # A second observation of the same id can contradict the first. The one
     # control socket also cannot distinguish two plausible QEMU processes.
     $counts = @{}
@@ -227,6 +236,9 @@ function Select-VmProcesses([object[]]$Processes, [object[]]$Records, $Machine) 
                 $role = 'unverified'
                 if ($line.IndexOf([string]$Machine.Keys, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and
                     $line -cmatch $launch.Tunnel -and [int]$Matches[1] -le 65535) { $role = 'tunnel' }
+                # Shown to be the tunnel of this copy's other machine, by the same whole line. The
+                # programs of the two lie in their own folders, so nothing else can be mistaken.
+                elseif ($othersTunnel -and $p.ExecutablePath -and $line -cmatch $othersTunnel) { $role = $null }
             }
         }
         if (-not $role) {
@@ -238,7 +250,9 @@ function Select-VmProcesses([object[]]$Processes, [object[]]$Records, $Machine) 
             if ($counts[$id] -gt 1 -or ($role -eq 'qemu' -and $qemuCount -gt 1)) { $role = 'unverified' }
             if (-not $p.ExecutablePath -or $p.Created -le 0) { $role = 'unverified' }
             [pscustomobject]@{ ProcessId = $id; Name = [string]$p.Name; Role = $role; How = $how
-                               Created = $p.Created; Image = $p.ExecutablePath }
+                               Created = $p.Created; Image = $p.ExecutablePath
+                               Hidden = ($role -eq 'unverified' -and $p.Name -ine $Machine.QemuName -and
+                                         -not $p.ExecutablePath -and -not $line.Trim() -and -not $p.Own) }
         }
     }
 }
@@ -312,15 +326,47 @@ function Find-VmLeftovers($Machine) {
         $after = Get-ProcessCreated $id
         $created = if ($after -gt 0 -and $before[$id] -eq $after) { $after }
         [pscustomobject]@{ ProcessId = $id; Name = $r.Name; ExecutablePath = $r.ExecutablePath
-                           CommandLine = $r.CommandLine; Created = $created }
+                           CommandLine = $r.CommandLine; Created = $created; Own = $false }
     })
+    # The list names no program file for a process that runs as administrator. Windows still tells
+    # it when asked for that alone: a program that is none of this machine's is left out here.
+    # This only ever rules a process out. It never makes one the machine's.
+    $dark = @($procs | Where-Object { -not $_.ExecutablePath })
+    if ($dark) {
+        $whose = Get-VmProgramOwners $Machine @($dark | ForEach-Object { $_.ProcessId })
+        foreach ($p in $dark) { $p.Own = $whose[$p.ProcessId] -eq 'own' }
+        $procs = @($procs | Where-Object { $_.ExecutablePath -or $whose[$_.ProcessId] -ne 'other' })
+    }
     # A QEMU seen before the listing but missing from CIM may have exited.
     # Leave it uncertain for this pass. The next inventory can confirm absence.
     foreach ($missing in $qemuIds.Keys) {
         $procs += [pscustomobject]@{ ProcessId = $missing; Name = $Machine.QemuName
-                                    ExecutablePath = $null; CommandLine = $null; Created = $null }
+                                    ExecutablePath = $null; CommandLine = $null; Created = $null; Own = $false }
     }
     Select-VmProcesses $procs $records $Machine
+}
+
+function Get-VmProgramOwners($Machine, [int[]]$Ids) {
+    # {process id: 'own', 'shared' or 'other'} (winproc.py programs). One that is missing: not known.
+    $whose = @{}
+    try {
+        foreach ($line in @(& $VmPython -I "$Scripts\winproc.py" programs $Machine.Root $Machine.Ssh $Ids)) {
+            if ($line -match '\A([0-9]+) (own|shared|other)\z') { $whose[[int]$Matches[1]] = $Matches[2] }
+        }
+    } catch { }
+    return $whose
+}
+
+function Test-VmSupervisorGone($Record) {
+    # Whether the supervisor that $Record names has ended for sure, and no other is recorded.
+    if (-not $Record) { return $false }
+    $now = @(Read-VmRecords | Where-Object { $_.Role -eq 'supervisor' })
+    if ($now | Where-Object { $_.Pid -ne $Record.Pid -or $_.Created -ne $Record.Created }) { return $false }
+    $p = $null
+    try { $p = [Diagnostics.Process]::GetProcessById($Record.Pid) } catch [ArgumentException] { return $true }
+    try { return ([int64]$p.StartTime.ToFileTimeUtc() -ne [int64]$Record.Created) }
+    catch { return $false }
+    finally { $p.Dispose() }
 }
 
 function Stop-VmProcess($Found) {

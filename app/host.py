@@ -14,7 +14,6 @@ No stop imports this file or waits for it."""
 import argparse
 import contextlib
 import ctypes
-import itertools
 import json
 import os
 import re
@@ -60,6 +59,7 @@ from . import (
     notices,
     own,
     remote,
+    second_machine,
     updates,
 )
 from .away import STOP, Away
@@ -171,14 +171,16 @@ class Host:
             plan, self.product["name"], self.cloud.known, self.models._fresh
         )
         self.dictation = dictation.Dictation(data)
-        self.workers: list = [self.models, self.dictation]
+        self.second = second_machine.SecondMachine(data, self.product)
+        self.workers: list = [self.models, self.dictation, self.second]
+        self.application.second_computer = self.second
         self.application.not_ready = self.models.testing
         self.application.context = self.models.context
         self.application.leaves = cloud_models.leaves
         self._leaving = False
         self._gone_at = time.monotonic()
         self._heard = -HOLD_SECONDS * 2
-        self._news = notices.News()
+        self._news, self._news_beside = notices.News(), notices.News()
         looks = bool(self.product.get("update_address"))
         self.updates = updates.Updates(looks, self._run_at_work, self._look_now_please)
         self.updates.window = lambda: time.monotonic() - self._heard < HOLD_SECONDS * 2
@@ -482,6 +484,7 @@ class Host:
 
     def _models_go_on(self) -> None:
         try:
+            self.dictation.files.tidy()
             self.models.begin()
         except Exception as error:
             _say(f"models: {type(error).__name__}: {error}")
@@ -569,25 +572,34 @@ class Host:
 
     @staticmethod
     def _of_run(folder: Path) -> list[str]:
-        """What of this run itself still works. The machine is one for all runs and has its own look
-        (_machine): a run that names one that is gone or was moved does not hold up an end."""
+        """What of this run itself still works. The machine is there for many runs and has its own
+        look (_machine): a run that names one that is gone or was moved does not hold up an end."""
         return works((RUN, stopfacts.thinking(_settings(folder))))
 
     @staticmethod
-    def _has_machine(folder: Path) -> bool:
-        """Whether this run's own stop reaches the machine that is there now."""
+    def _places() -> list[place.Place]:
+        """Where the machine is, and the second one if this copy has it, as their files say now."""
+        first = place.found(ROOT)
+        second = place.second(first)
+        there = second.machine or second.problem and not first.problem
+        return [first, second] if there else [first]
+
+    def _has_machine(self, folder: Path) -> Path | None:
+        """Which of the machines that are there now this run's own stop reaches."""
         s = _settings(folder)
         named = power.VmPaths.for_life(s) if s.world == "vm" else None
-        return named is not None and named.root == place.found(ROOT).machine
+        there = [here.machine for here in self._places()]
+        return named.root if named is not None and named.root in there else None
 
     def _at_work(self) -> dict[Path, list[str]]:
-        """Every run of which something still works. One run works at a time, but for a quit this is
-        looked at, not believed."""
+        """Every run of which something still works."""
         return {folder: left for folder in self._folders() if (left := self._of_run(folder))}
 
     def _machine(self) -> list[str]:
-        """The machine the place file names now, whether a run here has one or not."""
-        here = place.found(ROOT)
+        """What is on of each machine there is now, whether a run here has one or not."""
+        return list(dict.fromkeys(name for here in self._places() for name in self._on(here)))
+
+    def _on(self, here: place.Place) -> list[str]:
         if here.problem:
             if self.front.setup is not None and not (self.data / "place.txt").exists():
                 return []
@@ -641,9 +653,15 @@ class Host:
         found = getattr(getattr(page, "runs", None), "starting", None)
         return found if found is not None and found.working else None
 
-    def _starting(self, page) -> bool:
-        start = getattr(page.life, "_start", None) if page is not None else None
-        return bool(start) and start[0].poll() is None
+    @staticmethod
+    def _lives(page) -> list:
+        """Of the runs on this page: the open one and, of a pair, the other one."""
+        return [one.life for one in (page, getattr(page, "beside", None)) if one is not None]
+
+    def _starting(self, page) -> list[Path]:
+        """Those of this page whose start is under way."""
+        starts = [(life.folder, getattr(life, "_start", None)) for life in self._lives(page)]
+        return [folder for folder, start in starts if start and start[0].poll() is None]
 
     def _left(self) -> list[str]:
         """Everything not proven gone. The list of programs, the slowest look, comes last."""
@@ -662,13 +680,16 @@ class Host:
         """The runs to be asked to stop, and for what."""
         shown = None if page is None else page.life.folder
         found = [(f, RUN) for f, left in work.items() if {RUN, unknown(RUN)} & set(left)]
-        if self._starting(page) and (shown, RUN) not in found:
-            found.append((shown, START))
-        if not found and self._machine():
-
-            folders = sorted(self._folders(), key=lambda folder: folder.resolve() != shown)
-            having = (folder.resolve() for folder in folders if self._has_machine(folder))
-            found += [(folder, MACHINE) for folder in itertools.islice(having, 1)]
+        found += [(f, START) for f in self._starting(page) if (f, RUN) not in found]
+        if self._machine():
+            places = self._places()
+            off = {here.machine for here in places if len(places) > 1 and not self._on(here)}
+            had = {self._has_machine(folder) for folder, _ in found}
+            for folder in sorted(self._folders(), key=lambda folder: folder.resolve() != shown):
+                root = self._has_machine(folder)
+                if root and root not in had:
+                    had.add(root)
+                    found += [] if root in off else [(folder.resolve(), MACHINE)]
         return found
 
     def _any_run(self) -> list[Path]:
@@ -715,14 +736,15 @@ class Host:
 
     def _ask(self, page, folder: Path) -> bool:
         """False while an earlier stop of this run is still at work."""
-        if page is None or page.life.folder != folder:
+        shown = next((life for life in self._lives(page) if life.folder == folder), None)
+        if shown is None:
             with closing(self._life(folder)) as life:
                 life.power_stop(machine=True, wait=0)
             return True
-        running = getattr(page.life, "_stop", None)
+        running = getattr(shown, "_stop", None)
         if running and running[0].poll() is None:
             return False
-        page.life.power_stop(machine=True, wait=0)
+        shown.power_stop(machine=True, wait=0)
         return True
 
     def _life(self, folder: Path) -> Life:
@@ -746,10 +768,24 @@ class Host:
 
     def _tell_news(self) -> None:
         page = self.page()
-        life = None if page is None else page.life
-        asks = self._devices.asking()
-        for one in self._news.look(life, self.trouble, self._loading(), asks):
+        life, beside, *_ = [*self._lives(page), None, None]
+        name, other = self._names_of_two(page) if beside else ("", "")
+        found = self._news.look(life, self.trouble, self._loading(), self._devices.asking(), name)
+        if beside:
+            found += self._news_beside.of_run(beside, other)
+        for one in found:
             self.notices.tell(*one)
+
+    def _names_of_two(self, page) -> tuple[str, str]:
+        """What the open one and the other one of a run with two models are called in a notice."""
+        pair = page._choices.pair_of(page)
+        if not pair:
+            return "", ""
+        here = {
+            one["run"] == pair["here"]: f"{one['name'] or 'Model %d' % one['place']} in {pair['name']}"
+            for one in pair["members"]
+        }
+        return here[True], here[False]
 
     def _watch(self) -> None:
         awake, tend_at = False, time.monotonic() + remote.TEND_SECONDS

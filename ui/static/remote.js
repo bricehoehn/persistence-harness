@@ -121,7 +121,7 @@ function remoteBefore(now, check) {
   return [el("p", {}, "This will be the address: ", el("strong", { id: "remote-address", text: now.address })),
     el("ul", {},
       el("li", { text: `The name of this PC in Tailscale, "${now.name}", goes into a public list of certificates, together with the name of your network. Anyone can read that list. If you do not want this, change the name in Tailscale first.` }),
-      el("li", { text: "Only devices in your Tailscale network, and people you shared this PC with there, can reach the address. They see nothing until you allow them here." }),
+      el("li", { text: "Only devices signed in to Tailscale with the same account as this PC can ask to connect. They see nothing until you allow them here." }),
       ...(now.address.endsWith(":8443") ? [el("li", { text: "Something else is served at the ordinary address of this PC. A browser sends it the key of your device, too. Switch on only if you trust it." })] : []),
       el("li", { text: "When this program is closed, the address is taken away. It comes back at the next start." })),
     el("div", { class: "row" }, el("button", { type: "button", id: "remote-on", class: "primary", text: "Switch on", onclick: () => check("on", { address: now.address }) }))];

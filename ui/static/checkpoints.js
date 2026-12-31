@@ -13,7 +13,14 @@ let checkpointLine = 0;
 function checkpointSaid(words) {
   clearTimeout(checkpointLine);
   setText("checkpoint-line", words);
-  if (/^Checkpoint saved/.test(words)) checkpointLine = setTimeout(() => setText("checkpoint-line", ""), 8000);
+  if (/^Checkpoint (saved|loaded)/.test(words)) checkpointLine = setTimeout(() => setText("checkpoint-line", ""), 8000);
+}
+
+// The page loads itself again after a checkpoint was loaded: it is said in the view it comes back to.
+function sayLoaded() {
+  if (Tab.get("loaded") !== its()) return;
+  Tab.take("loaded");
+  checkpointSaid("Checkpoint loaded.");
 }
 
 const workWords = (work) => `${work.step}${work.of ? ` ${diskSize(work.done || 0)} of ${diskSize(work.of)}` : ""}`;
@@ -49,25 +56,30 @@ async function saveCheckpoint(say, name = checkpointNow()) {
 
 const EVERY = { 0: "Off", 1: "Every day", 3: "Every 3 days", 7: "Every week", 14: "Every 2 weeks", 30: "Every 30 days" };
 function checkpointRows() {
-  const saves = el("span", { class: "value", text: "…" }), said = el("div", { class: "row-said problem", role: "alert" });
+  const saves = el("span", { class: "value row", text: "…" }), said = el("div", { class: "row-said problem", role: "alert" });
   const select = (id, label, words) => el("select", { id, "aria-label": label, disabled: true, onchange: save }, ...words.map(([n, text]) => el("option", { value: n, text })));
   const every = select("schedule-every", "Automatic checkpoints", Object.entries(EVERY)), keep = select("schedule-keep", "Automatic checkpoints to keep", [3, 5, 7, 10, 20].map((n) => [n, `Keep the newest ${n}`]));
   const schedule = el("div", { class: "setting run-row", id: "row-schedule" }, el("span", { class: "with-info" }, el("label", { for: every.id, text: "Automatic checkpoints" }),
     infoButton("automatic checkpoints", "Also while the run works: it holds still for a moment and is told nothing. Only while the program is open. Older automatic ones are deleted then, those you saved or named never.")), el("span", { class: "row" }, every, keep), said);
   const load = el("div", { class: "setting run-row", id: "row-load" }, el("span", { text: "Load checkpoint" }), saves);
-  let now = null;
+  let now = null, others = null;                                       // (of two models: one choice for both, and the list of each)
   const show = () => { every.value = String(now.schedule.every_days); keep.value = String(now.schedule.keep || 7); keep.hidden = !now.schedule.every_days; every.disabled = keep.disabled = false; };
   async function read() {
     try {
       now = await readCheckpoints();
       if (now.schedule) show(); else schedule.hidden = true;
-      saves.replaceChildren(el("button", { id: "run-checkpoints", type: "button", text: `Checkpoints (${now.checkpoints.length}${now.next_before ? "+" : ""})`, onclick: () => showCheckpoints() }));
+      const button = (half, id, now) => el("button", { id, type: "button", text: `Checkpoints${half.Half.whose && ` of ${half.Half.label}`} (${now.checkpoints.length}${now.next_before ? "+" : ""})`, onclick: () => half.showCheckpoints() });
+      saves.replaceChildren(button(live(), "run-checkpoints", now));
+      others = Half.other && await Half.other.readCheckpoints();
+      if (others) saves.append(button(Half.other, "run-checkpoints-other", others));
     } catch (e) { saves.textContent = "Not available"; said.textContent = e.message; }
   }
   async function save() {
     every.disabled = keep.disabled = true;
     try {
-      now.schedule = await post("/api/checkpoints/schedule", { run_id: now.run_id, every_days: Number(every.value), keep: Number(keep.value), revision: now.schedule.revision }, 20000);
+      const set = (one, half) => half.post("/api/checkpoints/schedule", { run_id: one.run_id, every_days: Number(every.value), keep: Number(keep.value), revision: one.schedule.revision }, 20000);
+      now.schedule = await set(now, live());
+      if (others?.schedule) others.schedule = await set(others, Half.other);
       said.textContent = "";
     } catch (e) { said.textContent = refusal(e); }
     show();
@@ -95,8 +107,8 @@ function showCheckpoints(notice = "") {
     busy(false);
     return read();
   } }, name, save, size), extra = el("div", { id: "checkpoint-extra" });
-  const page = el("section", { id: "checkpoint-page", class: "wide-page" }, backButton("Settings of the run", async () => showRun({ id: (await readRuns()).runs.find((row) => row.open).id })), el("h3", { text: "Checkpoints" }),
-    el("p", { class: "muted", text: `A checkpoint holds the whole run as it was at that moment${S.info.world === "vm" ? ", with its computer" : ""}. Loading one takes the run back to it. How it is now is saved first, so you can always return.` }),
+  const page = el("section", { id: "checkpoint-page", class: "wide-page" }, backButton("Settings of the run", async () => showRun({ id: (await readRuns()).runs.find((row) => row.open).id })), el("h3", { text: `Checkpoints${Half.whose && ` of ${Half.label}`}` }),
+    el("p", { class: "muted", text: `A checkpoint holds ${Half.whose || "the whole run"} as it was at that moment${S.info.world === "vm" ? ", with its computer" : ""}. Loading one takes ${Half.whose || "the run"} back to it. How it is now is saved first, so you can always return.${Half.whose && " The other model stays as it is."}` }),
     form, status, said, whyNot, list, extra);
   let now = null, running = S.status?.running;
   const say = (words, problem) => sayAt(said, words, problem);
@@ -106,19 +118,20 @@ function showCheckpoints(notice = "") {
   // What is under way, also when it was begun elsewhere: how far it is, and the way out of it for as long as there is one.
   async function follow(work) {
     busy(true);
-    const show = (words, at) => status.replaceChildren(el("span", { text: words }), at.can_cancel ? el("button", { type: "button", class: "small-button", text: "Cancel", onclick: async (e) => {
+    const show = (words, at) => status.replaceChildren(el("span", { text: `${words} ` }), at.can_cancel ? el("button", { type: "button", class: "small-button", text: "Cancel", onclick: async (e) => {
       e.currentTarget.disabled = true;
       try { if (!(await send("cancel", {})).cancelled) say("It is too late to cancel: it goes on to its end."); } catch (error) { say(refusal(error), true); }
     } }) : "");
     show(workWords(work), work);
     const { result } = await followCheckpoint(show);
-    if (result?.what === "load" && result.ok) { closeDrawer(); return leaveRun(true); }        // (the numbers of the entries have gone back)
+    if (result?.what === "load" && result.ok) { Tab.set("loaded", its()); if (page.isConnected) closeDrawer(); return leaveRun(true); }        // (the numbers of the entries have gone back)
     busy(false);
     say(result?.words || "", result && !result.ok);
     return read();
   }
   async function load(row) {
-    if (!await askFirst(`Take ${S.info.name} back to “${row.name}”, ${when(row.made_ts)}? ${now.load_says || "As it is now it is saved first."} What it did on the internet stays done.`, "Load checkpoint")) return;
+    if (!await askFirst(`Take ${its()} back to “${row.name}”, ${when(row.made_ts)}? ${now.load_says || "As it is now it is saved first."} What it did on the internet stays done.${Half.whose && " The other model stays as it is."}`, "Load checkpoint")) return;
+    checkpointSaid("");
     try { follow((await send("load", { checkpoint_id: row.checkpoint_id, name: row.name, confirm: true })).work); }
     catch (e) { say(refusal(e), true); read(); }
   }

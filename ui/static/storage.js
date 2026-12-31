@@ -6,7 +6,7 @@
 const diskSize = (n) => n >= 2 ** 30 ? `${(n / 2 ** 30).toFixed(1)} GB` : fileSize(Math.round(n));
 const STORAGE_PARTS = { archive: "Archive", vectors: "Search index", pictures: "Screens and pictures", "files record": "Recorded files",
   "disk image": "Disk of the computer, with checkpoints", copies: "Backups and archive copy", "daily backups": "Backups", "archive copy": "Archive copy",
-  "proxy logs": "Website logs", "host logs": "Logs" };
+  "proxy logs": "Website logs", "host logs": "Logs", "message files": "Message files" };
 const CHECK_WORDS = { passed: "Passed. This copy can be put back.", failed: "FAILED. Do not count on this copy.", unchecked: "Could not be checked." };
 const CHECK_PROBLEMS = { "temporary folder": "no room or no access in the PC's temporary folder", publication: "its files changed or are not complete",
   "backup folder": "the folder is not marked as this run's", "backup generation": "its parts are not known to belong together" };
@@ -103,11 +103,12 @@ function copiesRow(run, d, act) {
     run.earlier?.length && el("div", { class: "small muted any-wrap", text: `Older backups are still in ${run.earlier.join(" and ")}.` })];
   const offered = d.new_runs && !run.fixed && (!run.given || run.problem);
   const change = offered && el("button", { type: "button", text: "Use the folder for new runs", disabled: run.working || d.problems.length > 0, onclick: async () => {
-    if (await askFirst(`Make the next backups of “${run.name}” in ${d.new_runs}? The first one is made when the run works again. The ones it has stay where they are.`, "Use it")) act("/api/app/backups/run", { run_id: run.run_id });
+    if (await askFirst(`Make the next backups of ${run.model ? `${run.model} in ` : ""}“${run.name}” in ${d.new_runs}? The first one is made when the run works again. The ones it has stay where they are.`, "Use it")) act("/api/app/backups/run", { run_id: run.run_id });
   } });
-  if (run.unread) return [run.name, "Its settings could not be read.", "–"];
-  return [run.name, el("div", {}, ...lines.filter(Boolean), change || "", offered && run.working ? el("div", { class: "small muted", text: "Stop the run to change this." }) : ""),
-    [run.made_ts ? when(run.made_ts) : "none yet", run.failing && el("div", { class: "problem", text: "The last try failed." })].filter(Boolean)];
+  const name = run.model ? el("div", {}, run.name, el("div", { class: "small muted", text: run.model })) : run.name;
+  if (run.unread) return [name, "Its settings could not be read.", "–"];
+  return [name, el("div", {}, ...lines.filter(Boolean), change || "", offered && run.working ? el("div", { class: "small muted", text: "Stop the run to change this." }) : ""),
+    el("div", {}, run.made_ts ? when(run.made_ts) : "none yet", run.failing && el("div", { class: "problem", text: "The last try failed." }))];
 }
 
 // Two parts of one answer: the folder for the backups (Settings), and the runs found only there (Run Management).
@@ -138,7 +139,7 @@ function copiesNodes(first, lostOnly = false) {
       } })]))] : [];
   function show(d) {
     if (lostOnly) return box.replaceChildren(...lostNodes(d), said);
-    const input = el("input", { id: "copies-folder", type: "text", autocomplete: "off", spellcheck: "false", placeholder: "E:\\Backups", value: d.new_runs });
+    const input = el("input", { id: "copies-folder", type: "text", autocomplete: "off", spellcheck: "false", placeholder: "Folder path", value: d.new_runs });
     const form = el("form", { class: "row", onsubmit: (e) => { e.preventDefault(); act("/api/app/backups", { folder: input.value.trim() }); } },
       el("label", { for: "copies-folder", text: "Folder for the backups of new runs" }), input, el("button", { type: "submit", text: "Save" }));
     const about = !d.new_runs ? "Empty: each new run keeps them in its own folder, on the same drive. Another drive is safer."

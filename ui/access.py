@@ -49,7 +49,7 @@ STATE_HEADER = "X-Window-Access"
 
 
 PAGE_SCRIPTS = (
-    "base", "flow", "notices", "navigation", "stream", "steps", "marks", "writing", "state", "screen",
+    "halves", "base", "flow", "notices", "navigation", "stream", "steps", "marks", "writing", "state", "screen",
     "messages", "composer", "files", "dictation", "commands", "power", "history", "health", "statistics", "storage", "access",
     "automation", "qr", "remote", "update", "settings", "approval", "checkpoints", "prompts",
     "runs", "timefield", "run", "internet", "templates", "models", "cloud", "chatgpt", "claudecode",
@@ -75,6 +75,7 @@ _FOR_VIEW = (
 )
 _FOR_OWNER = (
     *(f"/static/{name}.js" for name in PAGE_SCRIPTS),
+    "/static/second.js",
     "/static/dictation-worklet.js",
     "/static/app.webmanifest",
     "/api/picture/",
@@ -151,6 +152,7 @@ _FOR_OWNER = (
     "/api/notes/diff",
     "/api/notes/text",
     "/api/observation",
+    "/api/pair/save",
     "/api/pc",
     "/api/poll",
     "/api/power/emergency",
@@ -176,11 +178,13 @@ _FOR_OWNER = (
     "/api/run-prepare",
     "/api/run-trash",
     "/api/runs",
+    "/api/runs/context",
     "/api/runs/delete",
     "/api/runs/model",
     "/api/runs/one",
     "/api/runs/restore",
     "/api/runs/save",
+    "/api/runs/second",
     "/api/runs/size",
     "/api/runs/start",
     "/api/runs/trash",
@@ -229,6 +233,7 @@ ACTIONS = {
     "/api/mail/now": "Send waiting message now",
     "/api/mail/withdraw": "Take back waiting message",
     "/api/observation": "Change observation mode",
+    "/api/pair/save": "Change the names of a run with two models",
     "/api/pc": "Load model or PC switch",
     "/api/power/emergency": "Emergency stop",
     "/api/power/start": "Start",
@@ -245,6 +250,7 @@ ACTIONS = {
     "/api/runs/delete": "Delete run for good",
     "/api/runs/restore": "Take run out of the trash",
     "/api/runs/save": "Save settings of a run",
+    "/api/runs/second": "Set up the second computer",
     "/api/runs/start": "Start or switch to a run",
     "/api/runs/trash": "Move run to the trash",
     "/api/send": "Send message",

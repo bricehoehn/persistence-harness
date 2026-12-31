@@ -16,6 +16,7 @@ const STEP_WORDS = {
   set_watch: ["Set a watch", (n) => `Set ${n} watches`],
   read_mail: ["Opened a message", (n) => `Opened ${n} messages`],
   send_mail: ["Wrote to you", (n) => `Wrote to you ${n} times`],
+  send_message: ["Wrote to the other model", (n) => `Wrote to the other model ${n} times`],
   end_context: ["Ended the context", (n) => `Ended the context ${n} times`],
 };
 const SAME_STEP = { web_fetch: "read_page", archive_search: "search", archive_read: "read", computer: "desktop", memory_append: "notes_add",
@@ -29,12 +30,15 @@ function stepKind(item) {
 function stepWords(items) {
   const counts = new Map(), said = !S.sorts || S.sorts.has("mail");
   for (const item of items) if (item.group === "did") counts.set(stepKind(item), (counts.get(stepKind(item)) || 0) + 1);
-  if (!counts.size) return counted(items.filter((item) => item.group === "came_back").length || 1, "result");
-  // (a message to the user stands in the stream itself, so the step that sent it is not said again)
-  if (said && counts.delete("send_mail") && !counts.size) return "";
+  // (a message stands in the stream itself, so the step that sent it is not said again, nor that it was sent)
+  if (!counts.size) {
+    const back = items.filter((item) => item.group === "came_back"), sent = back.filter((item) => said && !item.error && ["send_mail", "send_message"].includes(item.tool));
+    return back.length && sent.length === back.length ? "" : counted(back.length - sent.length || 1, "result");
+  }
+  if (said && ["send_mail", "send_message"].filter((tool) => counts.delete(tool)).length && !counts.size) return "";
   const named = [...counts].map(([kind, n]) => {
     const [one, many] = Object.hasOwn(STEP_WORDS, kind) ? STEP_WORDS[kind] : [`Used ${kind}`, (times) => `Used ${kind} ${times} times`];
-    return n === 1 ? one : many(num(n));
+    return theOther(n === 1 ? one : many(num(n)));
   });
   return named.slice(0, KINDS_NAMED).map((words, i) => (i ? words[0].toLowerCase() + words.slice(1) : words)).join(", ") + (named.length > KINDS_NAMED ? ", and more" : "");
 }
@@ -43,7 +47,7 @@ function stepWords(items) {
 const STEP_SAID = {
   shell: ["Ran", "command"], read_page: ["Read", "url"], web_search: ["Searched the web for", "query"], search: ["Searched its memory for", "query"],
   read: ["Read in its memory", "item"], notes_add: ["Wrote a note", "text"], notes_replace: ["Changed a note", "new"], memory_replace: ["Changed a note", "new"],
-  pause: ["Paused, minutes", "minutes"], set_alarm: ["Set an alarm", "note"], send_mail: ["Wrote to you", "text"], read_mail: ["Opened a message", ""], end_context: ["Ended the context", ""],
+  pause: ["Paused, minutes", "minutes"], set_alarm: ["Set an alarm", "note"], send_mail: ["Wrote to you", "text"], send_message: ["Wrote to the other model", "text"], read_mail: ["Opened a message", ""], end_context: ["Ended the context", ""],
 };
 const HANDS = { screenshot: "Looked at the screen", left_click: "Clicked", double_click: "Double-clicked", right_click: "Right-clicked", type: "Typed", key: "Pressed", scroll: "Scrolled", mouse_move: "Moved the mouse", wait: "Waited" };
 function stepSaid(item) {
@@ -56,7 +60,7 @@ function stepSaid(item) {
   };
   if (kind === "desktop") return [HANDS[of("action")] || `Used its computer: ${of("action")}`, of("text") || of("key") || of("coordinate")];
   const [words, about] = STEP_SAID[item.tool] || STEP_SAID[kind] || [`Used ${item.tool}`, ""];
-  return [words, about ? of(about) || of("source") : ""];
+  return [theOther(words), about ? of(about) || of("source") : ""];
 }
 
 const isStep = (item) => !item.error && (item.group === "did" || item.group === "came_back");

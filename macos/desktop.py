@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from http.server import ThreadingHTTPServer
 
 from app import front, host, models, own
+from . import context_service
 from scripts import checkpoint
 from harness.run_machine import RunMachine
 
@@ -100,6 +101,7 @@ def desktop(root, port):
     size = machine_size(pc["cpus"], pc["memory_mb"] / 1024 if pc["memory_mb"] else None)
     h.application.machine = MacMachine({**h.application.machine._more, "machine_profile":size})
     h.application.address = service.origin
+    h.application.local_context = lambda values: context_service.inspect(root, values)
     # Keep model setup and Windows-only maintenance separate from the
     # registry. Run operations, prompts, templates and switches use ui.managed.
     def now(*_):
@@ -113,6 +115,8 @@ def desktop(root, port):
         info.product = {**info.product, "update_address": ""}
         return 200, info.look()
     service.hosted = {
+        "/api/models/context-restart": lambda method, path, body, asker: context_service.request(
+            h, method, body, asker),
         **dict.fromkeys(models.ROUTES, lambda *args: model_page(h, *args)),
         **dict.fromkeys(own.ROUTES, unavailable),
         **dict.fromkeys(host.cloud_models.ROUTES, unavailable),

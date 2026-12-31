@@ -5,7 +5,7 @@ const narrow = () => matchMedia("(max-width: 820px)").matches;
 // The box says to whom one writes.
 function writeTo(st = S.status) {
   $("message").placeholder = !S.info.live ? "A finished run: nothing can be sent." : st?.awaiting_archive ? "You can write after the first start"
-    : `Write to ${its()}${commandsOn() && !narrow() ? ", or type / for commands" : ""}`;
+    : `Write to ${its()}${commandsOn() && !narrow() && !(Half.root?.clientWidth < 440) ? ", or type / for commands" : ""}`;
 }
 
 // What is typed stays with its run in this browser until it is sent: after a switch, a reload or the next opening.
@@ -74,7 +74,7 @@ function setupComposer() {
   });
   // (observing, the button Enter presses cannot be pressed: the reason is said all the same)
   msg.addEventListener("keydown", (e) => { if (e.key === "Enter" && e.defaultPrevented && observationBlocked()) sendMessage(); });
-  const dropTarget = (node) => live && ($("composer").contains(node) || $("large").contains(node));
+  const dropTarget = (node) => live && ($("composer").contains(node) || (Half.root || $("large")).contains(node));
   let over = 0;
   const mark = (on) => { clearTimeout(over); $("composer").classList.toggle("drop", on); if (on) over = setTimeout(() => mark(false), 600); };
   const holdsFiles = (e) => !!e.dataTransfer && [...e.dataTransfer.types].includes("Files");
@@ -266,7 +266,7 @@ function toBase64(file) {
 const NOT_SENT = "Not sent. ";
 function sayObserving() {
   $("sent-line").className = "small problem";
-  setText("sent-line", NOT_SENT + (S.observation.enabled ? "Watch only is on. Turn it off on the page of the run, in Run Management, to write." : "Whether Watch only is on is still being looked up. Try again in a moment."));
+  setText("sent-line", NOT_SENT + (S.failures ? "No answer from the PC." : S.observation.enabled ? "Watch only is on. Turn it off on the page of the run, in Run Management, to write." : "Whether Watch only is on is still being looked up. Try again in a moment."));
 }
 
 // `asMessage`: the user has said that a text beginning like a command is one to send. What is sent leaves the box at

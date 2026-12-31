@@ -36,6 +36,7 @@ function drawPart(reply, part) {
   part.entry._live = part;
   part.pre = pre;
   entries().append(part.entry);
+  showComing();
 }
 
 function drawLive() {
@@ -230,7 +231,7 @@ function heldItems(items) {
   if (items && items.length) { if (!S.held.length) S.heldSince = performance.now(); S.held.push(...items); }
   if (!S.held.length) return;
   const r = S.replies[0];
-  if (r && S.replies.length === 1 && r.player.waiting && !document.hidden && performance.now() - S.heldSince < 1500) return;
+  if (r && S.replies.length === 1 && r.player.waiting && !document.hidden && !Half.hidden && performance.now() - S.heldSince < 1500) return;
   onNewItems(S.held.splice(0));
   if (S.waitsForHeld) { S.waitsForHeld = false; showWaiting(); }
 }
@@ -239,7 +240,7 @@ function heldItems(items) {
 // the answer back until it is whole, short looks instead.
 async function liveLoop() {
   for (;;) {
-    if (document.hidden || S.shut) { await pause(1000); continue; }
+    if (document.hidden || Half.hidden || S.shut) { await pause(1000); continue; }
     const r = S.replies[S.replies.length - 1];
     const from = (r && !r.ended ? `reply=${encodeURIComponent(r.reply)}&from=${r.next}` : "reply=&from=0") + `&${fromHere()}`;
     const stop = new AbortController();
@@ -271,7 +272,7 @@ async function liveLoop() {
           if (took - least > 1500 && ++late > 20) { S.shortLooks = true; stop.abort(); }
           onLive(line);
         }
-        if (document.hidden) stop.abort();
+        if (document.hidden || Half.hidden) stop.abort();
       }
       if (S.left) stop.abort();
       if (!heard) await pause(1000);

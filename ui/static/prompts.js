@@ -79,7 +79,7 @@ function editPrompt(item) {
     el("label", {}, "Name", name),
     el("label", {}, "Prompt text", text, el("span", { class: "muted", text: "Plain text, up to 64 KB." }, enterHint())),
     file, el("div", { class: "row" }, action("import", "Import .txt", () => file.click()),
-      action("export", "Export .txt", download), action("copy", "Copy", (e) => copyFrom(text, e.currentTarget, exact())),
+      action("export", "Export .txt", download), action("copy", "Copy", (e) => nothing() || copyFrom(text, e.currentTarget, exact())),
       action("clear", "Clear", async () => { if (text.value && await askFirst("Clear the text in this editor?", "Clear") && !busy && form.isConnected) replace(""); })),
     status, el("div", { class: "row" }, save, item && duplicate, item && trash, check));
 
@@ -134,7 +134,9 @@ function editPrompt(item) {
     } catch { aboutTyped(form, status, "Choose a plain text file (.txt, UTF-8) of up to 64 KB."); }
     finally { lock(false); }
   }
+  const nothing = () => !exact() && (aboutTyped(form, status, "There is no text yet.", { kind: "muted" }), true);
   function download() {
+    if (nothing()) return;
     const value = exact();
     if (!validPrompt(value)) return aboutTyped(form, status, "Plain text of up to 64 KB.");
     const href = URL.createObjectURL(new Blob([value], { type: "text/plain;charset=utf-8" }));
@@ -163,7 +165,7 @@ function editPrompt(item) {
     if (!validPrompt(exact())) return aboutTyped(form, status, "Plain text of up to 64 KB.");
     if (uncertain && !data.prompt_id && (!await askFirst("It may be saved already. Save it even if there are two then?", "Save") || busy || !form.isConnected)) return null;
     const wanted = name.value;
-    return send("/api/prompts", { ...data, name: wanted, text: exact() }, (saved) => (saved.name === wanted ? `${wanted} is saved.` : `Saved as “${saved.name}”. Another one is named “${wanted}”.`));
+    return send("/api/prompts", { ...data, name: wanted, text: exact() }, (saved) => (saved.name === wanted ? `${wanted} is saved.` : `Saved as “${saved.name}”. Another one is named “${wanted}”.`) + (exact() ? "" : " It has no text yet."));
   }
   function toTrash() {
     if (!busy && !trash.hidden) return send("/api/prompts/trash", { prompt_id: item.prompt_id, version: item.version }, () => `${item.name} is in Trash for 7 days.`);

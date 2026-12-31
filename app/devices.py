@@ -5,8 +5,9 @@ Added in one of two ways, and never without the owner's yes:
     device that is added already. The name is the one Tailscale has for the address the question
     came from. Where Tailscale has none, what its browser says of itself is shown, and marked so.
     One question for each address: whoever asks cannot take another's name, and a new question of
-    the same address ends the one before. It ends after five minutes. After a "No" that address
-    waits. The answer goes only to the browser that asked: it alone has the ticket;
+    the same address ends the one before. It ends after five minutes, or when the browser that
+    asked takes it back. After a "No" that address waits. The answer goes only to the browser that
+    asked: it alone has the ticket;
   - or it gives a one-time code, that was made at the PC or on an added device.
 
 It gets its key as a cookie. Here only the key's digest is kept, beside the history in access.db
@@ -293,6 +294,15 @@ class Devices:
                 key, self._added = self._add(name, ask.agent), name
             self.joined(name)
             return self._said(ask, now), key
+
+    def withdraw(self, address: str, ticket: str) -> dict:
+        """The device takes its own question back. How often it may ask stays as it was."""
+        with self._turn:
+            self._tidy(time.monotonic())
+            if (ask := self._own(address, ticket)) and ask.state != "refused":
+                del self._asks[address]
+                self.asked_now()
+            return {"state": "ended"}
 
     def _own(self, address: str, ticket: str) -> _Ask | None:
         ask = self._asks.get(address)

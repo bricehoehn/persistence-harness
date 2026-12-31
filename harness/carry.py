@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from typing import Any, Iterable, Optional
 
 from . import archive as A
-from . import mailbox, pause_history, rollover_runs
+from . import mailbox, pause_history, peer_messages, rollover_runs
 from .naming import APP_WORDS, both, canonical, shorter, tool, past, unsaid
 from .recall import page_title, quoted
 from .text import clip, escaped, fmt_ts, held, marked, one_line
@@ -126,10 +126,7 @@ def carried_mail(db: sqlite3.Connection, s: Any, prev: Any, stated: Optional[int
         if kept and room < MIN_CUT_CHARS:
             break
         start, _ = clip(text, room)
-        at = f", the rest from offset {len(start)}" if shorter(s) else ""
-        kept.insert(0, (way, item, ts, start,
-                        f"[shows the first {len(start):,} of its {len(text):,} characters; "
-                        f"item {item} has all of it{at}]"))
+        kept.insert(0, (way, item, ts, start, _cut_line(s, len(start), len(text), item)))
         break
     if pooled(s):
         head = _pooled_mail_head(s, no, app, len(kept),
@@ -169,6 +166,68 @@ def carried_mail(db: sqlite3.Connection, s: Any, prev: Any, stated: Optional[int
     return "\n".join(lines), [item for _, item, _, _, _ in kept]
 
 
+def _cut_line(s: Any, shown: int, total: int, item: int) -> str:
+    at = f", the rest from offset {shown}" if shorter(s) else ""
+    return (f"[shows the first {shown:,} of its {total:,} characters; "
+            f"item {item} has all of it{at}]")
+
+
+def carried_messages(db: sqlite3.Connection, s: Any, prev: Any, stated: Optional[int] = None,
+                     lifted: bool = False) -> tuple[Optional[str], list[int]]:
+    """carried_mail, and after it what was written to and by the connected run in that context
+    (peer_messages.py), in a block of its own. That one takes only the characters which the
+    owner's messages leave of carry_mail_chars, its headings counted, so it never displaces one."""
+    mail, items = carried_mail(db, s, prev, stated, lifted)
+    others, more = _carried_peers(db, s, prev, int(s.carry_mail_chars) - len(mail or ""), lifted)
+    return ("\n\n".join(filter(None, (mail, others))) or None), items + more
+
+
+def _carried_peers(db: sqlite3.Connection, s: Any, prev: Any, room: int,
+                   lifted: bool) -> tuple[Optional[str], list[int]]:
+    """Kept as the owner's are: both ways, in order, by the same hours and the same number, the
+    oldest left out first and the oldest one kept cut when only a part of it fits. Not what was
+    not sent, or not yet."""
+    if not s.carry_mail or s.carry_mail_messages <= 0 or room <= 0:
+        return None, []
+    no = prev["no"]
+    rows = db.execute("SELECT id, ts, kind, text FROM items WHERE context_no=? AND kind IN (?,?) "
+                      "AND ts>=? ORDER BY id", (no, A.PEER_IN, A.PEER_OUT, prev["ended_ts"]
+                                                - float(s.carry_mail_hours) * 3600)).fetchall()
+    if not rows:
+        return None, []
+    row = db.execute("SELECT value FROM state WHERE key=?", (peer_messages.UNSENT,)).fetchone()
+    left = {one["item"] for one in json.loads(row[0])} if row and row[0] else set()
+    for (text,) in db.execute("SELECT text FROM items WHERE context_no=? AND kind=? AND source=? "
+                              "AND id>?", (no, A.SYSTEM, A.HARNESS, rows[0][0])):
+        if m := peer_messages.NOT_SENT_RECORD.fullmatch(text):
+            left.add(int(m[1]))
+    rows = [r for r in rows if r[0] not in left]
+    kept: list[str] = []
+    for item, ts, kind, text in reversed(rows):
+        if len(kept) >= s.carry_mail_messages and not lifted:
+            break
+        words = peer_messages.CARRIED_IN if kind == A.PEER_IN else peer_messages.CARRIED_OUT
+        heading = words.format(item=item, time=fmt_ts(ts, s.shown_timezone))
+        whole = f"{heading}\n{marked(text)}"
+        if len(whole) <= room:
+            kept.insert(0, whole)
+            room -= len(whole)
+            continue
+        if room >= MIN_CUT_CHARS:
+            start, _ = clip(text, room - len(heading))
+            cut = _cut_line(s, len(start), len(text), item)
+            kept.insert(0, f"{heading}\n{cut}\n{marked(start)}")
+        break
+    if not kept:
+        return None, []
+    ids = [r[0] for r in rows]
+    earlier, shown = ids[: -len(kept)], ids[-len(kept):]
+    head = _head_of_messages(s, no, "messages", peer_messages.CARRIED_ONES, len(kept), earlier)
+    if not pooled(s):
+        head = f"{head[:-1]} Each line of a message is shown with | in front.]"
+    return "\n".join([head, *kept, peer_messages.CARRIED_END]), shown
+
+
 def _pooled_mail_head(s: Any, no: int, app: bool, shown: int, earlier: list[int]) -> str:
     """The heading of the mail carried with the shared allowance (Settings.carry_pool): which
     messages count (as the description's list says), how many of them are shown of how many,
@@ -180,6 +239,11 @@ def _pooled_mail_head(s: Any, no: int, app: bool, shown: int, earlier: list[int]
         ones = "the ones read_mail showed and those send_mail sent"
     else:
         ones = "the ones that arrived and those send_mail sent"
+    return _head_of_messages(s, no, "messages" if app else "mail", ones, shown, earlier)
+
+
+def _head_of_messages(s: Any, no: int, what: str, ones: str, shown: int,
+                      earlier: list[int]) -> str:
     total = shown + len(earlier)
     count = f"last {shown:,} of {total:,}" if earlier else f"all {total:,}"
     n = len(earlier)
@@ -192,7 +256,7 @@ def _pooled_mail_head(s: Any, no: int, app: bool, shown: int, earlier: list[int]
                 + f" and {earlier[-1]}.")
     else:
         more = f" Earlier {n:,}: within archive items {min(earlier)}-{max(earlier)}."
-    return (f"[{past(s, f'Context {no}')}, {'messages' if app else 'mail'} from its final "
+    return (f"[{past(s, f'Context {no}')}, {what} from its final "
             f"{_hours(s.carry_mail_hours)} ({ones}): {count}, oldest first.{more}]")
 
 

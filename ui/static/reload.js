@@ -51,6 +51,8 @@ async function leaveRun(back = false) {
   if (S.left) return;
   keepTextNow();
   S.left = true;
+  if (Half.run) return leaveOther(back);
+  if (Half.other) Half.other.S.left = true;
   const said = Page.heard, what = back ? "This run was put back to an earlier state." : "The program shows another run now.";
   S.elsewhere = !back;
   sayStopTarget();
@@ -69,6 +71,13 @@ async function leaveRun(back = false) {
   }
 }
 
+// The other of two models is asked for by its number, so only this half ends: the page is loaded again.
+function leaveOther(back) {
+  S.goneFrom?.(null);
+  sayChanged(back ? `${its()} was put back to an earlier state. Load this page again to see it.` : `${its()} is not shown here any more. Load this page again.`);
+  if (back) Half.other.loadPage();
+}
+
 // An open question about a stop always says where the stop goes now.
 function sayStopTarget() {
   if (S.powerKind !== "stop") return;
@@ -80,7 +89,7 @@ function sayStopTarget() {
 // Every answer names the run the viewer shows: another one, still another one, or this page's own again.
 function hearElsewhere(r) {
   const run = r.headers?.get("X-Window-Run");
-  if (!run) return;
+  if (!run || Half.run) return;
   S.elsewhere = sameRun(Page.run, run) ? false : nameHeard(r) || true;
   sayStopTarget();
 }
@@ -101,7 +110,7 @@ async function pollElsewhere() {
 
 // The viewer was started again, perhaps with other files: the page goes on until a calm moment.
 function pageChanged() {
-  if (S.outdated === Page.heard || S.left) return;
+  if (S.outdated === Page.heard || S.left || Half.run) return;
   S.outdated = Page.heard;
 }
 
@@ -120,10 +129,10 @@ async function loadWhenCalm() {
 function sayChanged(words) { setText("changed-words", words); $("changed").hidden = false; }
 
 const showing = (node) => node.getClientRects().length > 0;
+const calmHere = () => !(S.powerKind || S.sending || S.reading || S.normal || (S.urgent && !S.urgent.finished) || S.pcBusy || S.checkpointBusy || unsentHere());
 function calm() {
   const at = document.activeElement;
-  return !(S.powerKind || S.markOpen || hasEdits() || S.sending || S.reading || startingNow() || S.normal ||
-    (S.urgent && !S.urgent.finished) || S.pcBusy || S.checkpointBusy || unsentHere() ||
+  return !(!Halves.parts().every((half) => half.calmHere()) || S.markOpen || hasEdits() || startingNow() ||
     !$("overlay").hidden || (at?.matches("input[type=text], input[type=search], textarea") && at.value) || typedElsewhere().length ||
     [...document.querySelectorAll("[id$='-confirm'], .checkpoint-ask, #approval-panel")].some(showing) ||
     performance.now() - S.touched < 3000);
@@ -149,7 +158,8 @@ async function newKey(signal) {
 }
 
 // A question about a stop, or a stop not yet answered for: a change of the run takes neither away.
-const stopOpen = () => ["stop", "emergency"].includes(S.powerKind) || S.normal?.kind === "stop" || !!(S.urgent && !S.urgent.finished);
+const stopHere = () => ["stop", "emergency"].includes(S.powerKind) || S.normal?.kind === "stop" || !!(S.urgent && !S.urgent.finished);
+const stopOpen = () => Halves.parts().some((half) => half.stopHere());
 const busyHere = () => stopOpen() || performance.now() - S.touched < 1500;
 
 // Loads the page again, by itself never under the owner's hands. What was not sent or saved is kept in this tab.
@@ -165,17 +175,18 @@ async function loadPage(asked = false) {
       await pause(1000);
       continue;
     }
-    await Promise.race([Promise.allSettled([...S.unanswered]), pause(5000)]);
+    const halves = Halves.parts();
+    await Promise.race([Promise.allSettled(halves.flatMap((half) => [...half.S.unanswered])), pause(5000)]);
     await pause(0);                                                     // (an answer that came is dealt with first)
-    const pictures = await picturesRead(), others = Tab.get("kept", []), message = $("message");
+    const pictures = await Promise.all(halves.map((half) => half.picturesRead())), others = Tab.get("kept", []);
     if (!asked && S.left && busyHere()) continue;
-    const keep = () => keepUnsent(pictures, others);
+    const keep = () => halves.every((half, i) => half.keepUnsent(pictures[i], i ? Tab.get("kept", []) : others));
     if (!keep() && !S.notKept) {
       S.notKept = true;
       S.loading = false;
       return sayChanged("This browser could not keep your unsent text. Copy it, then load the page again.");
     }
-    const going = () => { if (keep()) message.value = ""; };            // (and no browser puts it back into the new page)
+    const going = () => { if (keep()) for (const half of halves) half.$("message").value = ""; };            // (and no browser puts it back into the new page)
     removeEventListener("beforeunload", warnDraft);
     addEventListener("pagehide", going);
     const calledOff = new Promise((done) => { S.callOff = () => {
@@ -184,7 +195,7 @@ async function loadPage(asked = false) {
       removeEventListener("pagehide", going);
       if (hasEdits()) addEventListener("beforeunload", warnDraft);
       Tab.set("kept", others);
-      Tab.take("place");
+      Tab.take("place"); Tab.take("placeOther");
       done();
     }; });
     location.reload();
@@ -220,10 +231,10 @@ function keepUnsent(pictures, others) {
   // (a page that saves by itself names what is wrong on it, or half typed)
   const open = new Set([...openEditors(), $("panel").firstElementChild].filter((form) => form && (form.unsaved || openEditors().includes(form))));
   const fields = [...open].flatMap((form) => form.unsaved?.() || [...form.querySelectorAll("textarea, input[type=text], input[type=number], input[type=datetime-local], select")]);
-  const notes = [...new Set([...fields, ...typedElsewhere().filter((n) => n.type !== "search")])].filter((n) => n.value.trim())
+  const notes = Half.run ? [] : [...new Set([...fields, ...typedElsewhere().filter((n) => n.type !== "search")])].filter((n) => n.value.trim())
     .map((n) => ({ what: fieldName(n), text: n.selectedOptions?.[0]?.textContent || n.value }));
-  Tab.set("place", { run: Page.run, view: S.view, operations: S.operations,
-    page: $("drawer").hidden ? null : S.tab,
+  Tab.set(Half.run ? "placeOther" : "place", { run: Page.run, view: S.view, operations: S.operations,
+    page: $("drawer").hidden || Half.run ? null : S.tab, half: Halves.pages.place, about: aboutRun(),
     item: S.stay && !(S.stay.on && atNewest()) ? topNode()?.parentNode._item?.id : null });
   if (!(inBox() || notes.length)) { Tab.set("kept", others); return true; }
   return Tab.keep(unsentNow(pictures.filter((p) => p.data), unread, notes), others);
@@ -242,7 +253,25 @@ function keepMessage() {
     Tab.keep(unsentNow([], S.pictures.map((p) => p.name), []), before);
   });
   // (the very same page comes back, with the message still in its box)
-  addEventListener("pageshow", (e) => { if (e.persisted && before) Tab.set("kept", before); before = null; });
+  // (of two models each takes back its own)
+  const back = () => (!Half.whose ? before : Tab.get("kept", []).filter((k) => !sameRun(k.run, Page.run) || before.some((b) => JSON.stringify(b) === JSON.stringify(k))));
+  addEventListener("pageshow", (e) => { if (e.persisted && before) Tab.set("kept", back()); before = null; });
+}
+
+// The run whose settings are open. (One that is being made has got its own number meanwhile.)
+function aboutRun() {
+  const id = $("run-page")?.about;
+  return id && id === S.startAsked && S.starting ? S.starting.id : id;
+}
+
+// Its page stands there from the first moment, not the Live view before it.
+function holdPage(tab) {
+  delete document.documentElement.dataset.over;
+  S.tab = tab;
+  $("drawer").hidden = false;
+  $("large").inert = true;
+  currentPage(document.querySelector(`#sidebar [data-place="${placeOf(tab)}"]`));
+  setText("drawer-title", PLACES[placeOf(tab)].title);
 }
 
 // After the load: the same view and page, and in the same run the same place. What a start or stop said stays
@@ -257,13 +286,13 @@ function resumePlace(place) {
     .map((o) => (here(o) || o.summary.includes(o.run) ? o : { ...o, summary: `${o.summary} · ${o.run}` }));
   const last = S.operations.find(told);
   if (last && Date.now() / 1000 - last.time < 120) setPowerLine(last, last.problem, last.summary, true);
-  if (place.page && PANELS[place.page] && offered(place.page)) openDrawer(place.page);
+  if (place.page) Trail.open(place);
 }
 
 const canWrite = () => S.info.live && !messagesDisabled();
 function showKept() {
   // (what was written for another run waits there until that run is open again; only words of a form are shown elsewhere)
-  const all = Tab.get("kept", []).filter((k) => sameRun(k.run, Page.run) || k.notes.length), mine = all.filter((k) => sameRun(k.run, Page.run)), own = mine.length === 1 && mine[0];
+  const all = Tab.get("kept", []).filter((k) => sameRun(k.run, Page.run) || (k.notes.length && !Half.run)), mine = all.filter((k) => sameRun(k.run, Page.run)), own = mine.length === 1 && mine[0];
   // (only the page was loaded again: the message goes on where it was)
   if (own && !own.notes.length && canWrite() && !inBox()) return useKept(own);
   if (!mine.length && canWrite() && !inBox()) takeKeptText();

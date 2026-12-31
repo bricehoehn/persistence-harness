@@ -24,7 +24,7 @@ TOOLS = (
     "read_mail",
     "send_mail",
 )
-_FIXED = ("pause", "set_alarm", "end_context", "terminate_execution_permanently")
+_FIXED = ("pause", "set_alarm", "end_context", "terminate_execution_permanently", "send_message")
 
 
 @dataclass(frozen=True, slots=True)

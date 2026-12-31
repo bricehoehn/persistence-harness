@@ -9,12 +9,14 @@ Only what lies in the application's own storage is touched. A link is taken away
 What another run names is not deleted."""
 
 import os
+import re
 import shutil
+import sqlite3
 import stat
 import threading
 import tomllib
 from collections.abc import Callable, Iterator
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -22,6 +24,7 @@ from . import power, run_disks
 from .control import held_retry
 from .fixture_targets import direct
 from .life_folder import LIFE_FILE, harness_running
+from .peers import Peers
 from .run_disks import DiskError
 from .run_draft import DraftStore, RunDraft
 from .run_machine import RunMachine
@@ -29,6 +32,7 @@ from .run_prepare import _prepared_id, untouched
 from .run_selection import Listed, RunSelection
 
 ASIDE = ".removing-"
+_KEY = re.compile("[0-9a-f]{32}")
 _VERSIONS = 50
 _FRESH = 3600.0
 _WORKS = "This run is working. Stop it first."
@@ -114,17 +118,18 @@ class Removal:
         key = run_disks.id_of(folder)
         if key is None or self._machine is None:
             return None
-        if self._machine.lost:
+        machine = self._machine.of_run(folder)
+        if machine.lost:
             raise RemovalError(_NOWHERE)
-        root = self._machine.root
+        root = machine.root
         there = root is not None and run_disks.separate(root)
         return (power.VmPaths.at(root), key) if there else None
 
     def size(self, one: Listed) -> Size:
         disk = 0
         with suppress(DiskError, RemovalError, OSError):
-            if self._disk(one.folder):
-                disk = run_disks.disk_of(self._machine.root, one.folder).stat().st_size
+            if found := self._disk(one.folder):
+                disk = run_disks.disk_of(found[0].root, one.folder).stat().st_size
         run, points = (
             sum(info.st_size for info in _files(folder))
             for folder in (one.folder, self._recovery(one))
@@ -167,6 +172,8 @@ class Removal:
         raise RemovalError(words)
 
     def _steps(self, one: Listed) -> None:
+        if not one.deleting:
+            raise RemovalError("This run is not marked for permanent deletion.")
         if why := self.refusal(one):
             raise RemovalError(why)
         aside = one.folder.with_name(ASIDE + one.run.run_id)
@@ -176,7 +183,7 @@ class Removal:
             except (OSError, RuntimeError, ValueError):
                 raise RemovalError(_LINKED) from None
             if os.path.lexists(aside):
-                raise RemovalError(_OPEN)
+                _delete(aside)
             held_retry(lambda: one.folder.rename(aside))
         if os.path.lexists(aside) and (disk := self._disk(aside)):
             vm, key = disk
@@ -189,15 +196,28 @@ class Removal:
         _delete(put)
         for draft in self._drafts_of(one.run.run_id):
             self._drafts.remove(draft.draft_id, draft.version)
+        self._unconnected(one.folder, deleted=True)
         self._registry.forget(one.run.run_id)
+
+    @staticmethod
+    def _unconnected(folder: Path, *, deleted: bool = False) -> None:
+        """No other run is connected to one that is gone."""
+        try:
+            Peers().end_all(folder, deleted=deleted)
+        except (OSError, sqlite3.Error):
+            raise RemovalError(_OPEN) from None
 
     def _drafts_of(self, key: str) -> list[RunDraft]:
         """What goes with this run: the draft it was made of, and those of the runs before it, which
-        keep their ids known. None of them while the run was itself made into one that is there."""
+        keep their ids known. None of them while the run was itself made into one that is there. The
+        other one of two goes by the first, and the draft of both goes with the first."""
         there = self._registry.folders().keys() - {key}
-        steps = [
-            (kept.stands_for, _prepared_id(kept.draft), kept.draft) for kept in self._drafts.kept()
-        ]
+        kept_here = self._drafts.kept()
+        steps = [(kept.stands_for, _prepared_id(kept.draft), kept.draft) for kept in kept_here]
+        for _, first, draft in steps:
+            if draft.values.two and key == _prepared_id(draft, second=True):
+                key = first
+                break
         after = {old: new for old, new, _ in steps if old}
         last = key
         for _ in range(len(steps)):
@@ -220,12 +240,29 @@ class Removal:
         for kept in self._drafts.kept():
             draft = kept.draft
             for version in range(max(1, draft.version - _VERSIONS), draft.version + 1):
-                key = _prepared_id(replace(draft, version=version))
-                folder = self._storage / "prepared" / f"run-{key}"
-                aside = folder.with_name(ASIDE + key)
-                if aside.is_dir() or folder.is_dir() and now >= folder.stat().st_mtime + _FRESH:
-                    with self.making:
-                        self.unmade(key)
+                for second in (False, True):
+                    self._orphan(_prepared_id(replace(draft, version=version), second=second), now)
+
+    def _orphan(self, key: str, now: float) -> None:
+        folder = self._storage / "prepared" / f"run-{key}"
+        aside = folder.with_name(ASIDE + key)
+        if aside.is_dir() or folder.is_dir() and now >= folder.stat().st_mtime + _FRESH:
+            with self.making:
+                self.unmade(key)
+
+    def _asides(self) -> None:
+        """What was set aside to be deleted and was in use then, also when its draft is gone or the
+        run has been made since. The folder of a run that is being deleted is left to that."""
+        runs = {one.run.run_id: one for one in self._registry.listed()}
+        for aside in (self._storage / "prepared").glob(ASIDE + "*"):
+            key = aside.name.removeprefix(ASIDE)
+            if not _KEY.fullmatch(key):
+                continue
+            with self.making, suppress(OSError, DiskError, RemovalError, RuntimeError, ValueError):
+                if key not in self._registry.folders():
+                    self.unmade(key)
+                elif key in runs and not runs[key].deleting and runs[key].folder.is_dir():
+                    _delete(aside)
 
     def unmade(self, key: str) -> None:
         """Takes away what was made for a run that did not come into the list. The caller holds
@@ -238,30 +275,48 @@ class Removal:
             if not untouched(folder):
                 return
             if os.path.lexists(aside):
-                raise RemovalError(_OPEN)
-
+                _delete(aside)
             held_retry(lambda: folder.rename(aside))
         if os.path.lexists(aside):
             if disk := self._disk(aside):
                 run_disks.remove(disk[0], folder, disk[1])
             _delete(aside)
+            self._unconnected(folder)
+
+    def begin(self, one: Listed) -> None:
+        """From here on this run is deleted for good, and the other one of its pair with it."""
+        if pair := one.pair:
+            self._registry.begin_pair_deletion(pair.pair_id, pair.revision, authorize=lambda: True)
+        else:
+            run = one.run
+            self._registry.begin_deletion(run.run_id, run.revision, authorize=lambda: True)
+
+    @staticmethod
+    @contextmanager
+    def _said(say: Callable[[str], None]):
+        try:
+            yield
+        except Exception as error:
+            say(f"A run could not be deleted yet ({type(error).__name__}).")
 
     def tidy(self, now: float, say: Callable[[str], None]) -> None:
         """What was broken off goes on, and what lay in the trash long enough is deleted."""
         due = self._registry.overdue(now)
-        for one in self._registry.listed():
-            if not (one.deleting or one.run.trashed and one.run.run_id in due):
+        listed = self._registry.listed()
+        for one in listed:
+            if one.deleting or not one.run.trashed or one.run.run_id not in due:
                 continue
-            try:
-                if not one.deleting:
-                    if self.refusal(one):
-                        continue
-                    self._registry.begin_deletion(
-                        one.run.run_id, one.run.revision, authorize=lambda: True
-                    )
-                self.go_on(one)
-            except Exception as error:
-                say(f"A run could not be deleted yet ({type(error).__name__}).")
+            if one.pair and one.run.run_id != one.pair.first:
+                continue  # (it goes with the first)
+            both = [x for x in listed if one.pair and x.pair == one.pair] or [one]
+            with self._said(say):
+                if not any(self.refusal(x) for x in both):
+                    self.begin(one)
+        for one in self._registry.listed():
+            if one.deleting:
+                with self._said(say):
+                    self.go_on(one)
         with suppress(OSError, DiskError, RemovalError, RuntimeError, ValueError):
             self._orphans(now)
+            self._asides()
         self._drafts.tidy(now)

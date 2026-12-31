@@ -176,7 +176,7 @@ def shown_label(label: str, limit: int, strict: bool = False) -> str:
     return echo(label[:limit], limit * 6 + 2, strict)
 
 
-def description(s: Settings) -> str:
+def description(s: Settings, message_ends: bool | None = None) -> str:
 
 
 
@@ -197,7 +197,9 @@ def description(s: Settings) -> str:
         floor = ""
 
 
-    message = f" {MESSAGE_ENDS}" if s.watch_says_messages and message_ends_waits(s) else ""
+    if message_ends is None:
+        message_ends = message_ends_waits(s)
+    message = f" {MESSAGE_ENDS}" if s.watch_says_messages and message_ends else ""
     if second(s):
 
         attempts = (
@@ -224,7 +226,7 @@ def description(s: Settings) -> str:
         f"number.")
 
 
-def definition(s: Settings) -> dict:
+def definition(s: Settings, message_ends: bool | None = None) -> dict:
     properties = {
         "action": {"type": "string", "enum": list(ACTIONS),
                    "description": "set needs command, every_minutes and label, and may "
@@ -245,7 +247,7 @@ def definition(s: Settings) -> dict:
             "event": f"{EXIT_0} if not given", "number": "with remove"})
     return {
         "name": TOOL,
-        "description": description(s),
+        "description": description(s, message_ends),
         "input_schema": {"type": "object", "properties": properties, "required": ["action"]},
     }
 
@@ -847,7 +849,8 @@ def attach(h, shell: Shell) -> None:
     toolbox: ToolBox = h.toolbox
     watches = Watches(s, h.db, h.clock, log=h._log)
 
-    toolbox.register(definition(toolbox.s), lambda i, ctx: watches.handle(i, ctx, toolbox.calling))
+    toolbox.register(definition(toolbox.s, toolbox.message_ends_waits()),
+                     lambda i, ctx: watches.handle(i, ctx, toolbox.calling))
     toolbox.describe("pause", pause_description(toolbox._defs["pause"]["description"]))
     h.watches = watches
     checks = Checks(

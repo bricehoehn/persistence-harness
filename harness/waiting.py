@@ -170,6 +170,22 @@ class Waiting:
             and not self._last_reply_due(ctx)
         )
 
+    peer = None
+
+    def _peer_first(self, ctx: int) -> bool:
+        """The same for a message of the connected run (peer_messages.py). While the rest of the
+        owner's wait for the reply to one that was sent now, so do these."""
+        return bool(self.peer and self.peer.waits(self.store) and self._takes_messages(ctx))
+
+    def _takes_messages(self, ctx: int) -> bool:
+        """Whether a request may show what arrived: not a context's last one, nor the one that
+        "Send now" made."""
+        return (
+            ctx not in (self.store.get("turnover_asked"), self.store.get("turnover_due"))
+            and not self.store.get(mailbox.REST_WAITS)
+            and not self._last_reply_due(ctx)
+        )
+
     def _direct_waits(self, ctx: int) -> bool:
         """(Settings.mail_direct) Whether a message goes before a call that has not begun."""
         return self.s.mail_direct and self._message_first(ctx)
@@ -372,6 +388,10 @@ class Waiting:
                 if self.s.mailbox else [])
 
 
+        peers = []
+        if self.peer and not self.store.get(mailbox.REST_WAITS):
+            peers = self.peer.take(self.archive, ctx, self.s.read_cap_chars)
+
         notice = self.s.mail_delivery == "notice"
         mailbox.note_arrived(self.store, [m.id for m in mail], told=True)
         self._now_look, self._now_asked = 0.0, False
@@ -386,6 +406,8 @@ class Waiting:
         last = self.store.get("last_reply_ts")
         carry = carry or {}
         shown_mail = [] if notice else [self.archive.get(i) for i in carry.get("mail", [])] + mail
+
+        peers = [self.archive.get(i) for i in carry.get("peers", [])] + peers
 
         self._wake_pictures, self._wake_mail_count = pictures, len(shown_mail)
         unread = len(mailbox.unread(self.store)) if notice else None
@@ -422,6 +444,7 @@ class Waiting:
                 and wake.fmt_ts(next_alarm, self.s.shown_timezone)
                 == wake.fmt_ts(now, self.s.shown_timezone)
             ),
+            peers=peers,
         )
         self.archive.append(
             A.WAKE,
@@ -434,6 +457,7 @@ class Waiting:
                 "mail": [m.id for m in shown_mail],
                 "alarms": shown_alarms,
                 "notices": shown_notices,
+                **({"peers": [m.id for m in peers]} if peers else {}),
                 **({"unread": unread, "arrived": [m.id for m in mail]} if notice else {}),
                 **event_meta,
                 **inbox_meta,

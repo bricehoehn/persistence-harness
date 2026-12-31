@@ -42,7 +42,7 @@ def _shown(life: Life, marks: list[Mark]) -> list[dict]:
             "found": found,
         }
         if found:
-            entry.update({key: item[key] for key in ("ts", "ctx", "label", "text", "cut")})
+            entry.update({key: item[key] for key in ("ts", "ctx", "kind", "label", "text", "cut")})
         out.append(entry)
     return out
 

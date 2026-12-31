@@ -78,6 +78,8 @@ def to_openai_messages(system: list[dict], messages: list[dict], *, keep_thinkin
       "system"  a `system` message, in the same place;
       "tool"    lines that follow results go into the last result's message; in a
                 turn with no results, a `user` message;
+      "events"  only the fixed fields of the clock go in a `system` message.
+                Mail and pictures are separated as in "program".
       "program" a `system` message, in the same place, except a message that arrived:
                 its heading and text, and the pictures with it (each with its line),
                 are cut out of the time line they came in and follow it as a `user`
@@ -93,7 +95,7 @@ def to_openai_messages(system: list[dict], messages: list[dict], *, keep_thinkin
     them. `as_recorded`: no string is changed, for a provider (cloud_forms) that keeps the marks
     of its model apart from text by itself."""
     tally = defused if defused is not None else Defused()
-    program = line_role == "program"
+    program = line_role in ("program", "events")
 
     def safe(text: str, role: str) -> str:
         if as_recorded:
@@ -169,9 +171,15 @@ def to_openai_messages(system: list[dict], messages: list[dict], *, keep_thinkin
                 else:
                     add("user", {"type": "text", "text": safe(b["text"], "user")})
                 continue
-            role = _line_role(line_role, right_after)
             text, mail = wake.split_mail(b["text"]) if program else (b["text"], "")
-            add(role, {"type": "text", "text": safe(text, role)})
+            if line_role == "events":
+                before, clock, after = wake.clock_parts(text)
+                for role, value in (("user", before), ("system", clock), ("user", after)):
+                    if value:
+                        add(role, {"type": "text", "text": safe(value, role)})
+            else:
+                role = _line_role(line_role, right_after)
+                add(role, {"type": "text", "text": safe(text, role)})
             if mail:
                 add(MAIL, {"type": "text", "text": safe(mail, "user")})
         out += results

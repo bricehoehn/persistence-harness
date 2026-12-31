@@ -239,7 +239,11 @@ begin
       StringChangeEx(Value, '/', '\', True);
       Full := (Copy(Value, 2, 2) = ':\') and (Length(Value) > 3) and (Pos('\..', Value) = 0);
       if Full then Found.Add(RemoveBackslashUnlessRoot(Value));
-      if Pos('machine=', Lines[I]) = 1 then Result := Full or (Value = '');
+      if Pos('machine=', Lines[I]) = 1 then begin
+        Result := Full or (Value = '');
+        { The second machine, if there is one, is always beside it. }
+        if Full then Found.Add(ExtractFilePath(RemoveBackslashUnlessRoot(Value)) + 'machine-2');
+      end;
     end;
   finally
     Lines.Free;
@@ -653,6 +657,24 @@ begin
   Names.Add('models');
 end;
 
+{ Whether a file that setting up the second machine wrote (app\second_machine.py) names this folder. }
+function Noted(FileName, Folder: String): Boolean;
+var
+  Raw: AnsiString;
+  Text: String;
+begin
+  Result := False;
+  if not FileExists(FileName) or not LoadStringFromFile(FileName, Raw) then Exit;
+  Text := UTF8Decode(Raw);
+  StringChangeEx(Text, '/', '\', True);
+  StringChangeEx(Text, '\\', '\', True);
+  StringChangeEx(Text, '%LOCALAPPDATA%', ExpandConstant('{localappdata}'), True);
+  StringChangeEx(Text, '"', #10, True);
+  StringChangeEx(Text, #13, #10, True);
+  StringChangeEx(Text, 'machine=', #10, True);
+  Result := Pos(#10 + Lowercase(Folder) + #10, Lowercase(#10 + Text + #10)) > 0;
+end;
+
 { What this program made in a folder: in its own data folder the names below, in a folder chosen by
   the user those of the three that the file it left there names. Nothing else is ever deleted. }
 function MadeHere(Folder: String): TStringList;
@@ -663,12 +685,14 @@ var
 begin
   Result := TStringList.Create;
   if CompareText(Folder, Data) = 0 then begin
-    Result.CommaText := 'host,logs,updates,webview,storage,first-run,backups,engine,machine,settings.json,place.txt,stop-generation,backup-places.json';
+    Result.CommaText := 'host,logs,updates,webview,storage,first-run,backups,connections,engine,machine,settings.json,place.txt,place-2.txt,stop-generation,backup-places.json';
+    { Only what setting up the second machine noted as its own (app\second_machine.py). }
+    if Noted(Folder + '\place-2.txt', Folder + '\machine-2') or Noted(Folder + '\host\second-machine.json', Folder + '\machine-2') then Result.Add('machine-2');
     AddModels(Result, Folder);
   end else if LoadStringsFromFile(Folder + '\' + Mark, Lines) and (GetArrayLength(Lines) > 0) and (Trim(Lines[0]) = '{#Id}') then begin
     for I := 1 to GetArrayLength(Lines) - 1 do begin
       Name := Trim(Lines[I]);
-      if (Name = 'engine') or (Name = 'machine') then Result.Add(Name);
+      if (Name = 'engine') or (Name = 'machine') or (Name = 'machine-2') then Result.Add(Name);
       if Name = 'models' then AddModels(Result, Folder);
     end;
     Result.Add(Mark);
@@ -834,7 +858,7 @@ begin
     if Form.ShowModal <> mrOk then Abort;
     if Box.Checked then begin
       if MsgBox('Delete your data for good? This cannot be undone:' + #13#10#13#10 + Going + #13#10
-        + 'Everything in the folders "engine" and "machine" goes, also files you put there yourself. Other files that {#Name} did not make itself stay where they are, also a model of your own in "models".', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) <> IDYES then Abort;
+        + 'Everything in the folders "engine", "machine" and "machine-2" goes, also files you put there yourself. Other files that {#Name} did not make itself stay where they are, also a model of your own in "models".', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) <> IDYES then Abort;
       AlsoData := True;
     end;
   finally

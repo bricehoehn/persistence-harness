@@ -16,12 +16,16 @@ Stop the model's virtual machine cleanly.
   3. Remaining verified processes are ended and checked again. Only the QEMU
      from step 2 can be ended here. Only when nothing of the machine runs are
      its records and an emergency stop's mark (emergency-stop.txt) taken away; if
-     something still runs, it is named and the script exits with 1.
+     something still runs, it is named and the script exits with 1. A Python or ssh of which
+     Windows tells nothing at all (Hidden, config.ps1) counts as such too, unless the machine is
+     proven down without it: the QEMU held since step 2 has exited, and the supervisor recorded
+     then has ended. The proxy and its tunnel cannot outlive that supervisor (supervise.py).
   The machine's processes are found as config.ps1 says (Get-VmLeftovers: by their
   records with creation time, and by the machine's own program files and arguments),
   never by a script's name alone, so a test run of the proxy is never ended.
 
     powershell -ExecutionPolicy Bypass -File vm\stop.ps1
+    ... -Second   this copy's second machine instead of the first (config.ps1)
 
   -ForStart <counts> -ForLife <folder> -ForWindow <id> -MachineCount <count>
   Conditional rollback or close requires the originating window and current machine count.
@@ -40,7 +44,7 @@ Stop the model's virtual machine cleanly.
 # the mark is still there; an emergency stop made since has frozen it again, and then it
 # stays frozen until QEMU is told to quit.
 param([int]$WaitSeconds = 120, [switch]$ResumedFirst, [string]$ForStart = '', [string]$ForLife = '',
-      [string]$ForWindow = '', [string]$MachineCount = '', [switch]$GentleOnly)
+      [string]$ForWindow = '', [string]$MachineCount = '', [switch]$GentleOnly, [switch]$Second)
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\config.ps1"
 
@@ -121,6 +125,8 @@ if (-not $GentleOnly) { Stop-Leftovers @('proxy', 'tunnel') 'network process' }
 
 # 2. The machine.
 $p = Get-VmProcess
+$supervisor = $null
+if ($p) { try { $supervisor = Read-VmRecords | Where-Object { $_.Role -eq 'supervisor' } } catch { } }
 Exit-IfTakenOver
 # QEMU's own report of its state (query-status only reads). A paused guest cannot answer the
 # power button: pressed anyway, the script waited the whole -WaitSeconds for nothing.
@@ -193,6 +199,10 @@ Stop-Leftovers @('supervisor', 'proxy', 'tunnel', 'qemu') 'left over' $p
 $end = (Get-Date).AddSeconds(10)
 while ($true) {
     $left = @(Get-VmLeftovers -IncludeUnknown)
+    $hidden = @($left | Where-Object Hidden)
+    if ($hidden -and $p -and $p.HasExited -and (Test-VmSupervisorGone $supervisor)) {
+        $left = @($left | Where-Object { -not $_.Hidden })
+    } else { $hidden = @() }
     if (-not $left -or (Get-Date) -ge $end) { break }
     Start-Sleep -Seconds 1
 }
@@ -209,4 +219,9 @@ foreach ($path in @($QmpSocket, $ControlSocket, $ViewSocket, $PidFile, "$RunDir\
 Exit-IfTakenOver
 if (-not $ForStart) { Remove-Item -Force -ErrorAction SilentlyContinue $EmergencyMark }
 if ($script:ForcedExit) { Write-Output $script:ForcedExit }
+if ($hidden) {
+    Write-Output ("Windows does not say what these are: " +
+                  (($hidden | ForEach-Object { "$($_.Name), process $($_.ProcessId)" }) -join '; ') +
+                  ". The machine itself was seen to have ended, so they are not counted.")
+}
 Write-Output "nothing of the machine runs (checked)"

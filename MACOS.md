@@ -21,7 +21,7 @@ This option requires Apple's Command Line Tools and an internet connection.
 (
   set -e
   source_dir=$(mktemp -d)
-  git clone --depth 1 --branch v1.2.2 https://github.com/bricehoehn/persistence-harness "$source_dir"
+  git clone --depth 1 --branch v1.3.0 https://github.com/bricehoehn/persistence-harness "$source_dir"
   cd "$source_dir"
   bash macos/build-local.sh
 )
@@ -45,6 +45,14 @@ The preview uses separate data and does not check for updates.
 ## First setup
 
 Use a local OpenAI-compatible model server that supports streaming and tool calls. Enter its local address, exact model ID and context size. Setup downloads about 1.34 GB for memory search. The Windows model installer, cloud sign-in and Windows maintenance tools are unavailable on Mac.
+
+### Changing the context size
+
+In Run Management, open a new or stopped run. Choose 32K (32,768), 64K (65,536), 128K (131,072) or Other size. Changing the size keeps the run and its history. The new budget applies on the next start. A smaller window may require a context handover. Existing runs keep their previous size until you change it.
+
+Check server reads the selected local model's reported limits. The training limit describes the model. The loaded size describes the room available for one request. Some servers omit one or both. If you run llama.cpp yourself, configure the launcher to supply enough space per request. For example, one slot with `--ctx-size 65536 --parallel 1` gives a target of 64K. Reload in that launcher and check again. A change in the harness alone cannot increase the server's allocation.
+
+Resize and restart server is available only for a verified single-slot Harness launch service with an explicit context argument, after stopping all runs. Wait for loading to finish and check the reported size again. A menu bar app keeps control of its own server. Cache estimates use the local GGUF header and cache precision when available. Allow additional memory for weights, working buffers, other applications and any virtual computer.
 
 For the optional Debian computer, select it during setup. It needs macOS 15 or later, Apple Command Line Tools, at least 14 GiB of free space and additional downloads. The disk can grow as you use it. The guest uses QEMU with Apple hardware acceleration.
 

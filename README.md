@@ -6,6 +6,11 @@ with your ChatGPT plan or through your own Claude Code. You can write to it, wat
 it and stop it. If you wish, it gets a computer of its own inside your PC, with
 internet access.
 
+On Windows, a new run can have two instances of the same model on one PC.
+They can exchange messages through a private channel. Each has its own
+history and notes. A compatible local server can share one loaded model
+between them. [How to set up two models](app/docs/HOW-TO.md#how-do-i-run-two-models-on-one-pc)
+
 ![Live view: its thoughts, and a message that waits](app/docs/how-to/pictures/live-view.png)
 
 - **Windows 11** — [Download the latest Windows installer](https://github.com/bricehoehn/persistence-harness/releases/latest).

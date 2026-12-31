@@ -58,5 +58,7 @@ const Device = {
 };
 
 Device.read();
+// (a page that is loaded again over another page than the Live view does not show that one first: holdPage)
+try { if ((JSON.parse(sessionStorage.getItem("window:place")) || history.state)?.page) document.documentElement.dataset.over = "page"; } catch { /* off */ }
 Device.dark.addEventListener("change", () => Device.show());
 addEventListener("storage", (e) => { if (e.key === Device.KEY) Device.read(); });             // (chosen in another tab)

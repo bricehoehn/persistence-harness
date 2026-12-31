@@ -870,6 +870,7 @@ _SHOWN = [
             ),
             (
                 "line_role",
+                '"events": automatic clock fields are separated from correspondence. '
                 '"system": the harness\'s own lines arrive in the system role (a '
                 'pause\'s time line is the pause\'s result); "user", "program" and '
                 '"tool" are kept for comparisons',

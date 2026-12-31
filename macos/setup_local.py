@@ -16,13 +16,15 @@ PORT = 47622
 
 def model(values):
     from app import first_run
+    from harness import context_limits, context_size
     url, name = values["url"].strip().rstrip("/"), values["model"].strip()
     match = re.fullmatch(r"http://127\.0\.0\.1:([1-9][0-9]{0,4})/v1", url)
     if not match or int(match[1]) > 65535:
         raise ValueError("Use a local server address such as http://127.0.0.1:8080/v1")
     if not name or len(name) > 200 or not name.isprintable():
         raise ValueError("Enter the model ID shown by your local server.")
-    row = dict(inference="openai", server_url=url, model=name, context_tokens=int(values["context"]))
+    size = context_size.check(values["context"], context_limits.MAX_WINDOW)
+    row = dict(inference="openai", server_url=url, model=name, context_tokens=size)
     return first_run.catalog_text(name.split("/")[-1][:48], row)
 
 

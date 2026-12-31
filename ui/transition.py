@@ -13,14 +13,24 @@ STOP_MODEL = "/api/power/stop-model"
 _FOLLOWED = ("/api/power/stop", "/api/power/emergency")
 STOPS = frozenset((*_FOLLOWED, STOP_MODEL))
 PROGRESS = frozenset(path + "-progress" for path in _FOLLOWED)
+EMERGENCY = frozenset((_FOLLOWED[1], _FOLLOWED[1] + "-progress"))
 
 _changed = threading.Condition()
 
 
-def _idle(life):
-    """A returned HTTP response alone does not mean its command has finished."""
+def _launched(life):
+    """The launch of a run that has started since and works. It lasts as long as the run."""
+    started = getattr(life, "_start", None)
+    if not started or not harness_running(life.s.lock_path):
+        return None
+    return started[0] if life.taken_up() else None
 
-    if not life.mode.live or harness_running(life.s.lock_path):
+
+def _idle(life, launched=None):
+    """A returned HTTP response alone does not mean its command has finished. A run that works goes
+    on without its page, once its harness has taken it up (`launched`)."""
+
+    if not life.mode.live:
         return False
 
 
@@ -36,7 +46,7 @@ def _idle(life):
     finally:
         life._power_lock.release()
     return all(
-        task and task[0].poll() is not None and not getattr(task[0], "uncertain", False)
+        task and task[0] is launched is not None or task and task[0].poll() is not None and not getattr(task[0], "uncertain", False)
         for task in pending
     )
 
@@ -52,13 +62,14 @@ class Transition:
         self._unresolved = None
         self.why = ""
 
-    def track(self, process=None):
-        """Retain each launch, even if another tab replaces its progress report."""
+    def track(self, process=None, *but):
+        """Retain each launch, even if another tab replaces its progress report. Whether none is
+        under way, `but` these."""
         with self._tracking:
             if process is not None:
                 self._commands.append(process)
             self._commands = [p for p in self._commands if p.poll() is None]
-            return not self._commands
+            return not [p for p in self._commands if not any(p is one for one in but)]
 
     @contextmanager
     def request(self, handler, post_path=None):
@@ -118,7 +129,12 @@ class Transition:
         """What keeps the handover from being tried, or nothing."""
         if not self._drain(owner, epoch, timeout):
             return "requests" if epoch == self._epoch else "stop"
-        if not (self.track() and new.transition.track() and _idle(old.life) and _idle(new.life)):
+        lives = [server.life for server in (old, getattr(old, "beside", None)) if server]
+        launched = [_launched(life) for life in lives]
+        if any(process and life.hangs() for life, process in zip(lives, launched, strict=True)):
+            return "hangs"
+        ready = self.track(None, *launched) and new.transition.track()
+        if not (ready and all(map(_idle, lives, launched)) and _idle(new.life)):
             return "commands"
         return "stop" if old.closing or new.closing else ""
 

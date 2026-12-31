@@ -415,11 +415,12 @@ def snapshot_command(vm: Path, *args: str) -> list[str]:
 def _whose_disk(s: Settings) -> list[str]:
     """Where each run of the machine has a disk of its own, snapshot.ps1 is told whose is meant,
     and refuses another's."""
-    from harness import run_disks
+    from harness import power, run_disks
 
-    if not run_disks.separate(Path(s.vm_qmp_address).parent.parent):
+    root = Path(s.vm_qmp_address).parent.parent
+    if not run_disks.separate(root):
         return []
-    return ["-ForLife", str(Path(s.data_dir).parent)]
+    return [*power.which_machine(power.VmPaths.at(root)), "-ForLife", str(Path(s.data_dir).parent)]
 
 
 def take_disk_snapshot(vm: Path, name: str, run: Runner = subprocess.run, whose=()) -> str:

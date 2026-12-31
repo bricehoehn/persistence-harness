@@ -57,14 +57,22 @@ def place_text(values: dict) -> str:
 
 
 def still_on(folder: Path) -> str:
-    """Why the place of the machine may not change now, or nothing."""
+    """Why the place of the machine, and of the second one beside it, may not change now, or
+    nothing."""
     here = place.found(folder)
-    if here.problem or here.machine is None or not here.machine.is_dir():
+    if here.problem or here.machine is None:
         return ""
-    vm = power.VmPaths.at(here.machine)
-    if power._machine_processes(vm).absent and power.supervisor_absent(vm):
+    if is_off(here.machine) and is_off(place.beside(here.machine)):
         return ""
     return "The model's machine is on, or it is not known whether it is. Stop it first."
+
+
+def is_off(machine: Path) -> bool:
+    """Whether it is known that nothing of the machine in this folder runs."""
+    vm = power.VmPaths.at(machine)
+    return not machine.is_dir() or (
+        power._machine_processes(vm).absent and power.supervisor_absent(vm)
+    )
 
 
 def catalog_text(name: str, row: dict, before: str | None = None) -> str:

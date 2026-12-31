@@ -61,7 +61,8 @@ _SELECT = """SELECT draft_id, draft_version, name, description, pause_seconds, c
                     EXISTS(SELECT 1 FROM draft_openings WHERE draft_id=drafts.draft_id),
                     model_id, model_revision, model_options, tool_policy, machine,
                     machine_cpus, machine_memory_mb, context_hidden, internet,
-                    role, stands_for, trashed_at, end_early
+                    role, stands_for, trashed_at, end_early,
+                    together, first_name, second_name
              FROM drafts"""
 
 
@@ -77,6 +78,9 @@ _LATER_COLUMNS = {
     "stands_for": "TEXT",
     "trashed_at": "REAL",
     "found_due": "REAL",
+    "together": "INTEGER",
+    "first_name": "TEXT NOT NULL DEFAULT ''",
+    "second_name": "TEXT NOT NULL DEFAULT ''",
 }
 
 
@@ -93,6 +97,26 @@ class DraftUnavailable(DraftError):
 
 
 @dataclass(frozen=True)
+class Two:
+    """The choice of two models: two runs are made of the one draft (run_selection.Pair). The names
+    are the owner's alone and go into no file of a run. `together`: both answer at the same time."""
+
+    first_name: str = ""
+    second_name: str = ""
+    together: bool = True
+
+    def __post_init__(self) -> None:
+        if any(name != "" and not name_ok(name) for name in (self.first_name, self.second_name)):
+            raise DraftError(f"A name is one line of up to {NAME_LIMIT} characters, or empty.")
+        if type(self.together) is not bool:
+            raise DraftError("The two answer at the same time or take turns.")
+
+    @property
+    def names(self) -> tuple[str, str]:
+        return self.first_name, self.second_name
+
+
+@dataclass(frozen=True)
 class DraftValues:
     """A complete edit. Only the settings projection belongs in a fresh run."""
 
@@ -105,8 +129,11 @@ class DraftValues:
     context_hidden: bool = False
     internet: bool = True
     end_early: bool = False
+    two: Two | None = None
 
     def __post_init__(self) -> None:
+        if self.two is not None and type(self.two) is not Two:
+            raise DraftError("A run has one model or two.")
         if not name_ok(self.name):
             raise DraftError(
                 f"A name is one line of up to {NAME_LIMIT} characters, not only blanks."
@@ -147,6 +174,7 @@ class DraftValues:
             CONTEXTS_UNSAID: True,
             **({"context_size_hidden": True} if self.context_hidden else {}),
             **({"voluntary_handover": True} if self.end_early else {}),
+            **({"together": self.two.together} if self.two else {}),
         }
 
 
@@ -315,12 +343,20 @@ def _size(cpus, memory_mb) -> MachineProfile | None:
         raise DraftUnavailable("Invalid saved draft settings.") from None
 
 
+def _two(together, *names) -> Two | None:
+    return None if together is None else Two(*names, _flag(together))
+
+
+def _two_columns(two: Two | None) -> tuple:
+    return (None, "", "") if two is None else (two.together, *two.names)
+
+
 def _read(row: tuple) -> RunDraft:
     return RunDraft(
         row[0],
         row[1],
         DraftValues(*row[2:6], _flag(row[11]), _size(*row[12:14]), _flag(row[14]), _flag(row[15]),
-                    _flag(row[19])),
+                    _flag(row[19]), _two(*row[20:23])),
         bool(row[6]),
         row[7],
         row[8],
@@ -386,8 +422,8 @@ def _insert(
            (draft_id, draft_version, name, description, pause_seconds, communication,
             opening_sha256, model_id, model_revision, model_options, tool_policy, machine,
             machine_cpus, machine_memory_mb, context_hidden, internet, role,
-            stands_for, end_early)
-           VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            stands_for, end_early, together, first_name, second_name)
+           VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (
             draft.draft_id,
             values.name,
@@ -406,6 +442,7 @@ def _insert(
             role,
             stands_for,
             values.end_early,
+            *_two_columns(values.two),
         ),
     )
     if opening is not None:
@@ -451,7 +488,8 @@ def _replace(
         """UPDATE drafts SET draft_version=?, name=?, description=?, pause_seconds=?,
                   communication=?, opening_sha256=?, model_id=?, model_revision=?,
                   model_options=?, tool_policy=?, machine=?, machine_cpus=?, machine_memory_mb=?,
-                  context_hidden=?, internet=?, end_early=?
+                  context_hidden=?, internet=?, end_early=?, together=?, first_name=?,
+                  second_name=?
            WHERE draft_id=?""",
         (
             draft.version,
@@ -469,6 +507,7 @@ def _replace(
             values.context_hidden,
             values.internet,
             values.end_early,
+            *_two_columns(values.two),
             draft_id,
         ),
     )
@@ -780,7 +819,8 @@ class DraftStore:
             changed = db.execute(
                 """UPDATE drafts SET name=?, description=?, pause_seconds=?, communication=?,
                           machine=?, machine_cpus=?, machine_memory_mb=?,
-                          context_hidden=?, internet=?, end_early=?, draft_version=draft_version+1
+                          context_hidden=?, internet=?, end_early=?, together=?, first_name=?,
+                          second_name=?, draft_version=draft_version+1
                    WHERE draft_id=? AND draft_version=?""",
                 (
                     values.name,
@@ -792,6 +832,7 @@ class DraftStore:
                     values.context_hidden,
                     values.internet,
                     values.end_early,
+                    *_two_columns(values.two),
                     draft_id,
                     version,
                 ),

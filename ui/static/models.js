@@ -13,17 +13,19 @@ const downloadList = (items) => el("ul", { class: "cards" }, ...items.filter((it
         el("div", { class: "small muted any-wrap" }, [item.maker, /^[0-9a-f]{40}$/.test(item.version) ? item.version.slice(0, 8) : item.version].filter(Boolean).join(" · "), item.licence && " · Licence: ", item.licence && el("a", { href: item.licence.url, target: "_blank", rel: "noopener noreferrer", text: item.licence.name }), item.from && ` · from ${item.from}`))));
 const spaceWords = (space) => space && el("p", { class: space.enough ? "muted" : "problem", text: `Needs ${gb(space.need)} on ${space.drive}, ${gb(space.free)} are free there.` });
 
+// How far a download is, and how fast.
+const loadWords = (load, busy = true) => `${gb(load.done)} of ${gb(load.total)}${load.speed && busy ? `, ${gb(load.speed)} a second${load.seconds_left != null ? `, about ${span(load.seconds_left)} left` : ""}` : ""}${load.slow ? ". The maker's server is slow at the moment." : ""}`;
+
 // One that is being added: what it does now, how far it is, and what it waits for.
 function jobCard(row, act) {
   const { load, wait, problem } = row, busy = row.state === "working", button = (text, path, body = {}) => el("button", { type: "button", text, "aria-label": `${text}: ${row.name}`, onclick: () => act(path, { job: row.id, ...body }) });
-  const left = load?.seconds_left != null && load.speed ? `, about ${span(load.seconds_left)} left` : "";
   return el("li", { class: "card" }, el("div", { class: "card-head" }, el("strong", { class: "card-name", text: row.name }), el("span", { class: "card-actions" },
     busy && load && button("Pause", "pause"), row.state === "paused" && button("Resume", "go-on"), row.state === "failed" && button("Try again", "go-on"),
     wait?.button && button(wait.button, "go-on", wait.for === "admin" ? { yes: wait.key } : {}),
-    el("button", { type: "button", text: "Cancel", "aria-label": `Cancel: ${row.name}`, onclick: async () => { if (await askFirst(`Stop adding ${row.name}? What was downloaded of it is deleted.`, "Stop adding")) act("cancel", { job: row.id }); } }))),
+    el("button", { type: "button", text: "Cancel", "aria-label": `Cancel: ${row.name}`, onclick: async () => { if (await askFirst(`Stop adding ${row.name}? What was downloaded of it is deleted. Its engine stays if it is complete.`, "Stop adding")) act("cancel", { job: row.id }); } }))),
   el("div", { class: "muted", text: wait?.text || row.text }),
   load && el("progress", { max: load.total || 1, value: load.done, "aria-label": `Download of ${row.name}` }),
-  load && el("div", { class: "small muted", text: `${gb(load.done)} of ${gb(load.total)}${load.speed && busy ? `, ${gb(load.speed)} a second${left}` : ""}${load.slow ? ". The maker's server is slow at the moment." : ""}` }),
+  load && el("div", { class: "small muted", text: loadWords(load, busy) }),
   problem && el("div", { class: "problem" }, problem.text, " ", problem.next, problem.details && el("details", {}, el("summary", { text: "Details" }), el("pre", { class: "block", text: problem.details }))));
 }
 
@@ -31,7 +33,13 @@ async function showModels(notice = "") {
   const said = el("div", { id: "models-said", role: "status", class: "answer", text: notice }), jobs = el("ul", { id: "model-jobs", class: "cards" }), list = el("ul", { id: "model-list", class: "cards" });
   const offers = el("section", { class: "part", hidden: true }), page = el("section", { id: "models-page", class: "wide-page" },
     el("div", { class: "page-head" }, el("p", { class: "muted", text: "The models a new run can use." }), el("span", { class: "card-actions" }, el("button", { id: "model-own", type: "button", text: "Add your own model", onclick: () => showModelFiles() }), el("button", { id: "model-cloud", type: "button", text: "Add a cloud model", onclick: () => showCloudAdd() }))), said, jobs, list, offers);
-  let again = 0;
+  let again = 0, cards = new Map();
+  // (drawn anew once a second while something is added: a card on which nothing changed stays as it is, with its details open and what is marked in them)
+  function showJobs(rows) {
+    cards = new Map(rows.map((row) => { const as = JSON.stringify(row), old = cards.get(row.id); return [row.id, old?.as === as ? old : { as, node: jobCard(row, act) }]; }));
+    const nodes = [...cards.values()].map((one) => one.node);
+    if (nodes.length !== jobs.children.length || nodes.some((node, i) => node !== jobs.children[i])) jobs.replaceChildren(...nodes);
+  }
   const act = async (path, body, words = "") => {
     try { const now = await post(path.startsWith("/") ? path : `/api/models/${path}`, body, 60000); show(now); sayAt(said, [words, ...(now.stays || [])].filter(Boolean).join(" ")); }
     catch (e) { sayAt(said, refusal(e), true); read(); }
@@ -45,6 +53,7 @@ async function showModels(notice = "") {
   const model = (row) => row.cloud ? cloudCard(row, act) : el("li", { class: "card" }, el("div", { class: "card-head" }, el("strong", { class: "card-name", text: row.name }),
     row.own.length > 0 && !row.own_away ? null : el("span", { class: "card-actions" }, el("button", { type: "button", text: "Delete", "aria-label": `Delete ${row.name}`, onclick: () => remove(row) }))),
   el("div", { class: "muted", text: [row.engine, row.context_tokens && `context ${thousands(row.context_tokens)}`, row.vision && "sees pictures", (row.bytes || row.own_bytes) && gb((row.bytes || 0) + (row.own_bytes || 0)), row.speed && `${num(Math.round(row.speed))} tok/s`].filter(Boolean).join(" · ") }),
+  row.own.length > 0 && !row.own_away && el("div", { class: "small muted", text: "These are your own files, so they are not deleted here. The model leaves this list when they are gone from their folder." }),
   row.problem && el("div", { class: "problem", text: row.problem }), ...(row.limits || []).map((one) => el("div", { class: "notice", text: one.text })));
   const offer = (row) => el("li", { class: "card" }, el("div", { class: "card-head" }, el("strong", { class: "card-name", text: row.title }), row.recommended && el("span", { class: "tag", text: "Recommended" }),
     !row.cannot && el("span", { class: "card-actions" }, el("button", { type: "button", text: "Add…", "aria-label": `Add ${row.title}`, onclick: () => showReview({ offer: row.id }) }))),
@@ -52,7 +61,7 @@ async function showModels(notice = "") {
   function show(now) {
     const at = document.activeElement?.getAttribute?.("aria-label"), focused = page.contains(document.activeElement);
     if (notice && !now.adding.length && said.textContent === notice) sayAt(said, "");        // (it is in the list now)
-    jobs.replaceChildren(...now.adding.map((row) => jobCard(row, act)));
+    showJobs(now.adding);
     list.replaceChildren(...(now.models.length ? now.models.map(model) : now.adding.length ? [] : [el("li", { class: "muted", text: "No models yet. Add one to make a run." })]));
     const open = now.offers.filter((row) => !row.listed && !now.adding.some((one) => one.name === row.title));
     offers.hidden = !open.length;
@@ -73,8 +82,10 @@ async function showModels(notice = "") {
 
 async function showModelFiles(notice = "") {
   const said = el("div", { id: "models-said", role: "status", class: "answer", text: notice }), folders = el("div", { id: "model-folders" }), list = el("ul", { id: "model-files", class: "cards" }, el("li", { class: "muted", text: "…" }));
-  const path = el("input", { id: "model-folder", type: "text", autocomplete: "off", spellcheck: "false", placeholder: "D:\\Models", "aria-label": "Folder on this PC" });
-  const form = el("form", { class: "row", onsubmit: (e) => { e.preventDefault(); if (path.value.trim()) open(path.value.trim()); } }, path, el("button", { type: "submit", class: "primary", text: "Open folder" }));
+  const path = el("input", { id: "model-folder", type: "text", autocomplete: "off", spellcheck: "false", placeholder: "Folder path", "aria-label": "Folder on this PC" });
+  let canChoose = false;                          // (the PC says so in the list: not on a Mac, nor on another device)
+  const opener = el("button", { type: "submit", class: "primary", text: "Open folder" });
+  const form = el("form", { class: "row", onsubmit: (e) => { e.preventDefault(); if (path.value.trim()) open(path.value.trim()); else if (canChoose) choose(); } }, path, opener);
   const page = el("section", { id: "model-files-page", class: "wide-page" }, backButton("Models", () => showModels()), el("h3", { class: "with-info" }, "Add your own model", infoButton("which files", "Model files with the ending .gguf or .strata on a drive of this PC. Only their names and sizes are read, only in the folders you open here, and never deleted by the program.")),
     form, folders, said, list);
   const change = async (body) => {
@@ -82,9 +93,22 @@ async function showModelFiles(notice = "") {
     catch (e) { sayAt(said, refusal(e), true); return false; }
   };
   const open = async (folder) => { if (await change({ open: folder })) path.value = ""; };
+  // (a browser does not tell a page where a folder lies: Windows' own dialog does, at the PC only)
+  async function choose() {
+    if (opener.disabled) return;
+    opener.disabled = true;
+    sayAt(said, "Choose the folder in the window that opens on this PC.");
+    try {
+      const { folder } = await post("/api/models/choose", {});
+      sayAt(said, "");
+      if (folder && page.isConnected) await open(folder);
+    } catch (e) { sayAt(said, refusal(e), true); }
+    finally { opener.disabled = false; }
+  }
   function showFolders({ opened, suggested }) {
+    const others = suggested.filter((one) => !opened.some((o) => o.path === one));
     folders.replaceChildren(...opened.map((one) => el("div", { class: "row" }, el("span", { class: "any-wrap", text: one.path }), el("button", { type: "button", class: "small-button", text: "Remove", "aria-label": `Remove ${one.path}`, onclick: () => change({ close: one.id }) }))),
-      ...suggested.filter((one) => !opened.some((o) => o.path === one)).map((one) => el("button", { type: "button", text: `Open ${one}`, onclick: () => open(one) })));
+      others.length ? el("div", { class: "row" }, ...others.map((one) => el("button", { type: "button", text: `Open ${one}`, onclick: () => open(one) }))) : "");
   }
   async function look() {
     try {
@@ -95,7 +119,11 @@ async function showModelFiles(notice = "") {
     } catch (e) { list.replaceChildren(el("li", { class: "problem", text: e.message })); }
   }
   managementPage(page);
-  try { showFolders((await readModels()).folders); } catch (e) { sayAt(said, e.message, true); }
+  try {
+    const now = await readModels();
+    if ((canChoose = now.can_choose === true)) path.placeholder = "Folder path, or leave empty to choose";
+    showFolders(now.folders);
+  } catch (e) { sayAt(said, e.message, true); }
   await look();
 }
 

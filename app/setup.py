@@ -127,7 +127,7 @@ def lacking(data: Path, here: place.Place, parts: dict, *, files=None) -> list[s
         programs = [vm / machine.QEMU / name for name in QEMU_FILES]
         programs += [vm / machine.PYTHON / name for name in PYTHON_FILES]
         if not all(file.is_file() for file in programs) or not machine.built(vm):
-            found.append("The AI's own computer")
+            found.append("Own computer")
     return sorted(found)
 
 
@@ -982,8 +982,9 @@ class Setup:
         asked += ["parts of Windows that its computer needs"] if plan.machine else []
         asked += ["firewall rules"] if plan.machine and plan.firewall else []
         if asked:
+            said = " and ".join(filter(None, (", ".join(asked[:-1]), asked[-1])))
             changes["admin"] = (
-                f"Windows may ask once for an administrator, for {', '.join(asked)}. You are told"
+                f"Windows may ask once for an administrator, for {said}. You are told"
                 " before it does."
             )
         return changes

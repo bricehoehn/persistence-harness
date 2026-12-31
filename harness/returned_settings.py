@@ -94,6 +94,7 @@ def taken(text: str, profiles: list[dict], own: dict | None = None) -> tuple[str
     entry for its model, the names whose values are other ones now). `profiles`: the settings of
     each model in the list. `own`: other settings that the application gives such a run, taken only
     as they are there. NotUsed says why no run is made."""
+    text = _alone(text)
     values = tomllib.loads(text)
     fits = [one for one in (*profiles, _of_place()) if _model(one) == _model(values)]
     fits = [one for one in fits if _has_room(one, values)]
@@ -117,11 +118,21 @@ def taken(text: str, profiles: list[dict], own: dict | None = None) -> tuple[str
     plain = entry | (own or {"world": "none"})
     for name, value in values.items():
         as_here = name in plain and plain[name] == value
+        # Restore the original message format of a run saved before 1.3.0.
+        roles = ("user", "program", "events")
+        if name == "line_role" and plain.get(name) in roles and value in roles:
+            as_here = True
         if name == "line_role" and name not in plain:
             as_here = value == "program" and values.get("mail_delivery") == "shown"
         if not (as_here or name in changed or name in STARTED_WITH or name in _PLAIN):
             raise _odd(name)
     return _with(text, values, entry, changed), entry, changed
+
+
+def _alone(text: str) -> str:
+    """A run made of an older state of one of two is a run with one model: nothing says how it
+    shares the engine with another one."""
+    return "\n".join(x for x in text.split("\n") if not ((m := _LINE.match(x)) and m[1] == "together"))
 
 
 def _as_large(entry: dict, context) -> dict:

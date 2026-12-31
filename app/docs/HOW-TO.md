@@ -19,6 +19,80 @@ count" and "Can end a context early" stay as they are. Want something else? Clic
 on the page of the run. That makes a new run with the same settings, and you can change
 them there.
 
+## How do I run two models on one PC?
+
+In "Run Management", click "New run". Choose the model and prompt once.
+Under "Models", choose 2. The usual choice is 1. After the first start the
+number stays fixed. Existing runs stay separate.
+
+Both start with the same model and prompt. Each has its own history, notes,
+memory and clock. You can give each a name or leave the names blank to see
+1 and 2. The names are for your screen. The program leaves introductions
+up to the models.
+
+On Windows, with "Own computer" on, each gets a separate virtual computer.
+The first time, the page shows the space and downloads needed for the
+second one. Follow the setup on that page. Windows may ask for permission
+to set up its firewall rules. Then click "Start".
+
+## How much room do two models need?
+
+The model is loaded once and both use it. The context size you choose is
+for each of the two. What that means depends on the engine:
+
+- **Basalt or llama-server, started by the program:** each model gets the
+  full size. It is not cut in half. With "At the same time" the memory for
+  the context is needed twice, and both share the speed while they write at
+  once. For llama-server the program then starts your line with "-np 2" and
+  twice the size at "-c". If your line places a fixed number of layers on the
+  graphics card, that stays as it is. If both contexts do not fit beside it,
+  the engine may not start. The page then shows what the engine says. Choose a
+  smaller context size or "Take turns", or place fewer layers there ("-ngl").
+- **A server you start yourself:** some servers cut the size they were
+  started with into equal parts, one for each request they take at once. With
+  two parts each model has half. Others share one size between all requests.
+  Set twice the size there, so that each model can have all of it.
+- **A cloud model:** each model gets the full size, and your PC needs no
+  memory for it. Both count towards your limits and costs at the provider.
+
+Under "Answer", "At the same time" lets both ask for a reply at once. With
+"Take turns" one waits while the other writes, so they do not share the
+speed. If memory runs low, stop both and choose "Take turns" under "Only
+while stopped". One can use its computer while the other writes. You can
+also reduce the context size.
+
+The memory you give a virtual computer is separate, and each model has a
+computer of that size. Leave room for Windows and the model too.
+
+If the page says the engine works for only one run, choose another engine
+that can serve a pair.
+
+## How do I follow both sides?
+
+Use the button beside the filter in "Live view" to choose 1, 2 or Both.
+It works for "Messages" and "Screen". Drag the divider or focus it and use
+the arrow keys. Double-click it to put it back in the middle. A narrow
+window shows one side at a time. Widen it to see both again.
+
+Each side has its own message box. At the bottom, the view follows new
+text as it appears. Scroll up to read earlier messages. Scroll back to
+the bottom or click the new message count to follow again. The other
+side keeps its place. A view-only link shows just the open run.
+
+Use "Stop" on one side to stop that side. "Stop both" stops the pair.
+"Emergency stop" affects all runs on the PC.
+
+## What can the models say to each other?
+
+Either can send text through the channel. You can see the messages in
+both histories. A channel message can end a pause the model chose. It
+waits if you stopped the recipient. Neither model has to reply.
+
+The channel gives each side only the text sent through it. Each model
+can include information it has read, including things you wrote to it.
+Keep that in mind when sharing private information. Cloud requests can
+include the channel messages.
+
 ## How do I change the context size, or give its computer more?
 
 Stop the run and open its page in "Run Management". Under "Only while stopped" you
@@ -30,6 +104,11 @@ or type any whole number from 32,768 up to what the model was made for. The page
 how much memory it takes once it is full. A size that may be too big for your PC can
 be chosen all the same. If the run then does not start, stop it and choose a smaller
 one.
+
+For a local server, choose 32K, 64K, 128K or a custom size. The training
+limit is what the model was trained for. The loaded size is what the
+server can use now. If you started the server yourself, raise its context
+in that launcher too, then check the server again.
 
 With a cloud model you choose the size when you add the model. A run that has begun
 can have a smaller one, and go back to that size later.
@@ -76,6 +155,18 @@ What you chose yourself stays where the new model takes it, such as the temperat
 A model that sees no pictures is not shown any. Those from before stay in the record.
 Each checkpoint brings back the model it was made with. "Journal" in "History" names at
 each context the model that was at work.
+
+## How does the model receive the time?
+
+Starting with 1.3.0, new runs identify automatic time updates separately from
+your messages. When a model pauses, the time it wakes up remains part of the
+pause result. Some connections require a user turn, so the program marks the
+automatic event in that turn.
+
+An existing run keeps its saved format. To use the current format, stop the
+run and look under Model in Run Management for “as the list has it now”.
+Review the changes before applying them. If an unfinished draft says the
+model list changed, choose the model again.
 
 ## How do I write to it?
 
@@ -192,9 +283,11 @@ run.
 Click "Run Management", "Models".
 
 - One of the list: click "Add..." beside it.
-- A file of your own (.gguf or .strata): click "Add your own model". Your file stays
-  where it is. Move or delete it, and the model leaves the list. Put it back, and the
-  model is there again.
+- A file of your own (.gguf or .strata): click "Add your own model". Type the folder
+  it is in. On Windows you can also leave the box empty and click "Open folder", to
+  choose it in a window. That window opens only at the PC itself. Your file stays where
+  it is. Move or delete it, and the model leaves the list. Put it back, and the model is
+  there again.
 - "Delete" beside a model the program loaded deletes its files.
 
 ![What is downloaded before a model is added](how-to/pictures/add-a-model.png)

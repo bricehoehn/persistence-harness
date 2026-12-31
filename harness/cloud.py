@@ -300,7 +300,7 @@ def profile(connection: Connection) -> dict:
         "server_url": asks["url"],
         "model": asks["model"],
         "model_maker": "unspecified",
-        "line_role": "user",
+        "line_role": "events",
         **context_limits.limits(asks["context"], external=True),
         "auto_context": True,
         "max_output_tokens": asks["longest_reply"],

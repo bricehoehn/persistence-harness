@@ -49,7 +49,7 @@ def _route_settings(life, machine, scripts):
     _require(settings.get("world") == "vm")
     _require(Path(settings["vm_qmp_address"]) == machine / "run" / "qmp.sock")
 
-    _require(place.of_scripts(scripts).machine == machine)
+    _require(place.of_scripts(scripts, machine).machine == machine)
     text = (scripts / "config.ps1").read_text(encoding="utf-8-sig")
     _require(
         re.findall(r'(?im)^\s*\$Disk\s*=\s*"([^"]+)"[ \t]*\r?$', text)

@@ -100,6 +100,42 @@ def known(folder: Path) -> bool:
     return (folder / RECORD).is_file()
 
 
+def made(folder: Path) -> bool:
+    """Whether what this program puts into this folder is complete: nothing of it still comes."""
+    record = _read(folder)
+    return known(folder) and "before" not in record and None not in record["files"].values()
+
+
+def held(folder: Path) -> bool:
+    """Whether another program has a file in it open: only a part of it could be deleted then.
+    Windows gives such a folder no other name."""
+    free = aside(folder)
+    try:
+        folder.rename(free)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    try:
+        held_retry(lambda: free.rename(folder))
+    except OSError:
+        return True
+    return False
+
+
+def later(folder: Path, goes: bool = True) -> None:
+    """Notes in its record that it is to be deleted and was in use, or that this is over."""
+    with _TURN:
+        record = _read(folder)
+        if known(folder) and record.get("goes", False) is not goes:
+            _write(folder, record | {"goes": goes})
+
+
+def waiting(home: Path) -> list[Path]:
+    """The folders in it that are still to be deleted (later)."""
+    return [one.parent for one in home.glob(f"*/{RECORD}") if _read(one.parent).get("goes") is True]
+
+
 def of(folder: Path) -> set[Path]:
     """The files in it that this program put there and nobody has changed since."""
     if not known(folder):

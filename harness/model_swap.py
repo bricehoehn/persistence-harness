@@ -94,6 +94,7 @@ class Swap(Change):
     part: _Part | None = None
 
     names = OF_A_MODEL
+    noted = (*Change.noted, BEFORE)
 
     def more(self, store: Store, pending: dict | None) -> dict:
         store.set(BEFORE, {"name": self.was, **vars(self.part)})

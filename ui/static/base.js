@@ -4,7 +4,7 @@
 "use strict";
 
 let TOKEN = document.querySelector('meta[name="window-token"]').content;
-const $ = (id) => document.getElementById(id);
+const $ = (id) => Half.find(id);                 // (of two models each has its own of what is its run's: halves.js)
 const MAX_ENTRIES = 1500;
 
 const S = {
@@ -20,7 +20,7 @@ const S = {
   pictures: [], files: [], attachment: null, composed: null, problems: [], reading: 0, sending: false, composes: 0,
   shownAlertKey: null, unread: 0, notified: new Set(), tab: "health", away: null,
   left: false,          // the viewer shows another run now: nothing more is asked, taken or stored
-  unanswered: new Set(), touched: -Infinity,
+  unanswered: new Set(), toRead: new Set(), touched: -Infinity,
 };
 
 // ---------------------------------------------------------------- small helpers
@@ -62,7 +62,20 @@ async function api(path, most) {
   finally { clearTimeout(late); }
 }
 
-const NO_ANSWER = "no answer from the PC";
+const NO_ANSWER = "No answer from the PC";
+const unanswered = (error) => error.name === "TypeError" || /^no answer from the PC$/i.test(error.message);
+// (the browser has words of its own for it, which name neither the PC nor what is wrong)
+async function fetched(path, options) {
+  try { return await fetch(path, options); }
+  catch (e) { throw e.name === "TypeError" ? new TypeError(NO_ANSWER) : e; }
+}
+// What an open page could not read for want of an answer is read again when the PC answers (app.js, poll).
+function readLater(error, again) { if (unanswered(error)) S.toRead.add(again); }
+function readNow() {
+  const waiting = [...S.toRead];
+  S.toRead.clear();
+  for (const again of waiting) again();
+}
 
 async function answerOf(path, signal) {
   const strict = path === "/api/approval";
@@ -81,18 +94,27 @@ async function answerOf(path, signal) {
 const never = () => new Promise(() => {});
 async function ask(path, options) {
   if (S.left) return never();
+  if (Half.run) {
+    if (OF_BOTH.test(path)) return Half.other.ask(path, options);
+    if (!/[?&]run=/.test(path)) path += `${path.includes("?") ? "&" : "?"}run=${Half.run}${Page.run && `&for_run=${Page.run}`}`;
+  }
   let r;
-  try { r = await fetch(path, { credentials: "same-origin", cache: "no-store", ...options }); }
+  try { r = await fetched(path, { credentials: "same-origin", cache: "no-store", ...options }); }
   catch (e) { if (S.left) return never(); throw e; }
   hear(r);
   return S.left ? never() : r;
 }
 
 // The run and the browser this page belongs to, in the address of what is read all the time.
-const fromHere = () => `run=${Page.run}${Visitor.id && `&page=${Visitor.id}`}`;
+const fromHere = () => `run=${Half.run && `${Half.run}&for_run=`}${Page.run}${Visitor.id && `&page=${Visitor.id}`}`;
+// (of the program, not of one run: the half of the open run asks for it)
+const OF_BOTH = /^\/api\/(app\/backups|dictation|statistics\/runs)/;
 
 function hear(r) {
   if (S.left) return hearElsewhere(r);
+  // (the other of two models is shown only beside the open one: refused a few times in a row, that has ended)
+  if (Half.run && r.status !== 409) S.refused = 0;
+  else if (Half.run && (S.refused = (S.refused || 0) + 1) < 5) return;
   const change = Page.hear(...["Run", "Start"].map((name) => r.headers?.get(`X-Window-${name}`)));
   if (change === "run") { leaveRun(); return hearElsewhere(r); }
   if (change === "page") pageChanged();
@@ -105,9 +127,11 @@ function nameHeard(r) {
 }
 // Whether the program shows no run now (harness/no_run.py): one was moved to Trash and none was opened since.
 const noRun = () => S.info?.no_run === true;
+// (a run with two models has a name of its own)
+const runName = () => S.info.pair?.name || S.info.name;
 function showName() {
-  setText("life-name", S.info.name);
-  $("life-name").title = canRename() ? `${S.info.name}. Click to rename.` : S.info.name;
+  setText("life-name", runName());
+  $("life-name").title = canRename() ? `${runName()}. Click to rename.` : runName();
   writeTo();
 }
 
@@ -126,11 +150,12 @@ async function post(path, body, most) {
 }
 
 async function postOf(path, body, signal, renewed = false) {
-  const r = await fetch(path, {
+  if (Half.run && OF_BOTH.test(path)) return Half.other.postOf(path, body, signal);
+  const r = await fetched(path, {
     method: "POST", signal, credentials: "same-origin", cache: "no-store",
     redirect: path === "/api/approval" ? "error" : "follow",
     headers: { "Content-Type": "application/json", "X-Window-Token": TOKEN },
-    body: JSON.stringify({ ...body, for_run: Page.run || undefined, from_page: Visitor.id || undefined }),
+    body: JSON.stringify({ ...body, ...(Half.run && { run: Half.run }), for_run: Page.run || undefined, from_page: Visitor.id || undefined }),
   });
   hear(r);
   // (refused before it did anything: after a restart of the viewer the page's key is an old one)
@@ -166,12 +191,12 @@ function confirmByEnter(e) {
   if (e.repeat && !lines) return e.preventDefault();
   // (229: the Enter that ends a word of an input method; Safari says isComposing only of the others)
   if (e.shiftKey || e.isComposing || e.keyCode === 229) return;
-  if (box === $("message") && takeCommand()) return e.preventDefault();
+  if (Halves.parts().some((half) => box === half.$("message") && half.takeCommand())) return e.preventDefault();
   if (lines && e.altKey) return;                                      // (a new line on a Mac)
   if (!form || !(lines || box.matches("input:not([type]), input[type=text], input[type=search], input[type=number], input[type=datetime-local]"))) return;
   if (lines && matchMedia("(pointer: coarse)").matches) return;
   e.preventDefault();
-  const button = form.querySelector("button[type=submit]");
+  const button = [...form.querySelectorAll("button[type=submit]")].find((one) => one.form === form);   // (not that of a form inside it)
   // (never one that takes something away, nor one put aside for a question or a conflict)
   if (e.repeat || button?.matches(".danger")) return;
   if (!button || button.disabled || button.closest("[hidden]")) return form.idle?.();
@@ -228,6 +253,45 @@ function holdFocus(form) {
   return () => { if (at.isConnected && document.activeElement === panel) at.focus({ preventScroll: true }); };
 }
 
+// A control that is switched off while it works, or drawn anew, loses the keyboard. It gets it back when it stands there
+// again, else the one in its place. Any press or key of the user's meanwhile ends that.
+const CONTROLS = "button, input, select, textarea, summary", LOST_MS = 1500;
+function keepKeyboard() {
+  if (!globalThis.MutationObserver) return;
+  let was = null, late = 0;
+  const nameOf = (node) => node.id || node.getAttribute("aria-label") || node.textContent.trim();
+  const usable = (node) => !!node && node.isConnected && showing(node) && !node.disabled;
+  const there = () => {
+    const { node, name, root, list, row, at } = was;
+    if (node.isConnected && showing(node)) return node;
+    return [...root.querySelectorAll(CONTROLS)].find((one) => showing(one) && nameOf(one) === name)
+      || (list?.isConnected && [...(list.children[Math.min(row, list.children.length - 1)]?.querySelectorAll(CONTROLS) || [])][at]);
+  };
+  const lost = () => was && (document.activeElement === document.body || (document.activeElement === was.node && !usable(was.node)));
+  const look = () => {
+    if (!lost()) return;
+    if (was.tab !== S.tab) return forget();
+    const now = there();
+    if (usable(now)) now.focus({ preventScroll: true });
+    else if (!now) late ||= setTimeout(() => {
+      late = 0;
+      if (lost() && !there()) $($("drawer").hidden ? "stream" : "panel").focus({ preventScroll: true });
+    }, LOST_MS);
+  };
+  const changes = new MutationObserver(look);
+  const forget = () => { was = null; clearTimeout(late); late = 0; changes.disconnect(); };
+  const asked = (e) => $("ask").contains(e.target);
+  for (const kind of ["pointerdown", "keydown"]) document.addEventListener(kind, (e) => { if (!asked(e)) forget(); }, true);
+  document.addEventListener("click", (e) => {
+    const at = document.activeElement, node = at?.matches(CONTROLS) ? at : e.target.closest?.(CONTROLS);
+    if (!node || asked(e) || node.matches(".info, #message")) return;
+    const row = node.closest("li"), list = row?.parentElement;
+    was = { node, name: nameOf(node), root: node.closest("#panel, #strip, .half-head") || document.body, tab: S.tab, list,
+      row: list && [...list.children].indexOf(row), at: row && [...row.querySelectorAll(CONTROLS)].indexOf(node) };
+    changes.observe(document.body, { subtree: true, childList: true, attributeFilter: ["disabled", "hidden"] });
+  }, true);
+}
+
 // What became of something done in Settings, said where it was done: after `by`, the row, buttons or list it was
 // done in, and always brought into view.
 function sayAt(said, words, problem, by) {
@@ -250,7 +314,9 @@ const onEscape = (close) => (e) => { if (e.key === "Escape") { e.stopPropagation
 // gives it up is pressed. The focus stands on Cancel, so Enter keeps everything, as do Escape and a press
 // anywhere else (which then does what it does). The page goes on behind it: look again after the answer.
 let answerAsk = null;
-function askFirst(words, yes, only = false) {                              // (only: there is nothing to say no to)
+// `other`: a third way, whose button gives "other". (Without `yes` it is the only one: nothing is given up.)
+function askFirst(words, yes, only = false, other = "") {                  // (only: there is nothing to say no to)
+  if (Half.run) return Half.other.askFirst(words, yes, only, other);
   answerAsk?.(false);
   const box = $("ask"), from = document.activeElement;
   return new Promise((done) => {
@@ -263,12 +329,13 @@ function askFirst(words, yes, only = false) {                              // (o
       done(value);
     };
     // (new buttons each time: the second of two quick clicks cannot answer the next question)
-    const button = (id, text, value) => el("button", { id, type: "button", text, class: value ? (only ? "primary" : "danger") : "", onclick: () => answer(value) });
-    const no = button("ask-no", "Cancel", false), give = button("ask-yes", yes, true);
-    box.replaceChildren(el("div", { id: "ask-words", text: words }), el("div", { class: "row" }, ...(only ? [] : [no]), give));
+    const button = (id, text, value) => el("button", { id, type: "button", text, class: value === true ? (only ? "primary" : "danger") : value ? "primary" : "", onclick: () => answer(value) });
+    const no = button("ask-no", "Cancel", false), give = yes && button("ask-yes", yes, true), third = other && button("ask-other", other, "other");
+    const all = [!only && no, give, third].filter(Boolean);
+    box.replaceChildren(el("div", { id: "ask-words", text: words }), el("div", { class: "row" }, ...all));
     box.onkeydown = (e) => {
       if (e.key === "Escape") { e.stopPropagation(); answer(false); }
-      else if (e.key === "Tab") { e.preventDefault(); (only || document.activeElement === no ? give : no).focus(); }
+      else if (e.key === "Tab") { e.preventDefault(); all.at((all.indexOf(document.activeElement) + (e.shiftKey ? -1 : 1)) % all.length).focus(); }
     };
     box.hidden = false;
     (only ? give : no).focus({ preventScroll: true });
@@ -279,7 +346,7 @@ const askElsewhere = (e) => { if (answerAsk && !$("ask").contains(e.target)) ans
 // A small "i" where a thing needs an explanation: pointing at it, reaching it with the keyboard or
 // tapping it shows the words in one small box, always whole inside the window. A click keeps the box
 // until the next click, Escape or a click elsewhere. Never for what must be seen before a stop.
-const Tip = {
+const Tip = Half.other?.Tip || {
   from: null, kept: false, late: 0,
   show(button, words) {
     clearTimeout(this.late);
@@ -301,6 +368,16 @@ const Tip = {
       const top = beside ? at.top + (at.height - height) / 2
         : at.bottom + height + 12 <= innerHeight ? at.bottom + 4 : at.top - height - 4;
       box.style.top = `${Math.max(edge, Math.min(top, innerHeight - height - edge))}px`;
+      return;
+    }
+    // On a page the words stand beside their button where there is room, so that the tabs or the next button under it stay free.
+    const right = at.right + 10, beside = room - right - edge;
+    if ($("drawer").contains(button) && beside >= Math.min(w, 260)) {
+      const title = $("drawer-info").contains(button), floor = title ? $("pages").getBoundingClientRect().top : innerHeight;
+      box.style.maxWidth = `${Math.min(title ? 560 : 340, beside)}px`;
+      const height = box.offsetHeight;
+      box.style.left = `${right}px`;
+      box.style.top = `${Math.max(edge, Math.min(at.top + (at.height - height) / 2, floor - height - edge))}px`;
       return;
     }
     box.style.left = `${Math.max(edge, Math.min(at.left + at.width / 2 - w / 2, room - w - edge))}px`;
@@ -350,7 +427,6 @@ function setupTips() {
   // (the stream scrolls all the time: only what moves the button itself counts)
   document.addEventListener("scroll", (e) => { if (Tip.from && e.target.contains(Tip.from)) Tip.hide(); }, true);
   addEventListener("resize", () => Tip.hide());
-  $("ctx").after(infoButton("the bar", aboutContext));
 }
 
 const pad = (n) => String(n).padStart(2, "0");
@@ -370,7 +446,7 @@ function span(seconds) {
 const num = (n) => (n === null || n === undefined) ? "–" : Number(n).toLocaleString();
 const store = {
   // (what was seen is of one run; how it is looked at stays with the folder)
-  key: (k) => ["sidebar", "sidebarWidth"].includes(k) ? `window:${k}`
+  key: (k) => ["sidebar", "sidebarWidth"].includes(k) || k.startsWith("two:") ? `window:${k}`
     : ["lastSeen", "seenAlert", "readAlert", "unsent", "outgoing"].includes(k) ? `window:run:${Page.run}:${k}` : `window:${S.info ? S.info.folder : ""}:${k}`,
   get(k, d) { try { const v = localStorage.getItem(this.key(k)); return v === null ? d : JSON.parse(v); } catch { return d; } },
   set(k, v) { if (S.left) return; try { localStorage.setItem(this.key(k), JSON.stringify(v)); } catch { /* full or off */ } },
@@ -439,7 +515,7 @@ function thumbs(item) {
 
 // `screen`: the model's screen, which goes on being shown as it is now (screenLoop), with the time of its picture.
 function enlarge(src, screen = false) {
-  seenEdges.clear();
+  for (const half of Halves.parts()) { half.seenEdges.clear(); half.S.largeScreen = false; }
   S.enlargedFrom = document.activeElement;
   S.largeScreen = screen;
   $("overlay-img").src = src;
@@ -464,7 +540,7 @@ function placeLarge() {
 function closeLarge() {
   $("overlay").hidden = true;
   document.body.classList.remove("large");
-  S.largeScreen = false;
+  for (const half of Halves.parts()) half.S.largeScreen = false;
   if (S.enlargedFrom && S.enlargedFrom.isConnected) S.enlargedFrom.focus({ preventScroll: true });
 }
 

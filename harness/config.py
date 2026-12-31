@@ -57,7 +57,7 @@ WORLDS = ("none", "vm")
 
 CARRY = ("thinking", "none", "exchanges")
 
-LINE_ROLES = ("user", "system", "tool", "program")
+LINE_ROLES = ("user", "system", "tool", "program", "events")
 
 MAIL_DELIVERIES = ("shown", "notice")
 
@@ -233,6 +233,7 @@ EARLIER_DEFAULTS["instructions_only"] = False
 EARLIER_DEFAULTS["due_alarms_only"] = False
 EARLIER_DEFAULTS["post_first_message_help"] = False
 EARLIER_DEFAULTS["post_arrival_once"] = False
+EARLIER_DEFAULTS["keep_text_only"] = False
 
 COMMAND_LIMIT_SECONDS = 7 * 86_400
 
@@ -502,6 +503,8 @@ class Settings:
 
     engine_file: Path | None = field(default=None, kw_only=True)
     engine_sha256: str = field(default="", kw_only=True, repr=False)
+    # Only a member of a pair has this setting. False queues replies at the shared endpoint.
+    together: bool | None = field(default=None, kw_only=True)
 
 
     cloud_connection: str = field(default="", kw_only=True, repr=False)
@@ -878,6 +881,9 @@ class Settings:
 
 
     contexts_unsaid: bool = False
+    # With contexts_unsaid: the line for the text to keep says that only text works, and a reply
+    # that is nothing but tool calls is asked for once more.
+    keep_text_only: bool = True
 
     guard_enabled: bool = True
     guard_window_words: int = 300
@@ -1273,6 +1279,8 @@ class Settings:
         self.shell_timeout_seconds = 120 if default is None else default
 
     def __post_init__(self) -> None:
+        if self.together is not None and type(self.together) is not bool:
+            raise ValueError("together must be true or false")
         self._resolve_defaults()
         self._check_world()
         self._check_context()

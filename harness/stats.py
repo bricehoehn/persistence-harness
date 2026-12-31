@@ -501,8 +501,8 @@ def _cut_reason(db: sqlite3.Connection, row: sqlite3.Row) -> str | None:
 def _spread_text(s: dict[str, Any], unit: str = "") -> str:
     if not s.get("count"):
         return "none"
-    return (f"{s['count']}: min {s['min']:,}{unit}, median {s['median']:,}{unit}, "
-            f"mean {s['mean']:,}{unit}, max {s['max']:,}{unit}")
+    return f"{s['count']}: " + ", ".join(
+        f"{name} {round(s[name], 2):,}{unit}" for name in ("min", "median", "mean", "max"))
 
 
 def _known(number: int | None) -> str:
